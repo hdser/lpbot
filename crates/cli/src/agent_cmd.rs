@@ -1474,10 +1474,15 @@ mod tests {
         assert!(!text.contains("Range:"), "no frame unless asked: {text}");
         let framed = describe(&o, "USDC/WETH 0.05", "USDC", true);
         assert!(
-            framed.contains("Range: 1.53% wide, the same at every look; price is 0.50% above its upper edge"),
+            framed.contains(
+                "Range: 1.53% wide, the same at every look; price is 0.50% above its upper edge"
+            ),
             "{framed}"
         );
-        assert_eq!(framed.replace(&format!("{}\n", range_frame(-2.0, -0.5)), ""), text);
+        assert_eq!(
+            framed.replace(&format!("{}\n", range_frame(-2.0, -0.5)), ""),
+            text
+        );
         assert!(text.contains("Look 3, day 1.50"), "{text}");
         assert!(!text.contains("42"), "the look's time is not shown: {text}");
         assert!(text.contains("-2.00% to -0.50%, in_range"), "{text}");
@@ -1503,7 +1508,10 @@ mod tests {
         // The same range seen from two prices has the same width.
         let width = |text: String| text.split(" wide").next().unwrap().to_string();
         let (lower, upper) = ((0.96 / 0.97 - 1.0) * 100.0, (0.98 / 0.97 - 1.0) * 100.0);
-        assert_eq!(width(range_frame(-4.0, -2.0)), width(range_frame(lower, upper)));
+        assert_eq!(
+            width(range_frame(-4.0, -2.0)),
+            width(range_frame(lower, upper))
+        );
     }
 
     #[test]
