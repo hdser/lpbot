@@ -23,11 +23,13 @@
 
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::{anyhow, Context, Result};
 use lpbot_core::experiment::ResolvedRun;
 use lpbot_data::day::Day;
+use lpbot_data::gas::BlockFees;
 use lpbot_data::lake::{read_events, TimedEvent};
 use lpbot_risk::pause::{PauseFlag, State};
 use lpbot_sim::engine::{self, Output, Stream};
@@ -77,6 +79,11 @@ struct Paper<'a> {
     tail: Vec<TimedEvent>,
     /// Steps of the base already in the journal.
     journaled: usize,
+    /// The gas of every block the replay check covers, read under the
+    /// store's lock together with the events (`None` until then). A history
+    /// job may rewrite the gas of the blocks past the finalized one between
+    /// two steps, so it is never read on its own.
+    check_fees: Option<Option<Arc<BlockFees>>>,
 }
 
 fn now() -> u64 {
@@ -126,7 +133,17 @@ impl<'a> Paper<'a> {
             after: Vec::new(),
             tail: events[split..].to_vec(),
             journaled: 0,
+            check_fees: None,
         })
+    }
+
+    /// What the store holds from the day of the base's newest block to the
+    /// newest day stored. Not to today's date: just after midnight the day
+    /// that has begun is not stored until its first final block is.
+    fn read_stored(&self, root: &Path, chain: &str) -> Result<Vec<TimedEvent>> {
+        let from = Day::of_time(self.base.last().0.max(self.setup.settings.trade_from));
+        let to = run_cmd::stored_end(root, chain, self.setup.pool)?.max(from);
+        Ok(read_events(root, chain, self.setup.pool, from, to)?)
     }
 
     /// Takes in what the store holds now: events after the base up to
@@ -144,6 +161,7 @@ impl<'a> Paper<'a> {
         }
         self.after.extend_from_slice(now_final);
         self.tail = tail.to_vec();
+        self.check_fees = None;
         Ok(())
     }
 
@@ -164,20 +182,32 @@ impl<'a> Paper<'a> {
         all
     }
 
-    /// Whether the run equals a replay of everything it has seen, with the
-    /// gas prices of every block as stored now.
-    fn check(&self, head: &Output, root: &Path, chain: &str) -> Result<bool> {
+    /// Reads the gas of every block the run has seen, for the next check.
+    /// The caller holds the store's lock and has just read the events.
+    fn read_check_fees(&mut self, root: &Path, chain: &str) -> Result<()> {
         let all = self.all_events();
-        let mut settings = self.setup.settings.clone();
-        settings.block_fees = run_cmd::block_fees(
+        let settings = &self.setup.settings;
+        self.check_fees = Some(run_cmd::block_fees(
             &self.setup.config,
             root,
             chain,
             &all,
-            &settings,
+            settings,
             Day::of_time(settings.trade_from),
             &mut run_cmd::FeeCache::new(),
-        )?;
+        )?);
+        Ok(())
+    }
+
+    /// Whether the run equals a replay of everything it has seen, with the
+    /// gas prices read with those events.
+    fn check(&self, head: &Output) -> Result<bool> {
+        let fees = self.check_fees.clone().ok_or_else(|| {
+            anyhow!("the replay check's gas prices were not read with its events")
+        })?;
+        let all = self.all_events();
+        let mut settings = self.setup.settings.clone();
+        settings.block_fees = fees;
         let replay = engine::run(self.setup.history.snapshot.state.clone(), &all, &settings)?;
         Ok(&replay == head)
     }
@@ -236,11 +266,12 @@ fn one_per_pool(runs: &[ResolvedRun]) -> Result<Vec<&ResolvedRun>> {
     Ok(chosen)
 }
 
-/// Brings every pool the runs trade to the head under the store's lock,
-/// once each, and returns the finalized block. The lock is shared with
-/// the agents' catch-up and the nightly jobs, so it is held only for this.
+/// Brings every pool the runs trade to the head, once each, and returns
+/// the finalized block. The caller holds the store's lock (shared with the
+/// agents' catch-up and the history jobs) from here until it has read what
+/// it needs: a history job run in between may store less past the
+/// finalized block than this did.
 fn catch_up(args: &PaperArgs<'_>) -> Result<u64> {
-    let _operations = agent_lock::lake(args.root)?;
     let mut final_block = u64::MAX;
     for run in one_per_pool(args.runs)? {
         let synced = sync(run, args.root, args.chain, args.rpc)
@@ -255,10 +286,10 @@ pub fn follow(args: &mut PaperArgs<'_>) -> Result<()> {
     let mut steps_done = 0u32;
     loop {
         // Set up: the stored history as it is, every run from its start.
+        let operations = agent_lock::lake(args.root)?;
         let final_block = catch_up(args)?;
         let mut setups = Vec::new();
         {
-            let _operations = agent_lock::lake(args.root)?;
             let mut caches = Caches::default();
             for run in args.runs {
                 let mut ready = setup(run, args.root, args.chain, &mut caches, "paper")?;
@@ -279,6 +310,13 @@ pub fn follow(args: &mut PaperArgs<'_>) -> Result<()> {
             .iter()
             .map(|s| Paper::start(s, final_block))
             .collect::<Result<Vec<_>>>()?;
+        let check_every = args.check_every.max(1);
+        if check_every == 1 {
+            for paper in &mut papers {
+                paper.read_check_fees(args.root, args.chain)?;
+            }
+        }
+        drop(operations);
         println!(
             "{} following {} run(s) from block {final_block} (finalized)",
             stamp_text(),
@@ -287,7 +325,7 @@ pub fn follow(args: &mut PaperArgs<'_>) -> Result<()> {
         let mut since_check = 0u32;
         loop {
             since_check += 1;
-            let checking = since_check >= args.check_every.max(1);
+            let checking = since_check >= check_every;
             if checking {
                 since_check = 0;
             }
@@ -303,7 +341,7 @@ pub fn follow(args: &mut PaperArgs<'_>) -> Result<()> {
                 write_run(args.results, &info, &out, &paper.setup.rank_rows)?;
                 let journaled = paper.journal(args.journal)?;
                 let check = if checking {
-                    if paper.check(&out, args.root, args.chain)? {
+                    if paper.check(&out)? {
                         "; equals the replay".to_string()
                     } else {
                         "; DIFFERS from the replay of the same blocks".to_string()
@@ -350,13 +388,14 @@ pub fn follow(args: &mut PaperArgs<'_>) -> Result<()> {
                 );
                 break;
             }
+            // One hold of the lock from the catch-up to the last read.
+            let operations = agent_lock::lake(args.root)?;
             let final_block = catch_up(args)?;
-            let _operations = agent_lock::lake(args.root)?;
+            let next_checks = since_check + 1 >= check_every;
             for paper in &mut papers {
-                let from = Day::of_time(paper.base.last().0.max(paper.setup.settings.trade_from));
-                let today = Day::of_time(now());
-                let stored = read_events(args.root, args.chain, paper.setup.pool, from, today)?;
+                let stored = paper.read_stored(args.root, args.chain)?;
                 // The gas of the blocks just stored, before they are fed.
+                let from = Day::of_time(paper.base.last().0.max(paper.setup.settings.trade_from));
                 if let Some(fees) = run_cmd::block_fees(
                     &paper.setup.config,
                     args.root,
@@ -369,7 +408,11 @@ pub fn follow(args: &mut PaperArgs<'_>) -> Result<()> {
                     paper.base.set_block_fees(fees);
                 }
                 paper.advance(stored, final_block)?;
+                if next_checks {
+                    paper.read_check_fees(args.root, args.chain)?;
+                }
             }
+            drop(operations);
         }
     }
 }
@@ -414,7 +457,8 @@ mod tests {
         let mut paper = Paper::start(&ready, middle).unwrap();
         assert!(paper.tail.iter().all(|e| e.block > middle));
         assert_eq!(paper.head().unwrap().finish().unwrap(), replay);
-        assert!(paper.check(&replay, &lake, "ethereum").unwrap());
+        paper.read_check_fees(&lake, "ethereum").unwrap();
+        assert!(paper.check(&replay).unwrap());
 
         // A step later a few more blocks are final, the rest still tail;
         // then all of them. The store is read whole each time.
@@ -429,7 +473,8 @@ mod tests {
         assert!(paper.tail.is_empty());
         assert_eq!(paper.all_events(), events);
         assert_eq!(paper.base.clone().finish().unwrap(), replay);
-        assert!(paper.check(&replay, &lake, "ethereum").unwrap());
+        paper.read_check_fees(&lake, "ethereum").unwrap();
+        assert!(paper.check(&replay).unwrap());
 
         // The journal holds the final steps once, however often it is
         // written.
@@ -443,6 +488,68 @@ mod tests {
         let first: lpbot_core::StepRecord =
             serde_json::from_str(lines.lines().next().unwrap()).unwrap();
         assert_eq!(first, replay.steps[0]);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    /// On the node a paper run stopped at 04:43 UTC on 29 November 2026:
+    /// the weekly history job rewrote the gas of the blocks past the
+    /// finalized one between the step that read the events and the check
+    /// that read their gas. The check now uses the gas read with them.
+    #[test]
+    fn the_check_uses_the_gas_read_with_its_events_whatever_the_store_holds_later() {
+        let (root, mut runs, _) = demo("paper-gas", 12);
+        let lake = root.join("lake");
+        let run = &mut runs[0];
+        run.config.window.as_mut().unwrap().to = "open".into();
+        let mut ready = setup(run, &lake, "ethereum", &mut Caches::default(), "paper").unwrap();
+        ready.settings.trade_to = u64::MAX;
+        assert!(run_cmd::gas_from_chain(&ready.config).unwrap());
+        let events = ready.history.events.clone();
+        let middle = events[events.len() / 2].block;
+        let mut paper = Paper::start(&ready, middle).unwrap();
+        let head = paper.head().unwrap().finish().unwrap();
+
+        // Not read with the events: refused, not read on its own.
+        assert!(paper.check(&head).is_err());
+        paper.read_check_fees(&lake, "ethereum").unwrap();
+        // The gas store loses blocks, as when the partial chunk is
+        // rewritten to end at the finalized block.
+        std::fs::remove_dir_all(lake.join("gas")).unwrap();
+        assert!(paper.check(&head).unwrap());
+
+        // New events make the gas read stale: it must be read again.
+        paper.advance(events.clone(), u64::MAX).unwrap();
+        assert!(paper.check(&head).is_err());
+        assert!(paper.read_check_fees(&lake, "ethereum").is_err());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    /// The other paper run stopped at 23:59:57 UTC on 28 November 2026: it
+    /// read the stored days up to today's date, a second after midnight,
+    /// before the new day had a stored block. A step reads up to the newest
+    /// stored day, which is the demo's, ten months before today.
+    #[test]
+    fn a_step_reads_to_the_newest_stored_day_not_to_todays_date() {
+        let (root, mut runs, _) = demo("paper-day", 12);
+        let lake = root.join("lake");
+        let run = &mut runs[0];
+        run.config.window.as_mut().unwrap().to = "open".into();
+        let mut ready = setup(run, &lake, "ethereum", &mut Caches::default(), "paper").unwrap();
+        ready.settings.trade_to = u64::MAX;
+        let events = ready.history.events.clone();
+        let last_day = run_cmd::stored_end(&lake, "ethereum", ready.pool).unwrap();
+        assert!(
+            last_day < Day::of_time(now()),
+            "the demo's days are in the past"
+        );
+
+        let middle = events[events.len() / 2].block;
+        let paper = Paper::start(&ready, middle).unwrap();
+        let stored = paper.read_stored(&lake, "ethereum").unwrap();
+        assert!(!stored.is_empty());
+        assert_eq!(stored.last(), events.last());
+        let from = Day::of_time(paper.base.last().0.max(ready.settings.trade_from));
+        assert!(read_events(&lake, "ethereum", ready.pool, from, Day::of_time(now())).is_err());
         std::fs::remove_dir_all(root).unwrap();
     }
 
