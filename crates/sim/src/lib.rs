@@ -12,6 +12,8 @@ pub mod engine;
 pub mod live_db;
 pub mod live_tables;
 pub mod loader;
+pub mod plan_db;
+pub mod plan_tables;
 pub mod supervisor_db;
 pub mod supervisor_tables;
 pub mod tables;
@@ -44,3 +46,9 @@ pub const AGENT_TABLES: [&str; 2] = ["agent_looks", "agent_scores"];
 /// by `lpbot supervisor status --load` (`supervisor_tables`). Keyed by run,
 /// with every row replaced at each pass.
 pub const SUPERVISOR_TABLES: [&str; 1] = ["agent_status"];
+
+/// The tables of the way to real positions (`plan_tables`): the ladder's
+/// last result (`standings`, keyed by ladder, written by `lpbot select
+/// ladder --load`) and the executor's journal (`transactions`, keyed by
+/// run, written by `lpbot load-transactions`).
+pub const PLAN_TABLES: [&str; 2] = ["standings", "transactions"];

@@ -243,7 +243,13 @@ deploy/selection/nightly.sh
 13 5 * * *  $HOME/lpbot/deploy/selection/nightly.sh >> $HOME/lpbot/logs/select-nightly.log 2>&1
 ```
 
-Its log gets a start and an end line (`ok: ...` naming the plan written, or `FAILED: ...`); the output of the last run is in `logs/select-nightly-last.log`. It needs `selection/ladder.yml`, and says so if it is missing.
+Its log gets a start and an end line (`ok: ...` naming the plan written, or `FAILED: ...`); the output of the last run is in `logs/select-nightly-last.log`. It needs `selection/ladder.yml`, and says so if it is missing. Until the owner has written that file, the cron line names the example instead, whose rows the dashboard marks as placeholder gates:
+
+```sh
+13 5 * * *  $HOME/lpbot/deploy/selection/nightly.sh selection/ladder.example.yml >> $HOME/lpbot/logs/select-nightly.log 2>&1
+```
+
+With a database (`LPBOT_DB_URL`, else `POSTGRES_PASSWORD` in `deploy/.env`) it also replaces the ladder's rows of `standings`, which `Runs: ladder and transactions` shows: every candidate, its stage, what it still needs and its share. The same dashboard shows `transactions`, every action of `lpbot live`'s journals, which the per-minute refresh loads (`lpbot load-transactions data/live/<experiment>/journal.jsonl`, gas from each receipt on the node).
 
 **What could trade, and whether a plan may.** `lpbot select list --plan data/selection/<ladder>.json` lists every experiment file, forward first, with its agents and where its runs stand. A plan moves nothing by itself: `lpbot select approve data/selection/<ladder>.json --by <name>` records the owner's yes with the plan's SHA-256 beside it (`<plan>.approved.json`), and `lpbot select check <plan>` says whether the trader would take it (approved, unchanged since, at most 36 hours old). Approving is the owner's step; a session never runs it.
 
@@ -344,6 +350,8 @@ The Overview, the first page Grafana opens, shows the node, the watcher and the 
 | CPU at 102 °C or more | The machine is about to throttle hard; the kernel switches it off at 105 °C | `sensors`; stop the heaviest job (a build, a backfill). The fan, the dust and the BIOS fan profile are the owner's |
 | NVMe drive at 70 °C or more | The drive slows down when hot | The machine's ventilation |
 | No daily check-in on Telegram | Grafana, the machine or its internet is down, since nothing else could send | From the laptop: `ssh` to the machine, then `make status` |
+| A transaction reverted (`transactions`) | The live executor's transaction landed and failed | `target/release/lpbot pause --reason reverted`; then the transaction on an explorer and the end of `data/live/<experiment>/journal.jsonl`. The executor reads the chain back before acting again |
+| A candidate passed the gates (`standings`, the owner's ladder only) | A forward run went through every gate of `selection/ladder.yml` | Read `data/selection/<ladder>.json`; nothing moves until `target/release/lpbot select approve data/selection/<ladder>.json` |
 
 ### Alerts on Telegram
 
