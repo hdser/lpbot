@@ -14,7 +14,7 @@ Backtests, and the pools followed live. The bot reads pools from a node, replays
 | Experiment files: base config, overrides, sweeps, config hashing | Differential test of the pool math against a mainnet fork |
 | Run-input checks (capital and loss limit are required) | Live trading through the owner's Safe (`lpbot live` runs on a local fork only) |
 | Uniswap v3 pool math, checked against the reference test vectors | The Safe roles policy as code, and its fork test |
-| Pool-state replica: mints, burns, swaps and exact replay of swap events | Watchdog |
+| Pool-state replica: mints, burns, swaps and exact replay of swap events | The watchdog through the Safe's roles modifier (it runs on a fork with a test account) |
 | Chain access: JSON-RPC client, chunked log fetching, pool snapshots, discovery | Scoring decisions against the options not taken |
 | `lpbot pools`, `lpbot verify-pool` and `lpbot rank` (pools ranked by implied volatility) | The impact fill model (entries are capped instead) |
 | Zone map: passes per day, time in range, return times and per-zone implied volatility (`lpbot zones`) | |
@@ -23,7 +23,8 @@ Backtests, and the pools followed live. The bot reads pools from a node, replays
 | The keeper's signer (`lpbot signer`), the executor's journal, its submitter (nonce, replacement of a stuck transaction within the gas cap) and reconciliation (the position read back after a transaction) | |
 | Risk checks (width, price gaps, swap impact, slippage, gas, actions per day, node lag, replica against the chain, sleeve caps) and the pause flag (`lpbot pause`, `exit-all`, `resume`) | |
 | `lpbot select list`, `approve` and `check`, and the ladder every night (`deploy/selection/nightly.sh`) | |
-| `lpbot live` on a local fork: the engine's actions carried out on the chain, checked, journaled and read back; `lpbot watch-safe`: alerts on value leaving the Safe or its permissions changing | |
+| `lpbot live` on a local fork: the engine's actions carried out on the chain, checked, journaled and read back; `lpbot watch-safe`: alerts on value leaving the Safe or its permissions changing, to a file and to Telegram | |
+| The three exit paths, each shown on a fork: automatic (the loss limit on the holder's value), operator (`exit-all`) and `lpbot watchdog`, which takes every position out once the trader's signed heartbeat has stopped for the grace time | |
 | Backfill: pool history into Parquet, one file per pool and day, with a replay check (`lpbot backfill --verify`) | |
 | Daily update of the stored history and gas prices from where the store ends (`lpbot backfill --resume`, `deploy/history/daily.sh` from cron); run from the laptop against the node, not yet in the node's crontab | |
 | Fee check: the replica's fees against what real positions collected, confirmed with the node's position records (`lpbot verify-fees`) | |

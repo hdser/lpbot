@@ -10,7 +10,9 @@
 //! action a crash left open; and the submitter, which owns the nonce and
 //! replaces a stuck transaction; and reconciliation, which reads the
 //! position back from the chain and adopts it only if it is what the plan
-//! made. See
+//! made; the trader, which carries the engine's actions out; the Safe
+//! monitor; and the watchdog, which takes every position out once the
+//! trader's heartbeat stops. See
 //! `docs/DESIGN.md`, "Execution" and "Smart contracts", and `docs/PLAN.md`.
 
 pub mod abi;
@@ -22,6 +24,7 @@ pub mod planner;
 pub mod reconcile;
 pub mod submit;
 pub mod trader;
+pub mod watchdog;
 
 /// Where the funds are held and how position changes reach the chain.
 pub trait Custody: Send + Sync {

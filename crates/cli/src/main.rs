@@ -39,8 +39,10 @@ mod select_ops;
 mod supervisor_list;
 mod supervisor_procs;
 mod supervisor_status;
+mod telegram;
 mod watch_cmd;
 mod watch_safe_cmd;
+mod watchdog_cmd;
 mod zones_cmd;
 
 use std::path::PathBuf;
@@ -157,6 +159,10 @@ enum Command {
     /// The keeper's signer: opens the keystore with a password typed here,
     /// then signs, over a local socket, only calls to the roles module.
     Signer(SignerArgs),
+    /// The third exit path, for a machine away from the node: listens for
+    /// the trader's signed heartbeat and, once it has been silent for the
+    /// grace time, takes every position out (decrease and collect only).
+    Watchdog(WatchdogArgs),
 }
 
 #[derive(Subcommand)]
@@ -960,6 +966,67 @@ struct LiveArgs {
     /// The highest fee a gas an entry pays, in gwei; exits pay up to five times it.
     #[arg(long, default_value_t = 30.0)]
     max_gas_gwei: f64,
+    /// The watchdog's heartbeat endpoint (`http://<host>:<port>/heartbeat`):
+    /// a signed beat at every step. Without it there is no watchdog.
+    #[arg(long)]
+    heartbeat: Option<String>,
+    /// The keystore of the trader's heartbeat key (its own, not the
+    /// keeper's); its password is typed at the start. With --test-account,
+    /// Anvil's public key #2 is used when this is not given.
+    #[arg(long)]
+    heartbeat_keystore: Option<PathBuf>,
+}
+
+#[derive(Args)]
+struct WatchdogArgs {
+    /// The watchdog's own endpoint to the chain (a public one: it must work
+    /// when the node does not).
+    #[arg(long)]
+    rpc: String,
+    /// How long the trader may be silent before every position is taken
+    /// out, such as 30m or 2h. Required: short pulls ranges on any outage,
+    /// long leaves them unattended.
+    #[arg(long)]
+    grace: Option<String>,
+    /// The address of the trader's heartbeat key.
+    #[arg(long)]
+    trader: String,
+    /// Where it listens for heartbeats.
+    #[arg(long, default_value = "127.0.0.1:9455")]
+    listen: String,
+    /// How far a beat's time may be from this machine's clock.
+    #[arg(long, default_value = "2m")]
+    max_skew: String,
+    #[arg(long, default_value = "15s")]
+    every: String,
+    #[arg(long)]
+    steps: Option<u32>,
+    /// What it heard and did: state.json and journal.jsonl.
+    #[arg(long, default_value = "data/watchdog")]
+    state_dir: PathBuf,
+    /// How far each amount taken out may fall short of what the price now
+    /// gives, in parts per million.
+    #[arg(long, default_value_t = 10_000)]
+    slippage_ppm: u32,
+    /// The highest fee a gas it pays, in gwei.
+    #[arg(long, default_value_t = 300.0)]
+    max_gas_gwei: f64,
+    /// Anvil's account #1 acting on account #0's positions: a local fork
+    /// (chain id 31337) only.
+    #[arg(long)]
+    test_account: bool,
+    /// The owner's Safe.
+    #[arg(long)]
+    safe: Option<String>,
+    /// The Safe's Zodiac Roles v2.1.1 modifier.
+    #[arg(long)]
+    roles: Option<String>,
+    /// The watchdog's role key, 32 bytes in hex.
+    #[arg(long)]
+    role_key: Option<String>,
+    /// The watchdog's encrypted keystore; its password is typed at the start.
+    #[arg(long)]
+    keystore: Option<PathBuf>,
 }
 
 #[derive(Args)]
@@ -1163,6 +1230,7 @@ fn real_main() -> Result<()> {
                 std::time::Duration::from_secs(every),
                 args.steps,
                 &args.alerts,
+                telegram::Telegram::from_env()?.as_ref(),
             )
         }
         Command::Live(args) => {
@@ -1204,7 +1272,33 @@ fn real_main() -> Result<()> {
                 }
             };
             let pause = lpbot_risk::pause::PauseFlag::new(&args.pause_flag);
-            live_cmd::live(&live_cmd::LiveArgs {
+            let heartbeat = match &args.heartbeat {
+                None => None,
+                Some(url) => {
+                    let key = match &args.heartbeat_keystore {
+                        Some(path) => {
+                            let text = std::fs::read_to_string(path)
+                                .map_err(|e| anyhow::anyhow!("reading {}: {e}", path.display()))?;
+                            let password = lpbot_signer::password::read_password(
+                                "Heartbeat keystore password: ",
+                            )?;
+                            lpbot_signer::keystore::decrypt(&text, &password)?
+                        }
+                        None if args.test_account => lpbot_signer::Key::from_secret(&hex::decode(
+                            live_cmd::TEST_HEARTBEAT_KEY,
+                        )?)?,
+                        None => anyhow::bail!(
+                            "--heartbeat needs --heartbeat-keystore: the trader's own heartbeat \
+                             key, whose address the watchdog is given as --trader"
+                        ),
+                    };
+                    Some(live_cmd::HeartbeatArg {
+                        url: url.clone(),
+                        key,
+                    })
+                }
+            };
+            live_cmd::live(live_cmd::LiveArgs {
                 runs: &runs,
                 root: &backfill_cmd::data_dir(args.data_dir.as_deref()),
                 results: &args
@@ -1236,6 +1330,60 @@ fn real_main() -> Result<()> {
                     max_actions_per_day: args.max_actions_per_day,
                 },
                 gas_cap_wei: (args.max_gas_gwei * 1e9) as u128,
+                heartbeat,
+            })
+        }
+        Command::Watchdog(args) => {
+            let seconds = |flag: &str, text: &str| {
+                run_cmd::parse_duration(text)
+                    .filter(|s| *s > 0)
+                    .ok_or_else(|| anyhow::anyhow!("--{flag} {text}: give a duration such as 30m"))
+            };
+            let grace = match &args.grace {
+                Some(text) => seconds("grace", text)?,
+                None => anyhow::bail!(
+                    "--grace is required: how long the trader may be silent before the \
+                     watchdog takes every position out, such as --grace 30m. Short pulls ranges \
+                     on any outage; long leaves them unattended (deploy/RUNBOOK.md, \"The \
+                     watchdog\")"
+                ),
+            };
+            let custody = if args.test_account {
+                watchdog_cmd::CustodyArg::TestAccount {
+                    holder: watchdog_cmd::TEST_HOLDER,
+                }
+            } else {
+                let need = |value: &Option<String>, flag: &str| {
+                    value.clone().ok_or_else(|| {
+                        anyhow::anyhow!(
+                            "--{flag} is needed for the Safe; or --test-account on a local fork"
+                        )
+                    })
+                };
+                watchdog_cmd::CustodyArg::Roles {
+                    safe: chain_cmd::checked_address("safe", &need(&args.safe, "safe")?)?,
+                    roles: chain_cmd::checked_address("roles", &need(&args.roles, "roles")?)?,
+                    role_key: need(&args.role_key, "role-key")?
+                        .parse()
+                        .map_err(|e| anyhow::anyhow!("--role-key: {e}"))?,
+                    keystore: args.keystore.clone().ok_or_else(|| {
+                        anyhow::anyhow!("--keystore is needed: the watchdog's own key")
+                    })?,
+                }
+            };
+            watchdog_cmd::run(watchdog_cmd::WatchdogArgs {
+                rpc: &args.rpc,
+                custody,
+                trader: chain_cmd::checked_address("trader", &args.trader)?,
+                grace,
+                max_skew: seconds("max-skew", &args.max_skew)?,
+                listen: &args.listen,
+                every: std::time::Duration::from_secs(seconds("every", &args.every)?),
+                steps: args.steps,
+                state_dir: args.state_dir.clone(),
+                slippage_ppm: args.slippage_ppm,
+                max_gas_wei: (args.max_gas_gwei * 1e9) as u128,
+                telegram: telegram::Telegram::from_env()?,
             })
         }
         Command::Pause(args) => pause(&args, false),
