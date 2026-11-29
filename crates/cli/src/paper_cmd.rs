@@ -79,6 +79,9 @@ struct Paper<'a> {
     tail: Vec<TimedEvent>,
     /// Steps of the base already in the journal.
     journaled: usize,
+    /// Whether the journal written before (by this run before a restart,
+    /// or before its agent decided) has been read.
+    journal_read: bool,
     /// The gas of every block the replay check covers, read under the
     /// store's lock together with the events (`None` until then). A history
     /// job may rewrite the gas of the blocks past the finalized one between
@@ -133,6 +136,7 @@ impl<'a> Paper<'a> {
             after: Vec::new(),
             tail: events[split..].to_vec(),
             journaled: 0,
+            journal_read: false,
             check_fees: None,
         })
     }
@@ -212,16 +216,21 @@ impl<'a> Paper<'a> {
         Ok(&replay == head)
     }
 
-    /// Appends the base's new steps to the journal.
+    /// Appends the base's new steps to the journal: those it does not hold
+    /// yet, so a run set up again writes nothing twice.
     fn journal(&mut self, folder: &Path) -> Result<usize> {
+        let path = folder.join(format!("{}.steps.jsonl", self.setup.info.run_id));
         let steps = self.base.steps();
+        if !self.journal_read {
+            self.journaled = already_journaled(&path, steps)?;
+            self.journal_read = true;
+        }
         let new = &steps[self.journaled.min(steps.len())..];
         if new.is_empty() {
             return Ok(0);
         }
         std::fs::create_dir_all(folder)
             .with_context(|| format!("creating {}", folder.display()))?;
-        let path = folder.join(format!("{}.steps.jsonl", self.setup.info.run_id));
         let mut file = std::fs::OpenOptions::new()
             .create(true)
             .append(true)
@@ -234,6 +243,33 @@ impl<'a> Paper<'a> {
         self.journaled = steps.len();
         Ok(new.len())
     }
+}
+
+/// How many of `steps`, from the first, a journal written before holds.
+/// Before 29 November 2026 a run set up again wrote its steps a second
+/// time, so a step may be in it twice.
+fn already_journaled(path: &Path, steps: &[lpbot_core::StepRecord]) -> Result<usize> {
+    let text = match std::fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(0),
+        Err(e) => return Err(e).with_context(|| format!("reading {}", path.display())),
+    };
+    let mut held = Vec::new();
+    for (n, line) in text.lines().enumerate() {
+        if line.trim().is_empty() {
+            continue;
+        }
+        let record: lpbot_core::StepRecord = serde_json::from_str(line).with_context(|| {
+            format!(
+                "{} line {} is not a step record; move the file aside and the run journals \
+                 its steps again from the first",
+                path.display(),
+                n + 1
+            )
+        })?;
+        held.push(record);
+    }
+    Ok(steps.iter().take_while(|step| held.contains(step)).count())
 }
 
 /// When each agent's decisions file last changed, to set its run up again.
@@ -488,6 +524,24 @@ mod tests {
         let first: lpbot_core::StepRecord =
             serde_json::from_str(lines.lines().next().unwrap()).unwrap();
         assert_eq!(first, replay.steps[0]);
+
+        // Set up again (a restart, or the agent decided): nothing is
+        // written twice, nor after a journal that holds a step twice, as the
+        // node's did on 29 November 2026.
+        let mut again = Paper::start(&ready, u64::MAX).unwrap();
+        assert_eq!(again.journal(&journal).unwrap(), 0);
+        let path = journal.join(format!("{}.steps.jsonl", ready.info.run_id));
+        let doubled = format!("{lines}{lines}");
+        std::fs::write(&path, &doubled).unwrap();
+        let mut third = Paper::start(&ready, u64::MAX).unwrap();
+        assert_eq!(third.journal(&journal).unwrap(), 0);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), doubled);
+        // A journal that holds only the first step gets the rest.
+        let one = format!("{}\n", lines.lines().next().unwrap());
+        std::fs::write(&path, &one).unwrap();
+        let mut fourth = Paper::start(&ready, u64::MAX).unwrap();
+        assert_eq!(fourth.journal(&journal).unwrap(), written - 1);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), lines);
         std::fs::remove_dir_all(root).unwrap();
     }
 
