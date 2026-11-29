@@ -1,0 +1,35 @@
+# The next wording of the trend mandate against the current one
+# (docs/RESEARCH.md, "Five wordings of the trend mandate"): `trend-exit`
+# gives a filled range that price has left an exit in figures, says what
+# "slowed" means and when a resting range is stale, and its looks show the
+# open range in a frame that does not move with the price (`frame: range`).
+# Two models, Haiku and Opus, each agent deciding alone in a folder of its
+# own under data/agent/wording-g/ (not committed). Weeks e and f, the two
+# newest, fell inside a falling month, so every trend wording stayed out and
+# only the falling-month test was tried. Files g and h are fixed by another
+# rule that reads no prices: the two Monday-to-Sunday weeks of September
+# 2026 that no wording has run on; this is the earlier of them. It screens whether the
+# wording is followed; it does not rank what makes money.
+#
+#   target/release/lpbot agent brief experiments/agent-wording-g.yml --agent h-exit
+#   target/release/lpbot agent evaluate experiments/agent-wording-g.yml --horizons next,1d
+#   target/release/lpbot run experiments/agent-wording-g.yml --results-dir runs/wording
+
+experiment: agent-wording-g
+base: config/mainnet.yml
+mode: backtest
+window: { from: 2026-09-07, to: 2026-09-13 }
+run: { capital_usd: 10000, loss_limit_pct: 20, autonomy: auto }
+strategy: eth-zone-roundtrip
+set:
+  sim.series_every: 15m
+sweep:
+  pool: ["0x88e6A0c2dDD26FEEb64F039a2c41296FcB3f5640"]   # USDC/WETH 0.05%
+  value_token: [USDC]
+  capital_share: [1.0]
+  signal_step: [5m]
+  agent:
+    - { name: h-trend, model: claude-haiku-5-5, mandate: trend, decisions: data/agent/wording-g/h-trend/h-trend.jsonl }
+    - { name: h-exit, model: claude-haiku-5-5, mandate: trend-exit, frame: range, decisions: data/agent/wording-g/h-exit/h-exit.jsonl }
+    - { name: o-trend, model: claude-opus-5-5, mandate: trend, decisions: data/agent/wording-g/o-trend/o-trend.jsonl }
+    - { name: o-exit, model: claude-opus-5-5, mandate: trend-exit, frame: range, decisions: data/agent/wording-g/o-exit/o-exit.jsonl }
