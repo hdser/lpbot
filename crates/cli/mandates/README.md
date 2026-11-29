@@ -18,6 +18,7 @@ A mandate is the way of trading an agent is told to follow: a section of its bri
 | `trend-v1.md` | The first text of it, kept for comparison: "give a position up when the long timeframe turns" |
 | `trend-stop.md` | `trend`, plus a way out of a filled range that price has left by more than its width |
 | `trend-steps.md` | `trend` as a numbered procedure |
+| `trend-exit.md` | `trend`, with an exit in figures for a filled range price has left (beyond its far edge by its width, or held five days beyond it), a measure of when a move has slowed, a round trip that excludes a touch of the edge, and when a resting range is stale. Meant with `frame: range`, which adds a `Range` line to each look: the range's width and where the price is against its edges |
 | `trend-why.md` | The reasons a range earns and loses; the agent names its own two exit conditions before each entry |
 | `range.md` | Only in a sideways market, inside the band the month held |
 | `fade.md` | Out by default; one entry after a fast move, betting it stalls |
@@ -26,3 +27,5 @@ A mandate is the way of trading an agent is told to follow: a section of its bri
 `open`, or no mandate, leaves the agent to itself and has no file.
 
 To add or change one: write the file, add its line to `MANDATE_TEXTS` in `crates/cli/src/agent_brief.rs`, and build. The binary carries the texts it was built with, so a run's wording cannot change under it; a wording that has run forward is not edited, a new one gets a new name. No dates in a mandate, and nothing the look does not show. `docs/RESEARCH.md` has how the wordings compared.
+
+An agent entry may also set `frame: range` (`agent.frame`): its looks then show an open range in a frame that does not move with the price, its width and where the price is against its two edges, after the `Position` line. It is off unless set, so the looks of runs that began before it read as they did.

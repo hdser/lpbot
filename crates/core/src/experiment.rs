@@ -306,6 +306,7 @@ pub const OPTIONAL_SETTINGS: &[(&str, &[&str])] = &[
     ("exit.trend_min_pct", &[]),
     ("exit.trend_max_pct", &[]),
     ("agent.mandate", &[]),
+    ("agent.frame", &[]),
 ];
 
 /// Whether `dotted` is an optional setting, or one key of an optional group;

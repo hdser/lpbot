@@ -19,8 +19,9 @@ use crate::run_cmd::run_window;
 /// it can be read and changed without reading code; the binary carries the
 /// text it was built with, so a run's wording cannot change under it.
 /// `trend-*` are wordings of the same idea, to be compared.
-const MANDATE_TEXTS: [(&str, &str); 8] = [
+const MANDATE_TEXTS: [(&str, &str); 9] = [
     ("trend", include_str!("../mandates/trend.md")),
+    ("trend-exit", include_str!("../mandates/trend-exit.md")),
     ("trend-v1", include_str!("../mandates/trend-v1.md")),
     ("trend-stop", include_str!("../mandates/trend-stop.md")),
     ("trend-steps", include_str!("../mandates/trend-steps.md")),
@@ -63,6 +64,28 @@ pub fn mandate(strategy: &StrategyConfig) -> Result<Option<&'static str>> {
                 ),
             }
         }
+    }
+}
+
+/// Whether a run's looks show an open range in a frame that does not move
+/// with the price (`agent.frame: range`): its width and where the price is
+/// against its edges. Off unless set, so the looks of runs that began
+/// before it existed read as they did.
+pub fn frame(strategy: &StrategyConfig) -> Result<bool> {
+    let value = strategy
+        .extra
+        .get("agent")
+        .and_then(|agent| agent.get("frame"));
+    match value {
+        None | Some(serde_yaml::Value::Null) => Ok(false),
+        Some(value) => match value.as_str().map(str::trim) {
+            Some("range") => Ok(true),
+            Some("none") => Ok(false),
+            _ => bail!(
+                "agent.frame is `range` (show an open range's width and where the price is \
+                 against its edges) or `none`"
+            ),
+        },
     }
 }
 
@@ -344,6 +367,10 @@ mod tests {
         assert!(!usd("trend").contains("far edge"));
         assert!(usd("trend-steps").contains("C30 is below zero by more than 3 x V30"));
         assert!(usd("trend-why").contains("the one that proves it wrong"));
+        assert!(usd("trend-exit").contains("held five days with price still below its far edge"));
+        assert!(usd("trend-exit").contains("less than a quarter of the 4-hour line's"));
+        assert!(usd("trend-exit").contains("A resting range (all in USDC) is stale"));
+        assert!(mandate_text("trend-exit", "WETH", false).contains("wait for a rise before"));
         assert!(mandate_text("trend-stop", "WETH", false).contains("above the range's far edge"));
         assert!(mandate_text("trend", "WETH", false).contains("clearly rising, stay out"));
         assert!(mandate_text("trend", "USDC", true).contains("clearly falling, stay out"));
@@ -396,6 +423,11 @@ mod tests {
         assert!(mandate(&strategy("{ mandate: 3 }")).is_err());
         let with_file = strategy("{ mandate: scalper, decisions: data/agent/x/a.jsonl }");
         assert!(crate::agent_log::identity(&with_file).is_err());
+        // The frame is off unless asked for, and only `range` or `none`.
+        assert!(!frame(&strategy("{ name: a }")).unwrap());
+        assert!(frame(&strategy("{ name: a, frame: range }")).unwrap());
+        assert!(!frame(&strategy("{ name: a, frame: none }")).unwrap());
+        assert!(frame(&strategy("{ name: a, frame: fixed }")).is_err());
     }
 
     #[test]
