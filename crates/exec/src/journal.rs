@@ -11,6 +11,8 @@
 
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
 
 use alloy_primitives::{B256, U256};
 use lpbot_core::StepRecord;
@@ -68,6 +70,19 @@ pub enum Entry {
 }
 
 impl Entry {
+    /// The entry's name, as the journal's `entry` field writes it.
+    pub fn kind(&self) -> &'static str {
+        match self {
+            Entry::Intent { .. } => "intent",
+            Entry::Planned { .. } => "planned",
+            Entry::Simulated { .. } => "simulated",
+            Entry::Sent { .. } => "sent",
+            Entry::Confirmed { .. } => "confirmed",
+            Entry::Reconciled { .. } => "reconciled",
+            Entry::Abandoned { .. } => "abandoned",
+        }
+    }
+
     pub fn id(&self) -> &str {
         match self {
             Entry::Intent { id, .. }
@@ -85,11 +100,40 @@ impl Entry {
 #[derive(Debug, Clone)]
 pub struct Journal {
     path: PathBuf,
+    stop: Option<Arc<Stop>>,
 }
+
+/// Where a crash test stops the executor: right after the `after`-th entry
+/// of a kind is written.
+#[derive(Debug)]
+struct Stop {
+    kind: &'static str,
+    after: usize,
+    seen: AtomicUsize,
+}
+
+/// The error a journal stopped by [`Journal::stopping_after`] returns.
+pub const STOPPED: &str = "stopped by the crash test";
 
 impl Journal {
     pub fn new(path: impl Into<PathBuf>) -> Self {
-        Self { path: path.into() }
+        Self {
+            path: path.into(),
+            stop: None,
+        }
+    }
+
+    /// For crash tests: the journal writes and syncs its `after`-th entry
+    /// of `kind` (`intent`, `planned`, `simulated`, `sent`, `confirmed`,
+    /// counted from 1) and then fails, as a process killed right after that
+    /// line leaves it. Every later append fails too.
+    pub fn stopping_after(mut self, kind: &'static str, after: usize) -> Self {
+        self.stop = Some(Arc::new(Stop {
+            kind,
+            after,
+            seen: AtomicUsize::new(0),
+        }));
+        self
     }
 
     pub fn path(&self) -> &Path {
@@ -98,6 +142,11 @@ impl Journal {
 
     /// Appends an entry and syncs it to disk before returning.
     pub fn append(&self, entry: &Entry) -> std::io::Result<()> {
+        if let Some(stop) = &self.stop {
+            if stop.seen.load(Ordering::SeqCst) >= stop.after {
+                return Err(std::io::Error::other(STOPPED));
+            }
+        }
         if let Some(parent) = self.path.parent() {
             std::fs::create_dir_all(parent)?;
         }
@@ -107,7 +156,15 @@ impl Journal {
             .open(&self.path)?;
         let line = serde_json::to_string(entry).expect("an entry always serializes");
         writeln!(file, "{line}")?;
-        file.sync_all()
+        file.sync_all()?;
+        if let Some(stop) = &self.stop {
+            if entry.kind() == stop.kind
+                && stop.seen.fetch_add(1, Ordering::SeqCst) + 1 >= stop.after
+            {
+                return Err(std::io::Error::other(STOPPED));
+            }
+        }
+        Ok(())
     }
 
     /// Every entry, in order. A last line cut short by a crash is left out;
@@ -160,51 +217,102 @@ pub enum Stage {
     },
 }
 
-/// The last action that was neither read back nor given up, if any.
-pub fn open_action(entries: &[Entry]) -> Option<Stage> {
+/// Whether an entry with `entry_id` is part of action `id`: the action's
+/// own entries carry its id, those of each of its transactions
+/// `<id>/<index>`.
+pub fn belongs(entry_id: &str, id: &str) -> bool {
+    entry_id == id
+        || entry_id
+            .strip_prefix(id)
+            .is_some_and(|rest| rest.starts_with('/'))
+}
+
+/// The entries of the last action, from its intent on, if it is neither
+/// read back nor given up.
+pub fn open_entries(entries: &[Entry]) -> Option<Vec<&Entry>> {
     let last_intent = entries
         .iter()
         .rposition(|e| matches!(e, Entry::Intent { .. }))?;
-    let id = entries[last_intent].id().to_string();
+    let id = entries[last_intent].id();
     let mine: Vec<&Entry> = entries[last_intent..]
         .iter()
-        .filter(|e| e.id() == id)
+        .filter(|e| belongs(e.id(), id))
         .collect();
-    if mine
+    let closed = mine
         .iter()
-        .any(|e| matches!(e, Entry::Reconciled { .. } | Entry::Abandoned { .. }))
-    {
-        return None;
+        .any(|e| matches!(e, Entry::Reconciled { .. } | Entry::Abandoned { .. }) && e.id() == id);
+    (!closed).then_some(mine)
+}
+
+/// One transaction of an action that was sent and is not known to have
+/// landed: its id, nonce and every hash sent for that nonce.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Unconfirmed {
+    pub id: String,
+    pub nonce: u64,
+    pub hashes: Vec<B256>,
+}
+
+/// The transactions of `entries` sent and neither confirmed nor found
+/// dropped, in order.
+pub fn unconfirmed(entries: &[&Entry]) -> Vec<Unconfirmed> {
+    let mut open: Vec<Unconfirmed> = Vec::new();
+    for entry in entries {
+        match entry {
+            Entry::Sent {
+                id, nonce, hash, ..
+            } => match open.iter_mut().find(|u| u.id == *id && u.nonce == *nonce) {
+                Some(u) => u.hashes.push(*hash),
+                None => open.push(Unconfirmed {
+                    id: id.clone(),
+                    nonce: *nonce,
+                    hashes: vec![*hash],
+                }),
+            },
+            // Landed, or found dropped on a restart.
+            Entry::Confirmed { id, .. } | Entry::Abandoned { id, .. } => {
+                open.retain(|u| u.id != *id)
+            }
+            _ => {}
+        }
     }
-    if let Some(Entry::Confirmed { hash, success, .. }) = mine
+    open
+}
+
+/// The last action that was neither read back nor given up, if any: where
+/// it stands by its newest transaction.
+pub fn open_action(entries: &[Entry]) -> Option<Stage> {
+    let mine = open_entries(entries)?;
+    let id = mine[0].id().to_string();
+    // The newest send or receipt says where it stands.
+    match mine
         .iter()
         .rev()
-        .find(|e| matches!(e, Entry::Confirmed { .. }))
+        .find(|e| matches!(e, Entry::Sent { .. } | Entry::Confirmed { .. }))
     {
-        return Some(Stage::Landed {
+        None => Some(Stage::NotSent { id }),
+        Some(Entry::Confirmed { hash, success, .. }) => Some(Stage::Landed {
             id,
             hash: *hash,
             success: *success,
-        });
-    }
-    let sent: Vec<(u64, B256)> = mine
-        .iter()
-        .filter_map(|e| match e {
-            Entry::Sent { nonce, hash, .. } => Some((*nonce, *hash)),
-            _ => None,
-        })
-        .collect();
-    match sent.last() {
-        None => Some(Stage::NotSent { id }),
-        Some((nonce, _)) => Some(Stage::Sent {
+        }),
+        Some(Entry::Sent { id: sub, nonce, .. }) => Some(Stage::Sent {
             id,
             nonce: *nonce,
-            hashes: sent
+            hashes: mine
                 .iter()
-                .filter(|(n, _)| n == nonce)
-                .map(|(_, h)| *h)
+                .filter_map(|e| match e {
+                    Entry::Sent {
+                        id: i,
+                        nonce: n,
+                        hash,
+                        ..
+                    } if i == sub && n == nonce => Some(*hash),
+                    _ => None,
+                })
                 .collect(),
         }),
+        Some(_) => unreachable!("only sends and receipts are looked for"),
     }
 }
 
@@ -401,6 +509,82 @@ mod tests {
             reason: "reverted".into(),
         });
         assert_eq!(open_action(&entries), None);
+    }
+
+    /// The trader journals an action's transactions under `<id>/<index>`:
+    /// before this was read, an action killed after its mint was sent
+    /// looked as if nothing had been sent, and would have been planned, and
+    /// minted, again.
+    #[test]
+    fn an_actions_transactions_count_as_its_own_and_the_newest_says_where_it_stands() {
+        let id = "run/150/1/open";
+        let mut entries = vec![intent(id), sent(&format!("{id}/0"), 4, 1)];
+        assert_eq!(
+            open_action(&entries),
+            Some(Stage::Sent {
+                id: id.into(),
+                nonce: 4,
+                hashes: vec![B256::repeat_byte(1)]
+            })
+        );
+        entries.push(Entry::Confirmed {
+            id: format!("{id}/0"),
+            hash: B256::repeat_byte(1),
+            block: 9,
+            success: true,
+        });
+        assert!(matches!(open_action(&entries), Some(Stage::Landed { .. })));
+        // The second transaction sent after the first landed: sent again.
+        entries.push(sent(&format!("{id}/1"), 5, 2));
+        entries.push(sent(&format!("{id}/1"), 5, 3));
+        assert_eq!(
+            open_action(&entries),
+            Some(Stage::Sent {
+                id: id.into(),
+                nonce: 5,
+                hashes: vec![B256::repeat_byte(2), B256::repeat_byte(3)]
+            })
+        );
+        let open = open_entries(&entries).unwrap();
+        assert_eq!(
+            unconfirmed(&open),
+            vec![Unconfirmed {
+                id: format!("{id}/1"),
+                nonce: 5,
+                hashes: vec![B256::repeat_byte(2), B256::repeat_byte(3)]
+            }]
+        );
+        // Another action whose id starts the same is not this one's.
+        assert!(belongs(&format!("{id}/1"), id));
+        assert!(!belongs(&format!("{id}x/1"), id));
+        assert!(!belongs("run/150/1", id));
+        // Only the action's own read-back closes it, not a transaction's.
+        entries.push(Entry::Reconciled {
+            id: id.into(),
+            token_id: None,
+            liquidity: 0,
+            note: String::new(),
+        });
+        assert_eq!(open_action(&entries), None);
+    }
+
+    #[test]
+    fn a_stopped_journal_writes_the_line_it_stops_after_and_nothing_more() {
+        let path = temp("stop");
+        let journal = Journal::new(&path).stopping_after("sent", 2);
+        journal.append(&intent("a")).unwrap();
+        journal.append(&sent("a/0", 4, 1)).unwrap();
+        let error = journal.append(&sent("a/1", 5, 2)).unwrap_err();
+        assert_eq!(error.to_string(), STOPPED);
+        assert!(journal.append(&intent("b")).is_err());
+        let written = Journal::new(&path).read().unwrap();
+        assert_eq!(
+            written.len(),
+            3,
+            "the second send is on disk, nothing after it"
+        );
+        assert_eq!(written[2].kind(), "sent");
+        std::fs::remove_file(path).unwrap();
     }
 
     #[test]

@@ -5,14 +5,17 @@
 //! It acts only on actions decided after it started, once their block has
 //! `confirmations` blocks on top, and each once: an action's id is its run,
 //! block, campaign and name, and an id already in the journal is never sent
-//! again. On start it reads the journal and refuses to go on while an
-//! action is left open. The pause flag holds entries; `exit-all` takes the
-//! open position out and swaps back, once. The simulated run is not
-//! changed by what happens on the chain: paper mode's tables are its twin.
+//! again. On start, an action a crash left open is settled first
+//! (`Trader::resume`: what was sent waited for, what remains worked out
+//! from the chain), before any new one. The pause flag holds entries;
+//! `exit-all` takes the open position out and swaps back, once. The
+//! simulated run is not changed by what happens on the chain: paper mode's
+//! tables are its twin.
 //!
-//! Custody is a test account on a local fork (chain id 31337) until the
-//! owner's Safe exists; with a Safe, the roles modifier, the Safe's modules
-//! and the members are checked (`lpbot_exec::custody`) before anything runs.
+//! It sends to a local fork (chain id 31337) only, until M7 (`docs/PLAN.md`).
+//! Custody is a test account there, or a Safe built on the fork; with a
+//! Safe, the roles modifier, the Safe's modules and the members are checked
+//! (`lpbot_exec::custody`) before anything runs.
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -21,7 +24,7 @@ use alloy_primitives::{address, Address, B256, U256};
 use anyhow::{anyhow, bail, Context, Result};
 use lpbot_core::StepRecord;
 use lpbot_exec::custody;
-use lpbot_exec::journal::{open_action, recovery, ChainView, Entry, Journal, Recovery};
+use lpbot_exec::journal::{open_entries, Entry, Journal};
 use lpbot_exec::submit::{FeePolicy, Node, RpcNode};
 use lpbot_exec::trader::{Contracts, Custody, Limits, PoolInfo, Trader, LOCAL_CHAIN_ID};
 use lpbot_risk::checks::ActionLog;
@@ -161,6 +164,19 @@ fn safe_modules(node: &RpcNode<'_>, safe: Address) -> Result<Vec<Address>> {
         .collect()
 }
 
+/// Refuses every chain but a local fork: nothing is sent to mainnet before
+/// M7, where the owner's first campaign is confirmed by hand.
+pub fn check_chain(chain_id: u64) -> Result<()> {
+    if chain_id != LOCAL_CHAIN_ID {
+        bail!(
+            "lpbot live sends to a local fork only (chain id {LOCAL_CHAIN_ID}) until M7 \
+             (docs/PLAN.md), whose first campaign the owner confirms by hand; this node answers \
+             chain id {chain_id}. Point --rpc at `anvil --fork-url <the node> --chain-id 31337`"
+        );
+    }
+    Ok(())
+}
+
 /// Checks the custody before anything is sent.
 fn preflight(node: &RpcNode<'_>, chain_id: u64, custody: &CustodyArg) -> Result<()> {
     match custody {
@@ -199,6 +215,7 @@ pub fn live(args: &LiveArgs<'_>) -> Result<()> {
         let v = client.call("eth_chainId", serde_json::json!([]))?;
         u64::from_str_radix(v.as_str().unwrap_or("0x0").trim_start_matches("0x"), 16)?
     };
+    check_chain(chain_id)?;
     preflight(&node, chain_id, &args.custody)?;
     let (custody, socket) = match &args.custody {
         CustodyArg::TestAccount => {
@@ -235,26 +252,24 @@ pub fn live(args: &LiveArgs<'_>) -> Result<()> {
     };
     std::fs::create_dir_all(&args.state_dir)?;
     let journal = Journal::new(args.state_dir.join("journal.jsonl"));
-    // An action a crash left open is settled before anything else.
+    // An action a crash left open is settled before anything else, by the
+    // run it belongs to, at its first step.
     let entries = journal.read()?;
-    let stage = open_action(&entries);
-    if stage.is_some() {
-        let next_nonce = node.next_nonce(custody.sender())?;
-        match recovery(
-            stage,
-            &ChainView {
-                receipt: None,
-                next_nonce,
-            },
-        ) {
-            Recovery::Nothing => {}
-            other => bail!(
-                "the journal {} has an action left open ({other:?}); read the chain back and \
-                 settle it before `lpbot live` starts again",
-                journal.path().display()
-            ),
+    let mut to_resume = match open_entries(&entries).map(|open| open[0].clone()) {
+        Some(Entry::Intent { id, run, .. }) => {
+            if !args.runs.iter().any(|r| r.run_id == run) {
+                bail!(
+                    "the journal {} has action {id} of run {run} left open, and this experiment \
+                     has no such run: start `lpbot live` with the experiment it belongs to, so it \
+                     is settled first",
+                    journal.path().display()
+                );
+            }
+            println!("action {id} was left open by a stop; it is settled first");
+            Some(run)
         }
-    }
+        _ => None,
+    };
     let mut done = done_ids(&entries);
     // Actions are carried out only from the block live mode first started.
     let state_path = args.state_dir.join("state.json");
@@ -327,6 +342,11 @@ pub fn live(args: &LiveArgs<'_>) -> Result<()> {
             .map_or(0, |d| d.as_secs());
         let mut wait = || std::thread::sleep(std::time::Duration::from_secs(4));
         let state = args.pause.state();
+        if to_resume.as_deref() == Some(setup.info.run_id.as_str()) {
+            let resumed = trader.resume(&state, now, &mut sign, &mut wait, 60)?;
+            println!("{}: the open action: {resumed:?}", setup.info.run_id);
+            to_resume = None;
+        }
         if let State::Exiting(why) = &state {
             if !exited {
                 let records = trader.exit_records(value == snapshot.token0, 0)?;
@@ -457,6 +477,17 @@ mod tests {
         let again = pending_actions("r", &steps, 120, 175, &done);
         let ids: Vec<&str> = again.iter().map(|a| a.id.as_str()).collect();
         assert_eq!(ids, ["r/160/2/open", "r/170/2/withdraw"]);
+    }
+
+    #[test]
+    fn nothing_is_sent_but_to_a_local_fork_before_m7() {
+        assert!(check_chain(LOCAL_CHAIN_ID).is_ok());
+        let refused = check_chain(1).unwrap_err().to_string();
+        assert!(
+            refused.contains("until M7") && refused.contains("chain id 1"),
+            "{refused}"
+        );
+        assert!(check_chain(100).is_err());
     }
 
     #[test]

@@ -16,6 +16,12 @@
 //! Supported: a one-sided entry, a close, a withdrawal and a flip. An entry
 //! that holds both tokens (around the price) is refused with a message,
 //! for now.
+//!
+//! A restart settles the action a crash left open before anything else
+//! ([`Trader::resume`]): what was sent is waited for or found dropped, and
+//! what the action still has to do is worked out from the chain, never from
+//! the journal alone, so a mint that landed is adopted and not sent again,
+//! and a position half taken out is finished.
 
 use alloy_primitives::{Address, Bytes, B256, U256};
 use lpbot_core::{Step, StepRecord};
@@ -29,8 +35,8 @@ use lpbot_venues::uniswap_v3::sqrt_price_math::{get_amount0_delta, get_amount1_d
 use lpbot_venues::uniswap_v3::tick_math::get_sqrt_ratio_at_tick;
 
 use crate::abi::selector;
-use crate::calls::Call;
-use crate::journal::{Entry, Journal};
+use crate::calls::{self as call_data_of, exec_transaction_with_role, Call, CollectParams};
+use crate::journal::{open_entries, unconfirmed, Entry, Journal};
 use crate::planner::{less_slippage, plan, Allowances, OpenPosition, PlanContext, Planned};
 use crate::reconcile::{self, Expected, Outcome};
 use crate::submit::{submit, FeePolicy, Landed, Node, Order};
@@ -406,6 +412,66 @@ pub struct Acted {
     pub outcome: Outcome,
 }
 
+/// What a restart did with the action a crash left open.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Resumed {
+    /// The journal had no action open.
+    Nothing,
+    /// The chain already held what the action set out to do: read back and
+    /// closed, nothing sent.
+    ReadBack(Outcome),
+    /// What remained of it was carried out.
+    Finished(Acted),
+    /// Given up, with why: a transaction of it reverted, or what remained
+    /// was refused. Nothing more is sent for it.
+    Abandoned(String),
+}
+
+/// What to read the holder back against when the chain already holds the
+/// whole action: its mint, with the liquidity the chain shows, or nothing.
+fn steps_made(steps: &[StepRecord], book: &Book) -> Vec<StepRecord> {
+    match (steps.last(), book.position) {
+        (Some(record), Some(p)) if matches!(record.step, Step::Mint { .. }) => vec![StepRecord {
+            step: Step::Mint {
+                tick_lower: p.tick_lower,
+                tick_upper: p.tick_upper,
+                liquidity: p.liquidity,
+                amount0: U256::ZERO,
+                amount1: U256::ZERO,
+            },
+            ..record.clone()
+        }],
+        _ => Vec::new(),
+    }
+}
+
+/// The steps of `steps` the chain does not hold yet: a burn of a range the
+/// holder no longer has liquidity in is done, as is a mint of a range it
+/// has liquidity in; swaps stay, and sell what the holder has (nothing,
+/// once done). Pure.
+pub fn remaining_steps(steps: &[StepRecord], position: Option<&OpenPosition>) -> Vec<StepRecord> {
+    let holds = |lower: i32, upper: i32| {
+        position.is_some_and(|p| (p.tick_lower, p.tick_upper) == (lower, upper) && p.liquidity > 0)
+    };
+    steps
+        .iter()
+        .filter(|record| match &record.step {
+            Step::Burn {
+                tick_lower,
+                tick_upper,
+                ..
+            } => holds(*tick_lower, *tick_upper),
+            Step::Mint {
+                tick_lower,
+                tick_upper,
+                ..
+            } => !holds(*tick_lower, *tick_upper),
+            Step::Swap { .. } => true,
+        })
+        .cloned()
+        .collect()
+}
+
 /// The trader: one run's pool, one custody, one journal.
 pub struct Trader<'a> {
     pub node: &'a dyn Node,
@@ -549,6 +615,106 @@ impl Trader<'_> {
         })
     }
 
+    /// The call as the custody sends it: through the roles modifier, as a
+    /// plain call, or as it is from a test account.
+    fn wrap(&self, call: Call) -> Call {
+        match &self.custody {
+            Custody::Roles {
+                roles, role_key, ..
+            } => exec_transaction_with_role(*roles, &call, *role_key, true),
+            Custody::TestAccount { .. } => call,
+        }
+    }
+
+    /// Sends `calls` in order, each journaled as `<id>/<first + index>`.
+    /// Stops at the first that reverts, journaling the action given up.
+    #[allow(clippy::too_many_arguments)]
+    fn send_all(
+        &mut self,
+        id: &str,
+        action: &str,
+        calls: &[Call],
+        first: usize,
+        sign: &mut dyn FnMut(&Eip1559Tx) -> anyhow::Result<SignedTx>,
+        wait: &mut dyn FnMut(),
+    ) -> anyhow::Result<Vec<Landed>> {
+        let mut landed = Vec::new();
+        for (offset, call) in calls.iter().enumerate() {
+            let index = first + offset;
+            self.journal.append(&Entry::Planned {
+                id: format!("{id}/{index}"),
+                to: format!("{:#x}", call.to),
+                calldata_sha256: hex::encode(alloy_primitives::keccak256(&call.data)),
+            })?;
+            let order = Order {
+                id: format!("{id}/{index}"),
+                chain_id: self.chain_id,
+                from: self.custody.sender(),
+                to: call.to,
+                data: Bytes::from(call.data.clone()),
+                exit: kind_of(action) == Kind::Exit,
+            };
+            let done = submit(self.node, sign, &order, &self.fees, &self.journal, wait, 60)?;
+            if !done.success {
+                self.journal.append(&Entry::Abandoned {
+                    id: id.into(),
+                    reason: format!("transaction {index} reverted ({})", done.hash),
+                })?;
+                anyhow::bail!(
+                    "transaction {index} of `{action}` reverted ({}); the rest was not sent. \
+                     Read the chain back before the next action",
+                    done.hash
+                );
+            }
+            landed.push(done);
+        }
+        Ok(landed)
+    }
+
+    /// Reads the holder back against what the action's last step made, and
+    /// journals it, closing the action.
+    fn read_back(&self, id: &str, live: &[StepRecord]) -> anyhow::Result<Outcome> {
+        let expected = match live.last().map(|r| &r.step) {
+            Some(Step::Mint {
+                tick_lower,
+                tick_upper,
+                liquidity,
+                ..
+            }) => Expected::Position {
+                tick_lower: *tick_lower,
+                tick_upper: *tick_upper,
+                min_liquidity: less_slippage(U256::from(*liquidity), self.limits.slippage_ppm)
+                    .map_or(0, |l| l.to::<u128>()),
+            },
+            _ => Expected::None,
+        };
+        let after = self.book()?;
+        let found = match (&expected, after.position) {
+            (Expected::Position { .. }, Some(p)) => Some(reconcile::read_position(
+                self.node,
+                self.contracts.position_manager,
+                self.custody.holder(),
+                p.token_id,
+            )?),
+            _ => None,
+        };
+        let outcome = reconcile::compare(found, &expected);
+        let (token_id, liquidity) = match &outcome {
+            Outcome::Adopt(Some(p)) => (Some(p.token_id), p.liquidity),
+            _ => (None, 0),
+        };
+        self.journal.append(&Entry::Reconciled {
+            id: id.into(),
+            token_id,
+            liquidity,
+            note: match &outcome {
+                Outcome::Adopt(_) => "as planned".into(),
+                Outcome::Differs(why) => why.clone(),
+            },
+        })?;
+        Ok(outcome)
+    }
+
     /// Carries out one action of the engine: anchors it on the chain,
     /// checks it, plans it, sends each transaction in order, and reads the
     /// position back. Every step is journaled under `id` before it is
@@ -598,76 +764,232 @@ impl Trader<'_> {
         let planned =
             plan(&live, &self.context(book.position, now)?).map_err(|e| anyhow::anyhow!("{e}"))?;
         let calls = transactions(&planned, &self.custody);
-        let mut landed = Vec::new();
-        for (index, call) in calls.iter().enumerate() {
-            self.journal.append(&Entry::Planned {
-                id: format!("{id}/{index}"),
-                to: format!("{:#x}", call.to),
-                calldata_sha256: hex::encode(alloy_primitives::keccak256(&call.data)),
-            })?;
-            let order = Order {
-                id: format!("{id}/{index}"),
-                chain_id: self.chain_id,
-                from: self.custody.sender(),
-                to: call.to,
-                data: Bytes::from(call.data.clone()),
-                exit: kind_of(action) == Kind::Exit,
-            };
-            let done = submit(self.node, sign, &order, &self.fees, &self.journal, wait, 60)?;
-            if !done.success {
-                self.journal.append(&Entry::Abandoned {
-                    id: id.into(),
-                    reason: format!("transaction {index} reverted ({})", done.hash),
-                })?;
+        let landed = self.send_all(id, action, &calls, 0, sign, wait)?;
+        self.actions.record(&pool, now);
+        let outcome = self.read_back(id, &live)?;
+        Ok(Ok(Acted {
+            live,
+            landed,
+            outcome,
+        }))
+    }
+
+    /// Settles the action a crash left open, before anything else is sent:
+    /// waits for what was sent (up to `max_rounds` waits) or finds it
+    /// dropped, then works out from the chain what the action still has to
+    /// do and does that. Never sends a step the chain already holds: a mint
+    /// that landed is adopted, a position taken out is not taken out again,
+    /// and one whose liquidity is out but whose NFT is left is collected
+    /// and burned.
+    #[allow(clippy::too_many_arguments)]
+    pub fn resume(
+        &mut self,
+        pause: &State,
+        now: u64,
+        sign: &mut dyn FnMut(&Eip1559Tx) -> anyhow::Result<SignedTx>,
+        wait: &mut dyn FnMut(),
+        max_rounds: usize,
+    ) -> anyhow::Result<Resumed> {
+        self.check_custody()?;
+        let entries = self.journal.read()?;
+        let Some(open) = open_entries(&entries) else {
+            return Ok(Resumed::Nothing);
+        };
+        let Entry::Intent {
+            id, action, steps, ..
+        } = open[0].clone()
+        else {
+            unreachable!("an open action starts with its intent")
+        };
+        let next_index = open
+            .iter()
+            .filter_map(|e| e.id().strip_prefix(&format!("{id}/")))
+            .filter_map(|rest| rest.parse::<usize>().ok())
+            .max()
+            .map_or(0, |i| i + 1);
+
+        // What was sent: landed, still pending, or dropped.
+        let mut reverted = open.iter().find_map(|e| match e {
+            Entry::Confirmed {
+                success: false,
+                hash,
+                ..
+            } => Some(*hash),
+            _ => None,
+        });
+        for tx in unconfirmed(&open) {
+            let mut settled = false;
+            for _ in 0..max_rounds.max(1) {
+                if let Some((hash, (block, success))) = tx
+                    .hashes
+                    .iter()
+                    .rev()
+                    .find_map(|h| {
+                        self.node
+                            .receipt(*h)
+                            .transpose()
+                            .map(|r| r.map(|r| (*h, r)))
+                    })
+                    .transpose()?
+                {
+                    self.journal.append(&Entry::Confirmed {
+                        id: tx.id.clone(),
+                        hash,
+                        block,
+                        success,
+                    })?;
+                    if !success {
+                        reverted = Some(hash);
+                    }
+                    settled = true;
+                    break;
+                }
+                let mut known = false;
+                for h in &tx.hashes {
+                    known |= self.node.transaction_known(*h)?;
+                }
+                if !known {
+                    if self.node.mined_nonce(self.custody.sender())? > tx.nonce {
+                        anyhow::bail!(
+                            "nonce {} is used on the chain but by none of the {} transaction(s) \
+                             the journal sent with it for {}: the keeper's key signed something \
+                             the executor did not. Pause (`lpbot pause`) and check the key",
+                            tx.nonce,
+                            tx.hashes.len(),
+                            tx.id
+                        );
+                    }
+                    // Never reached the node, or dropped: its nonce is free,
+                    // so whatever is sent next takes it, and only one can land.
+                    self.journal.append(&Entry::Abandoned {
+                        id: tx.id.clone(),
+                        reason: format!("not known to the node, nonce {} still free", tx.nonce),
+                    })?;
+                    settled = true;
+                    break;
+                }
+                wait();
+            }
+            if !settled {
                 anyhow::bail!(
-                    "transaction {index} of `{action}` reverted ({}); the rest was not sent. \
-                     Read the chain back before the next action",
-                    done.hash
+                    "{} (nonce {}) is still pending after {max_rounds} waits; start again to \
+                     keep waiting. Nothing else is sent before it lands or is dropped",
+                    tx.id,
+                    tx.nonce
                 );
             }
-            landed.push(done);
         }
+        if let Some(hash) = reverted {
+            let reason = format!("a transaction of it reverted ({hash}); read the chain back");
+            self.journal.append(&Entry::Abandoned {
+                id: id.clone(),
+                reason: reason.clone(),
+            })?;
+            return Ok(Resumed::Abandoned(reason));
+        }
+
+        // What the action still has to do, from the chain.
+        let mut index = next_index;
+        let mut landed = Vec::new();
+        let manager = self.contracts.position_manager;
+        let holder = self.custody.holder();
+        let burns: Vec<(i32, i32)> = steps
+            .iter()
+            .filter_map(|r| match r.step {
+                Step::Burn {
+                    tick_lower,
+                    tick_upper,
+                    ..
+                } => Some((tick_lower, tick_upper)),
+                _ => None,
+            })
+            .collect();
+        // A position whose liquidity is out but whose NFT is left: collect
+        // what it is owed and burn it.
+        if let Some(token_id) = reconcile::newest_token(self.node, manager, holder)? {
+            let p = reconcile::read_position(self.node, manager, holder, token_id)?;
+            if p.liquidity == 0
+                && (p.token0, p.token1, p.fee)
+                    == (self.pool.token0, self.pool.token1, self.pool.fee)
+                && burns.contains(&(p.tick_lower, p.tick_upper))
+            {
+                let mut calls = Vec::new();
+                if p.owed0 > 0 || p.owed1 > 0 {
+                    calls.push(self.wrap(call_data_of::collect(
+                        manager,
+                        &CollectParams {
+                            token_id,
+                            recipient: holder,
+                            amount0_max: u128::MAX,
+                            amount1_max: u128::MAX,
+                        },
+                    )));
+                }
+                calls.push(self.wrap(call_data_of::burn(manager, token_id)));
+                landed.extend(self.send_all(&id, &action, &calls, index, sign, wait)?);
+                index += calls.len();
+            }
+        }
+        let book = self.book()?;
+        let rest = remaining_steps(&steps, book.position.as_ref());
+        let market = self.market()?;
+        let live = if rest.is_empty() {
+            Vec::new()
+        } else {
+            match anchor(&action, &rest, &market, &book) {
+                Ok(live) => live,
+                Err(Refusal::Nothing(_)) => Vec::new(),
+                Err(refusal) => {
+                    let reason = format!("on restart: {refusal}");
+                    self.journal.append(&Entry::Abandoned {
+                        id: id.clone(),
+                        reason: reason.clone(),
+                    })?;
+                    return Ok(Resumed::Abandoned(reason));
+                }
+            }
+        };
+        if live.is_empty() {
+            let outcome = self.read_back(&id, &steps_made(&steps, &book))?;
+            if landed.is_empty() {
+                return Ok(Resumed::ReadBack(outcome));
+            }
+            return Ok(Resumed::Finished(Acted {
+                live,
+                landed,
+                outcome,
+            }));
+        }
+        let pool = format!("{:#x}", self.pool.address);
+        match check(
+            &action,
+            &live,
+            &market,
+            &self.limits,
+            pause,
+            self.node.base_fee()?,
+            self.gas_cap,
+            &mut self.actions,
+            &pool,
+            now,
+        ) {
+            Verdict::Allow => {}
+            Verdict::Defer(why) | Verdict::Veto(why) => {
+                let reason = format!("on restart, what remained was refused: {why}");
+                self.journal.append(&Entry::Abandoned {
+                    id: id.clone(),
+                    reason: reason.clone(),
+                })?;
+                return Ok(Resumed::Abandoned(reason));
+            }
+        }
+        let planned =
+            plan(&live, &self.context(book.position, now)?).map_err(|e| anyhow::anyhow!("{e}"))?;
+        let calls = transactions(&planned, &self.custody);
+        landed.extend(self.send_all(&id, &action, &calls, index, sign, wait)?);
         self.actions.record(&pool, now);
-        // Read back: the range it made, or nothing once taken out.
-        let expected = match live.last().map(|r| &r.step) {
-            Some(Step::Mint {
-                tick_lower,
-                tick_upper,
-                liquidity,
-                ..
-            }) => Expected::Position {
-                tick_lower: *tick_lower,
-                tick_upper: *tick_upper,
-                min_liquidity: less_slippage(U256::from(*liquidity), self.limits.slippage_ppm)
-                    .map_or(0, |l| l.to::<u128>()),
-            },
-            _ => Expected::None,
-        };
-        let after = self.book()?;
-        let found = match (&expected, after.position) {
-            (Expected::Position { .. }, Some(p)) => Some(reconcile::read_position(
-                self.node,
-                self.contracts.position_manager,
-                self.custody.holder(),
-                p.token_id,
-            )?),
-            _ => None,
-        };
-        let outcome = reconcile::compare(found, &expected);
-        let (token_id, liquidity) = match &outcome {
-            Outcome::Adopt(Some(p)) => (Some(p.token_id), p.liquidity),
-            _ => (None, 0),
-        };
-        self.journal.append(&Entry::Reconciled {
-            id: id.into(),
-            token_id,
-            liquidity,
-            note: match &outcome {
-                Outcome::Adopt(_) => "as planned".into(),
-                Outcome::Differs(why) => why.clone(),
-            },
-        })?;
-        Ok(Ok(Acted {
+        let outcome = self.read_back(&id, &live)?;
+        Ok(Resumed::Finished(Acted {
             live,
             landed,
             outcome,
@@ -913,6 +1235,63 @@ mod tests {
             panic!()
         };
         assert!(put <= out, "no more than the burn gave");
+    }
+
+    #[test]
+    fn on_a_restart_only_what_the_chain_does_not_hold_yet_is_left_to_do() {
+        let flip = [
+            record("flip", burn(-1_200, -600)),
+            record("flip", mint(-600, 0, 0, 1_000)),
+        ];
+        let at = |l, u, liquidity| OpenPosition {
+            token_id: U256::from(1u8),
+            tick_lower: l,
+            tick_upper: u,
+            liquidity,
+        };
+        let kinds = |rest: Vec<StepRecord>| -> Vec<&'static str> {
+            rest.iter()
+                .map(|r| match r.step {
+                    Step::Mint { .. } => "mint",
+                    Step::Burn { .. } => "burn",
+                    Step::Swap { .. } => "swap",
+                })
+                .collect()
+        };
+        // Nothing done: the old range still held.
+        let old = at(-1_200, -600, 5);
+        assert_eq!(kinds(remaining_steps(&flip, Some(&old))), ["burn", "mint"]);
+        // Taken out, the new range not made: the mint only.
+        assert_eq!(kinds(remaining_steps(&flip, None)), ["mint"]);
+        // An old NFT with no liquidity left counts as taken out.
+        let emptied = at(-1_200, -600, 0);
+        assert_eq!(kinds(remaining_steps(&flip, Some(&emptied))), ["mint"]);
+        // The new range made: nothing, so it is never minted twice.
+        let new = at(-600, 0, 9);
+        assert!(remaining_steps(&flip, Some(&new)).is_empty());
+        // A close's swap always stays; anchoring sells what is held, which
+        // is nothing once it was done.
+        let close = [
+            record("close", burn(-1_200, -600)),
+            record(
+                "close",
+                Step::Swap {
+                    zero_for_one: false,
+                    amount_in: U256::from(10u8),
+                    amount_out: U256::from(9u8),
+                },
+            ),
+        ];
+        assert_eq!(kinds(remaining_steps(&close, None)), ["swap"]);
+        assert!(matches!(
+            anchor(
+                "close",
+                &remaining_steps(&close, None),
+                &market_at(0),
+                &book(5, 0, None)
+            ),
+            Err(Refusal::Nothing(_))
+        ));
     }
 
     #[test]
