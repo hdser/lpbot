@@ -18,7 +18,7 @@ A mandate is the way of trading an agent is told to follow: a section of its bri
 | `trend-v1.md` | The first text of it, kept for comparison: "give a position up when the long timeframe turns" |
 | `trend-stop.md` | `trend`, plus a way out of a filled range that price has left by more than its width |
 | `trend-steps.md` | `trend` as a numbered procedure |
-| `trend-exit.md` | `trend`, with an exit in figures for a filled range price has left (beyond its far edge by its width, or held five days beyond it), a measure of when a move has slowed, a round trip that excludes a touch of the edge, and when a resting range is stale. Meant with `frame: range`, which adds a `Range` line to each look: the range's width and where the price is against its edges |
+| `trend-exit.md` | `trend`, with an exit in figures for a filled range price has left (beyond its far edge by its width, or held five days beyond it), a measure of when a move has slowed, a round trip that excludes a touch of the edge, and when a resting range is stale. Meant with `frame: range`, which adds a `Range` line to each look: the range's width and where the price is against its edges. Its entry timing turned out unusable on four weeks (`docs/RESEARCH.md`, 29 November 2026): do not run it forward |
 | `trend-why.md` | The reasons a range earns and loses; the agent names its own two exit conditions before each entry |
 | `range.md` | Only in a sideways market, inside the band the month held |
 | `fade.md` | Out by default; one entry after a fast move, betting it stalls |
