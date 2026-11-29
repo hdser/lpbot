@@ -138,8 +138,8 @@ A first adaptive patience decision and a walk-forward calibrator exist and run o
 
 Known gaps, in the order they matter:
 
-1. The odds are unconditional. They do not depend on how far price already is from the range, how long it has been away, or the long-horizon state. Condition them before trusting the decision on real data.
-2. Decisions are not scored afterwards against the two options not taken (the `decisions` table has the expectations, not the outcomes).
+1. Conditioned odds are built (`patience.conditioning`: `off`, `distance`, `distance_time` or `calibrated`; `lpbot_data::odds::TickBuckets::move_odds_given`), and the calibrator fits them, but they have only run on simulated data: `experiments/conditioned-odds-eth.yml` (`lpbot run`, then `lpbot calibrate`) is the first test on real history. The long-horizon state is not part of the conditioning. `off` stays the default and reproduces every earlier run.
+2. Scoring is built (`patience.score_horizon`): each decision is scored against the two options not taken, as a one-step deviation, into `result_wait`, `result_flip` and `result_close` in the `decisions` table (`experiments/scored-rules-eth.yml` for the fixed rules). Nothing has been scored on real history yet, and the scores do not feed the calibrator.
 3. The calibrator fits the patience settings only. Width and fee tier are compared by sweeping them; zone-ranking weights and entry shape are not searched.
 4. A run trades one pool with one campaign at a time; `allocator` settings in the config are not used yet.
 5. Entries are one-sided or around the price (`entry.shape`), with an optional move back around the price once price has left (`exit.recenter_after`). Both still carry the trend against the value token while a position is wholly in the other token; hedges are designed but not built. A ladder of adjacent ranges is one range in v3 maths and is not built as a separate shape.

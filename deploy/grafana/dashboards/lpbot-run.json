@@ -2438,7 +2438,7 @@
           "rawQuery": true,
           "editorMode": "code",
           "format": "table",
-          "rawSql": "select to_timestamp(time) as time, campaign, leg, tick, round(seconds_stranded / 3600.0, 1) as hours_stranded, action, target_lower, target_upper, expected_wait, expected_flip, expected_close from decisions where run_id = '$run' order by 1"
+          "rawSql": "select to_timestamp(time) as time, campaign, leg, tick, round(seconds_stranded / 3600.0, 1) as hours_stranded, action, target_lower, target_upper, expected_wait, expected_flip, expected_close, wait_odds, odds_basis, result_wait, result_flip, result_close from decisions where run_id = '$run' order by 1"
         }
       ],
       "fieldConfig": {
@@ -2515,11 +2515,71 @@
                 "value": "expected if closing"
               }
             ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "wait_odds"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "odds of a return"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "odds_basis"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "odds counted on"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "result_wait"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "scored: waiting"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "result_flip"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "scored: flipping"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "result_close"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "scored: closing"
+              }
+            ]
           }
         ]
       },
       "options": {},
-      "description": "Each patience decision while a position was out of range: the expected outcome of waiting, flipping and closing, in the value token, and the action chosen."
+      "description": "Each patience decision while a position was out of range: the expected outcome of waiting, flipping and closing, in the value token, and the action chosen. The odds of a return are what waiting was counted with, and what on (every starting point, or those in the same state as now). With patience.score_horizon set, each option's score is what it did over that time, in the value token; the option taken is the run itself."
     }
   ]
 }
