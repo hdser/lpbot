@@ -61,10 +61,12 @@ fn sql_type(column: &Column) -> &'static str {
 }
 
 /// The column a table's rows are replaced by: the run for a result table,
-/// the pool for a pool table or a live table.
+/// the pool for a pool table or a live table, the ladder for `standings`.
 pub fn key_column(table: &str) -> &'static str {
     if POOL_TABLES.contains(&table) || LIVE_TABLES.contains(&table) {
         "pool"
+    } else if table == crate::plan_tables::STANDINGS {
+        "ladder"
     } else {
         "run_id"
     }
@@ -103,8 +105,8 @@ pub fn schema_sql(table: &Table) -> Result<Vec<String>, LoadError> {
 }
 
 /// The six result tables, the two agent tables, the two pool tables, the
-/// five live tables and the supervisor table as SQL, for a database that
-/// has no runs yet.
+/// five live tables, the supervisor table and the two plan tables as SQL,
+/// for a database that has no runs yet.
 ///
 /// The viewer's dashboards query these tables. Creating them empty lets a
 /// fresh database show "no data" instead of an error. The same text is
@@ -116,10 +118,10 @@ pub fn full_schema_sql() -> String {
     tables.extend(pool_tables(&PoolInfo::default(), &[], &[]));
     let mut sql = String::from(
         "-- The six result tables, the two agent tables, the two pool tables, the\n\
-         -- five live tables and the supervisor table, empty. Generated from the\n\
-         -- table definitions in crates/sim/src/tables.rs, agent_tables.rs,\n\
-         -- live_tables.rs and supervisor_tables.rs; do not edit by hand. To\n\
-         -- regenerate:\n\
+         -- five live tables, the supervisor table and the two plan tables, empty.\n\
+         -- Generated from the table definitions in crates/sim/src/tables.rs,\n\
+         -- agent_tables.rs, live_tables.rs, supervisor_tables.rs and\n\
+         -- plan_tables.rs; do not edit by hand. To regenerate:\n\
          --   LPBOT_WRITE_SCHEMA=1 cargo test -p lpbot-sim schema_file\n",
     );
     for table in &tables {
@@ -131,6 +133,7 @@ pub fn full_schema_sql() -> String {
     }
     sql.push_str(&crate::live_db::live_schema());
     sql.push_str(&crate::supervisor_tables::supervisor_schema());
+    sql.push_str(&crate::plan_tables::plan_schema());
     sql
 }
 

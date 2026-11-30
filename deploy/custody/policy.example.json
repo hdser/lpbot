@@ -1,0 +1,27 @@
+{
+  "_note": "Copy to a file outside the repository (for example data/custody/policy.json on the owner's machine), set the four addresses and size the daily allowances to the run's capital. The script refuses the 0x... placeholders.",
+  "chainId": 1,
+  "safe": "0x...",
+  "roles": "0x...",
+  "keeper": "0x...",
+  "watchdog": "0x...",
+  "positionManager": "0xC36442b4a4522E871399CD717aBDD847Ab11FE88",
+  "router": "0xE592427A0AEce92De3Edee1F18E0157C05861564",
+  "tokens": {
+    "WBTC": { "address": "0x2260FAC5E5542a773Aa44fBCfeDf7C193bc2C599", "decimals": 8 },
+    "USDC": { "address": "0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48", "decimals": 6 },
+    "WETH": { "address": "0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2", "decimals": 18 },
+    "USDT": { "address": "0xdAC17F958D2ee523a2206206994597C13D831ec7", "decimals": 6 }
+  },
+  "pools": [
+    { "pair": ["USDC", "WETH"], "fee": 500 },
+    { "pair": ["USDC", "WETH"], "fee": 3000 },
+    { "pair": ["WETH", "USDT"], "fee": 500 },
+    { "pair": ["WETH", "USDT"], "fee": 3000 }
+  ],
+  "daily": {
+    "mint": { "USDC": "0", "WETH": "0", "USDT": "0" },
+    "swap": { "USDC": "0", "WETH": "0", "USDT": "0" }
+  },
+  "period": 86400
+}

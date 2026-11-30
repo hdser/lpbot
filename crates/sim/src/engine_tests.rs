@@ -147,6 +147,7 @@ fn settings(rule: FixedRule) -> Settings {
         gas: GasModel::free(),
         block_fees: None,
         series_every: HOUR,
+        score_horizon: None,
         trade_from: T0,
         trade_to: T0 + 1_000 * HOUR,
     }
@@ -901,7 +902,7 @@ fn a_simulated_month_runs_under_every_rule_and_adds_up() {
 
 // --- the adaptive decision ----------------------------------------------
 
-use lpbot_strategy::adaptive::AdaptiveParams;
+use lpbot_strategy::adaptive::{AdaptiveParams, Conditioning};
 
 /// Hours of history in which price swings between two ticks, followed by
 /// the usual entry and a drop below the first range.
@@ -929,6 +930,7 @@ fn params() -> AdaptiveParams {
         switch_margin: 0.000_5,
         reinvest_credit: 0.0,
         lookback_days: 2,
+        ..AdaptiveParams::default()
     }
 }
 
@@ -1064,6 +1066,229 @@ fn without_enough_history_the_adaptive_decision_waits_and_expects_nothing() {
     assert_eq!(out.decisions[0].action, "wait");
     assert_eq!(out.decisions[0].expected_wait, None);
     assert_eq!(out.decisions[0].expected_close, None);
+}
+
+// --- conditioned odds and scored decisions --------------------------------
+
+#[test]
+fn the_odds_waiting_is_counted_with_are_recorded_and_a_fallback_changes_nothing() {
+    let (snapshot, events) = swinging_then_stranded(-60, 10, &[5, 6, -50, -52, 30, 31, 32]);
+    let plain = run(snapshot.clone(), &events, &adaptive(params())).unwrap();
+    let first = plain.decisions.iter().find(|d| d.tick <= -50).unwrap();
+    assert_eq!(first.odds_basis.as_deref(), Some("unconditional"));
+    assert!(first.odds_samples.unwrap() > 0);
+    assert!((0.0..=1.0).contains(&first.wait_odds.unwrap()));
+
+    // Conditioning asked for, but no state has that many matches: the
+    // plain count, and every figure and choice as without it.
+    let unmatched = AdaptiveParams {
+        conditioning: Conditioning::DistanceAndTime,
+        min_samples: 1_000_000,
+        ..params()
+    };
+    let fallback = run(snapshot.clone(), &events, &adaptive(unmatched)).unwrap();
+    assert_eq!(fallback.campaigns, plain.campaigns);
+    assert_eq!(fallback.series, plain.series);
+    assert_eq!(fallback.decisions.len(), plain.decisions.len());
+    for (a, b) in fallback.decisions.iter().zip(&plain.decisions) {
+        assert_eq!(
+            (
+                a.action.as_str(),
+                a.expected_wait,
+                a.expected_flip,
+                a.expected_close
+            ),
+            (
+                b.action.as_str(),
+                b.expected_wait,
+                b.expected_flip,
+                b.expected_close
+            )
+        );
+        assert_eq!((a.wait_odds, a.odds_samples), (b.wait_odds, b.odds_samples));
+        if b.odds_basis.is_some() {
+            assert_eq!(a.odds_basis.as_deref(), Some("fallback"));
+        }
+    }
+
+    // Counted on the state, with enough matches: fewer starting points.
+    let conditioned = AdaptiveParams {
+        conditioning: Conditioning::Distance,
+        min_samples: 1,
+        ..params()
+    };
+    let out = run(snapshot, &events, &adaptive(conditioned)).unwrap();
+    let first_given = out.decisions.iter().find(|d| d.tick <= -50).unwrap();
+    assert_eq!(first_given.odds_basis.as_deref(), Some("distance"));
+    assert!(first_given.odds_samples.unwrap() < first.odds_samples.unwrap());
+    assert_conserved(&out);
+}
+
+/// Price drops through the entry range to -50 and then stays there: each
+/// following block is a flash loan with no fee, so no price moves and no
+/// fees accrue.
+fn dropped_and_still() -> (PoolSnapshot, Vec<TimedEvent>) {
+    let mut blocks: Vec<&[Step]> = vec![&[Step::To(5)], &[Step::To(6)], &[Step::To(-50)]];
+    let still = [Step::Flash(0, 0)];
+    for _ in 0..6 {
+        blocks.push(&still);
+    }
+    history_of(DEEP, &[], &blocks)
+}
+
+fn scored(rule: FixedRule, horizon: u64) -> Settings {
+    Settings {
+        score_horizon: Some(horizon),
+        ..settings(rule)
+    }
+}
+
+/// The equity in the series at a block's end, in whole value tokens.
+fn equity_at(out: &Output, time: u64) -> f64 {
+    out.series.iter().find(|r| r.time == time).unwrap().equity
+}
+
+#[test]
+fn with_price_standing_still_waiting_scores_nothing_and_closing_the_swap_fee() {
+    let (snapshot, events) = dropped_and_still();
+    let out = run(snapshot, &events, &scored(FixedRule::Wait, 3 * HOUR)).unwrap();
+    let first = &out.decisions[0];
+    assert_eq!((first.action.as_str(), first.tick), ("wait", -50));
+    assert_eq!(first.score_horizon, Some(3 * HOUR));
+    // Nothing moved for three hours: waiting changed nothing.
+    assert_eq!(first.result_wait, Some(0.0));
+    // A flip moves the same tokens without a swap and gas is free: all but
+    // the rounding of the new position.
+    assert!(first.result_flip.unwrap().abs() < 1e-15, "{first:?}");
+    // Equity marks the other token after the pool's fee, so closing at an
+    // unmoved price costs only the swap's price impact. Selling x of token0
+    // (after the fee) through liquidity L from the square root price s
+    // returns x s^2 / (1 + x s / L): the mark less a share r / (1 + r) of
+    // it, r = x s / L. What it held is x s^2 in whole tokens.
+    let held = equity_at(&out, first.time);
+    let price = 1.0001f64.powi(-50);
+    let r = held / price * 1e18 * price.sqrt() / DEEP as f64;
+    let impact = -held * r / (1.0 + r);
+    let close = first.result_close.unwrap();
+    assert!(close < 0.0);
+    // Within 1%: the fees earned on the pass, part of what it held, are in
+    // the value token and are not swapped.
+    assert!(
+        (close - impact).abs() < 0.01 * impact.abs(),
+        "{close} against {impact}"
+    );
+    // The last decisions' horizons reach past the history: unscored.
+    let last = out.decisions.last().unwrap();
+    assert_eq!(last.score_horizon, Some(3 * HOUR));
+    assert_eq!((last.result_wait, last.result_close), (None, None));
+}
+
+/// An option is carried out at the decision and the run's own rule
+/// decides after it. Over an hour no later decision acts, so each option
+/// scores exactly what the fixed rule that always takes it did; over two,
+/// the decision an hour later can differ, and only the option taken (the
+/// run itself) and closing (which ends the campaign) still must.
+#[test]
+fn each_option_not_taken_scores_what_the_rule_that_takes_it_did() {
+    // Down through the range, stranded at hours 3 and 4, back up at 5.
+    let (snapshot, events) = history(&THERE_AND_BACK);
+    let near = |a: f64, b: f64| (a - b).abs() < 1e-12;
+    for horizon in [HOUR, 2 * HOUR] {
+        let runs: Vec<Output> = [FixedRule::Wait, FixedRule::Flip, FixedRule::Close]
+            .into_iter()
+            .map(|rule| run(snapshot.clone(), &events, &scored(rule, horizon)).unwrap())
+            .collect();
+        let decided = runs[0].decisions[0].time;
+        // What each rule did over the horizon from the first decision, from
+        // its own series.
+        let did: Vec<f64> = runs
+            .iter()
+            .map(|out| equity_at(out, decided + horizon) - equity_at(out, decided))
+            .collect();
+        for (taken, out) in runs.iter().enumerate() {
+            let first = &out.decisions[0];
+            assert_eq!(first.time, decided);
+            let scored: Vec<f64> = [first.result_wait, first.result_flip, first.result_close]
+                .into_iter()
+                .map(Option::unwrap)
+                .collect();
+            assert!(
+                near(scored[taken], did[taken]),
+                "{horizon}: {first:?} {did:?}"
+            );
+            assert!(near(scored[2], did[2]), "{horizon}: {first:?} {did:?}");
+            if horizon == HOUR {
+                for (scored, did) in scored.iter().zip(&did) {
+                    assert!(near(*scored, *did), "{first:?} {did:?}");
+                }
+            }
+        }
+        if horizon == 2 * HOUR {
+            // Price came back by then: waiting did best, closing worst.
+            assert!(did[0] > did[1] && did[1] > did[2], "{did:?}");
+            // Always closing took the worst option at its decision.
+            let close = &runs[2].decisions[0];
+            let scores = crate::engine::decision_scores(&runs[2].decisions);
+            assert_eq!((scores.scored, scores.best_taken), (1, 0));
+            let best = close.result_wait.unwrap().max(close.result_flip.unwrap());
+            assert!(near(scores.given_up, best - did[2]));
+        }
+    }
+}
+
+#[test]
+fn scoring_leaves_the_run_itself_unchanged() {
+    for (snapshot, events, settings) in [
+        {
+            let (snapshot, events) = history(&THERE_AND_BACK);
+            (snapshot, events, settings(FixedRule::Flip))
+        },
+        {
+            let (snapshot, events) = swinging_then_stranded(-60, 10, &[5, 6, -50, -52, 30, 31, 32]);
+            (snapshot, events, adaptive(params()))
+        },
+    ] {
+        let plain = run(snapshot.clone(), &events, &settings).unwrap();
+        let with = Settings {
+            score_horizon: Some(3 * HOUR),
+            ..settings.clone()
+        };
+        let mut scored = run(snapshot, &events, &with).unwrap();
+        assert!(scored.decisions.iter().any(|d| d.result_wait.is_some()));
+        for row in &mut scored.decisions {
+            row.score_horizon = None;
+            row.result_wait = None;
+            row.result_flip = None;
+            row.result_close = None;
+        }
+        assert_eq!(scored, plain);
+    }
+}
+
+#[test]
+fn decision_scores_count_the_best_option_and_what_was_given_up() {
+    use crate::engine::{decision_scores, DecisionRow};
+    let row = |action: &str, wait, flip, close| DecisionRow {
+        action: action.into(),
+        result_wait: wait,
+        result_flip: flip,
+        result_close: close,
+        ..DecisionRow::default()
+    };
+    let rows = [
+        // Waited, and waiting was best.
+        row("wait", Some(0.3), Some(0.1), Some(-0.1)),
+        // Closed when waiting would have made 0.2 more.
+        row("close", Some(0.1), None, Some(-0.1)),
+        // Flipped, tied with waiting for the best.
+        row("flip", Some(0.2), Some(0.2), Some(0.0)),
+        // Not scored: the history ended first, or a move.
+        row("wait", None, None, None),
+        row("recenter", Some(0.1), None, Some(0.0)),
+    ];
+    let scores = decision_scores(&rows);
+    assert_eq!((scores.scored, scores.best_taken), (3, 2));
+    assert!((scores.given_up - 0.2).abs() < 1e-12);
 }
 
 // --- fees, the share cap and gas ------------------------------------------

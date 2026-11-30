@@ -6,9 +6,14 @@
 #      experiments/ whose window is open at the end and that has no agent)
 #      into runs/forward-rules, up to the newest stored block;
 #   2. runs `lpbot select ladder` on the owner's ladder file, which writes
-#      the plan to data/selection/<ladder>.json.
+#      the plan to data/selection/<ladder>.json and, with a database, the
+#      ladder's rows of the `standings` table (LPBOT_DB_URL, else the one in
+#      deploy/.env, as `make load` does).
 #
 #   deploy/selection/nightly.sh [ladder.yml]     default selection/ladder.yml
+#
+# Until the owner has written selection/ladder.yml, cron runs it on
+# selection/ladder.example.yml: its rows say the gates are placeholders.
 #
 # Agent panels are replayed by deploy/agents/refresh.sh, hourly. The plan
 # moves nothing: the owner approves it (`lpbot select approve`) before the
@@ -44,6 +49,13 @@ fi
 env_value() { sed -n "s/^$1=//p" deploy/.env 2>/dev/null | head -n 1 | tr -d "\"'"; }
 data_dir=$(env_value DATA_DIR)
 export LPBOT_DATA_DIR="${LPBOT_DATA_DIR:-${data_dir:-data}/lake}"
+load=
+if [ -z "${LPBOT_DB_URL:-}" ]; then
+  password=$(env_value POSTGRES_PASSWORD)
+  [ -n "$password" ] && export LPBOT_DB_URL="postgres://lpbot:${password}@127.0.0.1:5432/lpbot"
+  unset password
+fi
+[ -n "${LPBOT_DB_URL:-}" ] && load=--load
 
 last=logs/select-nightly-last.log
 echo "$(stamp) started, ladder $ladder"
@@ -59,7 +71,7 @@ rules=0
     nice -n 10 "$lpbot" run "$exp" --results-dir runs/forward-rules || failed="${failed:+$failed, }$exp"
   done
   echo "== $(stamp) lpbot select ladder $ladder"
-  "$lpbot" select ladder "$ladder" || failed="${failed:+$failed, }the ladder"
+  "$lpbot" select ladder "$ladder" $load || failed="${failed:+$failed, }the ladder"
 } >"$last" 2>&1
 
 if [ -n "$failed" ]; then

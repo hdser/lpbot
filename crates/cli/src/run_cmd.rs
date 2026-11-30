@@ -19,11 +19,11 @@ use lpbot_data::store::EventStore;
 use lpbot_risk::LossLimit;
 use lpbot_sim::agent::{AgentAction, AgentDecision, AgentPlan};
 use lpbot_sim::engine::{
-    self, Dollar, FollowSpan, GasModel, MoveDirection, Policy, Regime, Settings, Shape, Token,
-    DEFAULT_SIGNAL_STEP,
+    self, decision_scores, Dollar, FollowSpan, GasModel, MoveDirection, Output, Policy, Regime,
+    Settings, Shape, Token, DEFAULT_SIGNAL_STEP,
 };
 use lpbot_sim::tables::{write_run, PoolRankRow, RunInfo};
-use lpbot_strategy::adaptive::AdaptiveParams;
+use lpbot_strategy::adaptive::{AdaptiveParams, Conditioning};
 use lpbot_strategy::FixedRule;
 use serde_yaml::Value;
 
@@ -629,12 +629,59 @@ pub fn policy(strategy: &StrategyConfig) -> Result<Policy> {
         &["lookback"],
         u64::from(defaults.lookback_days) * DAY,
     )?;
+    // What the odds of a return are counted on (`docs/DESIGN.md`, "The
+    // patience decision"); `calibrated` runs as off until a calibration
+    // pins it.
+    let conditioning = pinned_conditioning(strategy)?.unwrap_or(defaults.conditioning);
+    let min_samples = match lookup(extra, &["min_samples"]) {
+        None | Some(Value::Null) => defaults.min_samples,
+        Some(value) => value
+            .as_u64()
+            .filter(|n| (1..=u64::from(u32::MAX)).contains(n))
+            .map(|n| n as u32)
+            .ok_or_else(|| anyhow!("patience.min_samples must be a whole number of at least 1"))?,
+    };
     Ok(Policy::Adaptive(AdaptiveParams {
         horizon: duration(extra, &["horizon"], defaults.horizon)?,
         switch_margin,
         reinvest_credit,
         lookback_days: (lookback / DAY).max(1) as u32,
+        conditioning,
+        min_samples,
     }))
+}
+
+/// The run's `patience.conditioning` when it sets one; `None` when it is
+/// left out, null or `calibrated`, which the calibrator fits.
+fn pinned_conditioning(strategy: &StrategyConfig) -> Result<Option<Conditioning>> {
+    match lookup(&strategy.patience.extra, &["conditioning"]) {
+        None | Some(Value::Null) => Ok(None),
+        Some(value) if value.as_str() == Some("calibrated") => Ok(None),
+        Some(value) => value
+            .as_str()
+            .and_then(Conditioning::from_name)
+            .map(Some)
+            .ok_or_else(|| {
+                anyhow!(
+                    "patience.conditioning must be off (every starting point), distance (those \
+                     that had moved as far away over the time price has been away), \
+                     distance_time (and had stayed away all that time) or calibrated"
+                )
+            }),
+    }
+}
+
+/// How long each patience decision is scored against the options not
+/// taken (`patience.score_horizon`): a duration, or left out, null or
+/// `off`, which scores nothing.
+fn score_horizon(strategy: &StrategyConfig) -> Result<Option<u64>> {
+    let extra = &strategy.patience.extra;
+    match lookup(extra, &["score_horizon"]) {
+        Some(Value::String(text)) if text == "off" => Ok(None),
+        _ => optional_duration(extra, &["score_horizon"]).map_err(|_| {
+            anyhow!("patience.score_horizon must be a duration such as 1d or 12h, or off")
+        }),
+    }
 }
 
 fn policy_name(policy: &Policy) -> String {
@@ -999,6 +1046,7 @@ fn settings(
         gas,
         block_fees: None,
         series_every: duration(&config.extra, &["sim", "series_every"], 3_600)?,
+        score_horizon: score_horizon(strategy)?,
         trade_from,
         trade_to: to.end(),
     };
@@ -1007,6 +1055,44 @@ fn settings(
         history.snapshot.state.fee_pips as f64 / 10_000.0
     );
     Ok((settings, pool_name))
+}
+
+/// A duration in its largest whole unit: 1d, 12h, 90m or 45s.
+fn duration_label(seconds: u64) -> String {
+    match seconds {
+        s if s > 0 && s % DAY == 0 => format!("{}d", s / DAY),
+        s if s > 0 && s % 3_600 == 0 => format!("{}h", s / 3_600),
+        s if s > 0 && s % 60 == 0 => format!("{}m", s / 60),
+        s => format!("{s}s"),
+    }
+}
+
+/// The line `lpbot run` prints for a run that scores its patience
+/// decisions: how often the option taken was the best of those scored, and
+/// what the run gave up against the best each time. `None` for a run that
+/// does not score.
+pub fn scores_line(out: &Output, value_token: &str, horizon: Option<u64>) -> Option<String> {
+    let horizon = horizon?;
+    let scores = decision_scores(&out.decisions);
+    let decisions = out
+        .decisions
+        .iter()
+        .filter(|d| d.score_horizon.is_some())
+        .count();
+    Some(format!(
+        "  scored over {}: {} of {decisions} decision(s) with every option scored; the option \
+         taken was the best in {} ({:.0}%), {:.6} {value_token} given up against the best \
+         (summed over decisions whose horizons overlap)",
+        duration_label(horizon),
+        scores.scored,
+        scores.best_taken,
+        if scores.scored > 0 {
+            scores.best_taken as f64 / scores.scored as f64 * 100.0
+        } else {
+            0.0
+        },
+        scores.given_up
+    ))
 }
 
 /// A run's window: its first day, and its last unless it is open at the
@@ -1098,7 +1184,6 @@ pub fn run(runs: &[ResolvedRun], root: &Path, results: &Path, chain: &str) -> Re
                 run.run_id, pending.look
             );
         }
-
         let s = &out.summary;
         println!(
             "{:<44} {:<16} {:>8} {:>9.3} {:>8.3} {:>10.3} {:>9.5} {:>9.5} {:>6.3} {:>6} {:>7} {:>6.2}%{}",
@@ -1120,6 +1205,10 @@ pub fn run(runs: &[ResolvedRun], root: &Path, results: &Path, chain: &str) -> Re
                 ""
             }
         );
+        // Below its run's row: the scores of its patience decisions.
+        if let Some(line) = scores_line(&out, &info.value_token, settings.score_horizon) {
+            println!("{line}");
+        }
         done += 1;
     }
 
@@ -1270,18 +1359,32 @@ pub(crate) fn setup(
     })
 }
 
-/// The settings the calibrator tries for the adaptive decision.
-pub fn calibration_grid(lookback_days: u32) -> Vec<AdaptiveParams> {
+/// The settings the calibrator tries for the adaptive decision: horizon,
+/// margin, reinvest credit and what the odds are counted on (`pinned`, when
+/// the run sets it, else all three), with the run's own lookback and least
+/// number of matching starting points.
+pub fn calibration_grid(
+    base: &AdaptiveParams,
+    pinned: Option<Conditioning>,
+) -> Vec<AdaptiveParams> {
+    let conditionings = match pinned {
+        Some(conditioning) => vec![conditioning],
+        None => Conditioning::ALL.to_vec(),
+    };
     let mut grid = Vec::new();
     for horizon in [6 * 3_600, 24 * 3_600, 72 * 3_600] {
         for switch_margin in [0.001, 0.003, 0.01] {
             for reinvest_credit in [0.0, 0.25] {
-                grid.push(AdaptiveParams {
-                    horizon,
-                    switch_margin,
-                    reinvest_credit,
-                    lookback_days,
-                });
+                for &conditioning in &conditionings {
+                    grid.push(AdaptiveParams {
+                        horizon,
+                        switch_margin,
+                        reinvest_credit,
+                        lookback_days: base.lookback_days,
+                        conditioning,
+                        min_samples: base.min_samples,
+                    });
+                }
             }
         }
     }
@@ -1395,6 +1498,7 @@ pub fn calibrate(
         let Policy::Adaptive(base) = policy(strategy)? else {
             continue;
         };
+        let pinned = pinned_conditioning(strategy)?;
         let window_days = |key: &str, default: u64| -> Result<u32> {
             Ok(
                 (duration(&config.extra, &["calibration", key], default * DAY)? / DAY).max(1)
@@ -1459,11 +1563,12 @@ pub fn calibrate(
             run.run_id, base_settings.width
         );
         println!(
-            "  {:<24} {:>8} {:>8} {:>7} {:>9} {:>9} {:>8} {:>8} {:>8}",
+            "  {:<24} {:>8} {:>8} {:>7} {:>13} {:>9} {:>9} {:>8} {:>8} {:>8}",
             "score window",
             "horizon",
             "margin",
             "credit",
+            "odds on",
             "fit %",
             "adaptive",
             "wait",
@@ -1474,7 +1579,7 @@ pub fn calibrate(
         for (fit_from, score_from, score_to) in windows {
             let fit_to = Day(score_from.0 - 1);
             let mut best: Option<(AdaptiveParams, f64)> = None;
-            for params in calibration_grid(base.lookback_days) {
+            for params in calibration_grid(&base, pinned) {
                 let fitted = result(Policy::Adaptive(params), fit_from, fit_to)?;
                 if best.is_none_or(|(_, top)| fitted > top) {
                     best = Some((params, fitted));
@@ -1495,11 +1600,12 @@ pub fn calibrate(
                 fixed,
             };
             println!(
-                "  {:<24} {:>7}h {:>7.1}% {:>7.2} {:>9.3} {:>9.3} {:>8.3} {:>8.3} {:>8.3}",
+                "  {:<24} {:>7}h {:>7.1}% {:>7.2} {:>13} {:>9.3} {:>9.3} {:>8.3} {:>8.3} {:>8.3}",
                 format!("{score_from} to {score_to}"),
                 chosen.horizon / 3_600,
                 chosen.switch_margin * 100.0,
                 chosen.reinvest_credit,
+                chosen.conditioning.name(),
                 fold.fit_result,
                 fold.adaptive,
                 fold.fixed[0],
@@ -1511,8 +1617,9 @@ pub fn calibrate(
 
         let verdict = verdict(&folds);
         println!(
-            "  {:<24} {:>8} {:>8} {:>7} {:>9} {:>9.3} {:>8.3} {:>8.3} {:>8.3}",
+            "  {:<24} {:>8} {:>8} {:>7} {:>13} {:>9} {:>9.3} {:>8.3} {:>8.3} {:>8.3}",
             "out of sample, summed",
+            "",
             "",
             "",
             "",
@@ -1542,11 +1649,13 @@ pub fn calibrate(
                  the settings fitted on the newest window"
             );
             report.push_str(&format!(
-                "patience: {{ mode: adaptive, horizon: {}h, switch_margin: {}, reinvest_credit: {}, lookback: {}d }}\n",
+                "patience: {{ mode: adaptive, horizon: {}h, switch_margin: {}, reinvest_credit: {}, lookback: {}d, conditioning: {}, min_samples: {} }}\n",
                 p.horizon / 3_600,
                 p.switch_margin * 100.0,
                 p.reinvest_credit,
-                p.lookback_days
+                p.lookback_days,
+                p.conditioning.name(),
+                p.min_samples
             ));
         } else {
             println!(
@@ -1926,6 +2035,101 @@ pub(crate) mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    /// The demo experiment's twelve runs, each as it is, with the odds'
+    /// conditioning set to `off`, and scored over a day: `off` gives the
+    /// same six tables, and scoring changes nothing but its own columns.
+    /// The run as it is takes the code path of every run before
+    /// conditioning existed (`TickBuckets::move_odds`, unchanged).
+    #[test]
+    fn unconditioned_odds_reproduce_the_demo_runs_and_scoring_adds_only_its_columns() {
+        let (root, runs, _) = demo("conditioning", 11);
+        let lake = root.join("lake");
+        let mut caches = Caches::default();
+        let mut replay = |run: &ResolvedRun| {
+            let ready = setup(run, &lake, "ethereum", &mut caches, "backtest").unwrap();
+            let out = engine::run(
+                ready.history.snapshot.state.clone(),
+                &ready.history.events,
+                &ready.settings,
+            )
+            .unwrap();
+            (ready, out)
+        };
+        let with = |run: &ResolvedRun, key: &str, value: &str| {
+            let mut run = run.clone();
+            run.config.strategies[0]
+                .patience
+                .extra
+                .insert(key.into(), Value::from(value));
+            run
+        };
+        let (mut decided, mut scored_rows) = (0, 0);
+        for run in &runs {
+            let (ready, plain) = replay(run);
+            let tables = lpbot_sim::tables::result_tables(&ready.info, &plain, &ready.rank_rows);
+            decided += plain
+                .decisions
+                .iter()
+                .filter(|d| d.odds_basis.as_deref() == Some("unconditional"))
+                .count();
+
+            let (_, off) = replay(&with(run, "conditioning", "off"));
+            assert_eq!(
+                lpbot_sim::tables::result_tables(&ready.info, &off, &ready.rank_rows),
+                tables,
+                "{}",
+                run.run_id
+            );
+
+            let (scoring, mut scored) = replay(&with(run, "score_horizon", "1d"));
+            assert_eq!(scoring.settings.score_horizon, Some(DAY));
+            let line = scores_line(&scored, "WETH", scoring.settings.score_horizon).unwrap();
+            assert!(line.contains("scored over 1d"), "{line}");
+            scored_rows += scored
+                .decisions
+                .iter()
+                .filter(|d| d.result_wait.is_some())
+                .count();
+            for row in &mut scored.decisions {
+                row.score_horizon = None;
+                row.result_wait = None;
+                row.result_flip = None;
+                row.result_close = None;
+            }
+            assert_eq!(
+                lpbot_sim::tables::result_tables(&ready.info, &scored, &ready.rank_rows),
+                tables,
+                "{}",
+                run.run_id
+            );
+            assert_eq!(scores_line(&plain, "WETH", None), None);
+        }
+        assert!(decided > 0, "the adaptive demo runs decide");
+        assert!(scored_rows > 0, "and some decisions are scored");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn the_score_horizon_is_a_duration_or_off() {
+        let read = |yaml: &str| score_horizon(&strategy(&format!("{BASE}patience: {yaml}\n")));
+        assert_eq!(read("{ mode: wait }").unwrap(), None);
+        assert_eq!(read("{ mode: wait, score_horizon: null }").unwrap(), None);
+        assert_eq!(read("{ mode: wait, score_horizon: off }").unwrap(), None);
+        assert_eq!(
+            read("{ mode: adaptive, score_horizon: 12h }").unwrap(),
+            Some(12 * 3_600)
+        );
+        let refused = read("{ mode: wait, score_horizon: soon }").unwrap_err();
+        assert!(
+            refused.to_string().contains("patience.score_horizon"),
+            "{refused}"
+        );
+        assert_eq!(duration_label(DAY), "1d");
+        assert_eq!(duration_label(90 * 60), "90m");
+        assert_eq!(duration_label(12 * 3_600), "12h");
+        assert_eq!(duration_label(45), "45s");
+    }
+
     #[test]
     fn a_window_open_at_the_end_is_read_and_refused_where_it_cannot_run() {
         let (root, mut runs, _) = demo("open-window", 3);
@@ -1996,7 +2200,25 @@ pub(crate) mod tests {
         // A tie is not a win, and no folds prove nothing.
         assert_eq!(verdict(&[fold(1.0, [1.0, 0.0, 0.0])]).ships, "wait");
         assert_eq!(verdict(&[]).ships, "wait");
-        assert_eq!(calibration_grid(30).len(), 18);
+        let grid = calibration_grid(&AdaptiveParams::default(), None);
+        assert_eq!(grid.len(), 54);
+        // A run that sets its conditioning keeps it.
+        let pinned = calibration_grid(&AdaptiveParams::default(), Some(Conditioning::Distance));
+        assert_eq!(pinned.len(), 18);
+        assert!(pinned
+            .iter()
+            .all(|p| p.conditioning == Conditioning::Distance));
+        for conditioning in Conditioning::ALL {
+            assert_eq!(
+                grid.iter()
+                    .filter(|p| p.conditioning == conditioning)
+                    .count(),
+                18
+            );
+        }
+        assert!(grid
+            .iter()
+            .all(|p| p.lookback_days == 30 && p.min_samples == 30));
     }
 
     #[test]
@@ -2022,13 +2244,42 @@ pub(crate) mod tests {
                 switch_margin: 0.005,
                 reinvest_credit: 0.0,
                 lookback_days: 14,
+                ..AdaptiveParams::default()
             })
+        );
+        let conditioned = strategy(&format!(
+            "{BASE}patience: {{ mode: adaptive, conditioning: distance_time, min_samples: 12 }}\n"
+        ));
+        assert_eq!(
+            policy(&conditioned).unwrap(),
+            Policy::Adaptive(AdaptiveParams {
+                conditioning: Conditioning::DistanceAndTime,
+                min_samples: 12,
+                ..AdaptiveParams::default()
+            })
+        );
+        // `calibrated` runs as off, and is left for the calibrator to fit.
+        let calibrated = strategy(&format!(
+            "{BASE}patience: {{ mode: adaptive, conditioning: calibrated }}\n"
+        ));
+        assert_eq!(
+            policy(&calibrated).unwrap(),
+            Policy::Adaptive(AdaptiveParams::default())
+        );
+        assert_eq!(pinned_conditioning(&calibrated).unwrap(), None);
+        assert_eq!(
+            pinned_conditioning(&conditioned).unwrap(),
+            Some(Conditioning::DistanceAndTime)
         );
         for bad in [
             "switch_margin: tight",
             "switch_margin: -1",
             "reinvest_credit: 2",
             "horizon: soon",
+            "conditioning: on",
+            "conditioning: 1",
+            "min_samples: 0",
+            "min_samples: 2.5",
         ] {
             let s = strategy(&format!("{BASE}patience: {{ mode: adaptive, {bad} }}\n"));
             assert!(policy(&s).is_err(), "{bad}");

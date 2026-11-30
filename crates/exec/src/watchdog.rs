@@ -951,6 +951,13 @@ mod tests {
         fn receipt(&self, _: B256) -> anyhow::Result<Option<(u64, bool)>> {
             Ok(Some((101, true)))
         }
+        // Every transaction sent is mined at once.
+        fn transaction_known(&self, _: B256) -> anyhow::Result<bool> {
+            Ok(true)
+        }
+        fn mined_nonce(&self, _: Address) -> anyhow::Result<u64> {
+            Ok(self.sent.borrow().len() as u64)
+        }
         fn estimate_gas(&self, _: Address, _: Address, _: &[u8]) -> anyhow::Result<u64> {
             Ok(200_000)
         }
