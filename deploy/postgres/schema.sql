@@ -1,8 +1,8 @@
 -- The six result tables, the two agent tables, the two pool tables, the
--- five live tables and the supervisor table, empty. Generated from the
--- table definitions in crates/sim/src/tables.rs, agent_tables.rs,
--- live_tables.rs and supervisor_tables.rs; do not edit by hand. To
--- regenerate:
+-- five live tables, the supervisor table and the two plan tables, empty.
+-- Generated from the table definitions in crates/sim/src/tables.rs,
+-- agent_tables.rs, live_tables.rs, supervisor_tables.rs and
+-- plan_tables.rs; do not edit by hand. To regenerate:
 --   LPBOT_WRITE_SCHEMA=1 cargo test -p lpbot-sim schema_file
 
 CREATE TABLE IF NOT EXISTS runs (run_id text NOT NULL);
@@ -89,6 +89,13 @@ ALTER TABLE decisions ADD COLUMN IF NOT EXISTS target_upper bigint;
 ALTER TABLE decisions ADD COLUMN IF NOT EXISTS expected_wait double precision;
 ALTER TABLE decisions ADD COLUMN IF NOT EXISTS expected_flip double precision;
 ALTER TABLE decisions ADD COLUMN IF NOT EXISTS expected_close double precision;
+ALTER TABLE decisions ADD COLUMN IF NOT EXISTS wait_odds double precision;
+ALTER TABLE decisions ADD COLUMN IF NOT EXISTS odds_samples bigint;
+ALTER TABLE decisions ADD COLUMN IF NOT EXISTS odds_basis text;
+ALTER TABLE decisions ADD COLUMN IF NOT EXISTS score_horizon bigint;
+ALTER TABLE decisions ADD COLUMN IF NOT EXISTS result_wait double precision;
+ALTER TABLE decisions ADD COLUMN IF NOT EXISTS result_flip double precision;
+ALTER TABLE decisions ADD COLUMN IF NOT EXISTS result_close double precision;
 CREATE INDEX IF NOT EXISTS decisions_run_id ON decisions (run_id);
 
 CREATE TABLE IF NOT EXISTS series (run_id text NOT NULL);
@@ -419,3 +426,66 @@ ALTER TABLE agent_status ADD COLUMN IF NOT EXISTS expected bigint;
 ALTER TABLE agent_status ADD COLUMN IF NOT EXISTS checked bigint;
 CREATE INDEX IF NOT EXISTS agent_status_run_id ON agent_status (run_id);
 CREATE UNIQUE INDEX IF NOT EXISTS agent_status_key ON agent_status (run_id);
+
+CREATE TABLE IF NOT EXISTS standings (ladder text NOT NULL);
+ALTER TABLE standings ADD COLUMN IF NOT EXISTS ladder text;
+ALTER TABLE standings ADD COLUMN IF NOT EXISTS as_of bigint;
+ALTER TABLE standings ADD COLUMN IF NOT EXISTS placeholder_gates boolean;
+ALTER TABLE standings ADD COLUMN IF NOT EXISTS gates text;
+ALTER TABLE standings ADD COLUMN IF NOT EXISTS track text;
+ALTER TABLE standings ADD COLUMN IF NOT EXISTS track_capital_usd double precision;
+ALTER TABLE standings ADD COLUMN IF NOT EXISTS cash_share double precision;
+ALTER TABLE standings ADD COLUMN IF NOT EXISTS run_id text;
+ALTER TABLE standings ADD COLUMN IF NOT EXISTS experiment text;
+ALTER TABLE standings ADD COLUMN IF NOT EXISTS what text;
+ALTER TABLE standings ADD COLUMN IF NOT EXISTS pool text;
+ALTER TABLE standings ADD COLUMN IF NOT EXISTS value_token text;
+ALTER TABLE standings ADD COLUMN IF NOT EXISTS stage text;
+ALTER TABLE standings ADD COLUMN IF NOT EXISTS missing text;
+ALTER TABLE standings ADD COLUMN IF NOT EXISTS days double precision;
+ALTER TABLE standings ADD COLUMN IF NOT EXISTS campaigns bigint;
+ALTER TABLE standings ADD COLUMN IF NOT EXISTS result_pct double precision;
+ALTER TABLE standings ADD COLUMN IF NOT EXISTS result_pct_usd double precision;
+ALTER TABLE standings ADD COLUMN IF NOT EXISTS hold_usd_pct double precision;
+ALTER TABLE standings ADD COLUMN IF NOT EXISTS max_drawdown_pct double precision;
+ALTER TABLE standings ADD COLUMN IF NOT EXISTS agent_decisions bigint;
+ALTER TABLE standings ADD COLUMN IF NOT EXISTS agent_edge_vs_cash_pct double precision;
+ALTER TABLE standings ADD COLUMN IF NOT EXISTS share double precision;
+ALTER TABLE standings ADD COLUMN IF NOT EXISTS capital_usd double precision;
+CREATE INDEX IF NOT EXISTS standings_ladder ON standings (ladder);
+CREATE UNIQUE INDEX IF NOT EXISTS standings_key ON standings (ladder, track, run_id);
+
+CREATE TABLE IF NOT EXISTS transactions (run_id text NOT NULL);
+ALTER TABLE transactions ADD COLUMN IF NOT EXISTS run_id text;
+ALTER TABLE transactions ADD COLUMN IF NOT EXISTS experiment text;
+ALTER TABLE transactions ADD COLUMN IF NOT EXISTS id text;
+ALTER TABLE transactions ADD COLUMN IF NOT EXISTS campaign bigint;
+ALTER TABLE transactions ADD COLUMN IF NOT EXISTS action text;
+ALTER TABLE transactions ADD COLUMN IF NOT EXISTS steps text;
+ALTER TABLE transactions ADD COLUMN IF NOT EXISTS decided_block bigint;
+ALTER TABLE transactions ADD COLUMN IF NOT EXISTS decided_time bigint;
+ALTER TABLE transactions ADD COLUMN IF NOT EXISTS state text;
+ALTER TABLE transactions ADD COLUMN IF NOT EXISTS note text;
+ALTER TABLE transactions ADD COLUMN IF NOT EXISTS target text;
+ALTER TABLE transactions ADD COLUMN IF NOT EXISTS nonce bigint;
+ALTER TABLE transactions ADD COLUMN IF NOT EXISTS sends bigint;
+ALTER TABLE transactions ADD COLUMN IF NOT EXISTS hash text;
+ALTER TABLE transactions ADD COLUMN IF NOT EXISTS block bigint;
+ALTER TABLE transactions ADD COLUMN IF NOT EXISTS success boolean;
+ALTER TABLE transactions ADD COLUMN IF NOT EXISTS gas_used bigint;
+ALTER TABLE transactions ADD COLUMN IF NOT EXISTS effective_gas_price_wei text;
+ALTER TABLE transactions ADD COLUMN IF NOT EXISTS gas_eth double precision;
+ALTER TABLE transactions ADD COLUMN IF NOT EXISTS put_in0 text;
+ALTER TABLE transactions ADD COLUMN IF NOT EXISTS put_in1 text;
+ALTER TABLE transactions ADD COLUMN IF NOT EXISTS taken_out0 text;
+ALTER TABLE transactions ADD COLUMN IF NOT EXISTS taken_out1 text;
+ALTER TABLE transactions ADD COLUMN IF NOT EXISTS fees0 text;
+ALTER TABLE transactions ADD COLUMN IF NOT EXISTS fees1 text;
+ALTER TABLE transactions ADD COLUMN IF NOT EXISTS swap_zero_for_one boolean;
+ALTER TABLE transactions ADD COLUMN IF NOT EXISTS swap_in text;
+ALTER TABLE transactions ADD COLUMN IF NOT EXISTS swap_out text;
+ALTER TABLE transactions ADD COLUMN IF NOT EXISTS token_id text;
+ALTER TABLE transactions ADD COLUMN IF NOT EXISTS liquidity text;
+ALTER TABLE transactions ADD COLUMN IF NOT EXISTS journal text;
+CREATE INDEX IF NOT EXISTS transactions_run_id ON transactions (run_id);
+CREATE UNIQUE INDEX IF NOT EXISTS transactions_key ON transactions (run_id, id);

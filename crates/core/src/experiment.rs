@@ -307,6 +307,9 @@ pub const OPTIONAL_SETTINGS: &[(&str, &[&str])] = &[
     ("exit.trend_max_pct", &[]),
     ("agent.mandate", &[]),
     ("agent.frame", &[]),
+    ("patience.conditioning", &[]),
+    ("patience.min_samples", &[]),
+    ("patience.score_horizon", &[]),
 ];
 
 /// Whether `dotted` is an optional setting, or one key of an optional group;
@@ -550,6 +553,13 @@ mod tests {
         assert!(check_optional("regime.trend_min_pct", &[]).unwrap().is_ok());
         assert!(check_optional("exit.trend_max_pct", &[]).unwrap().is_ok());
         assert!(check_optional("agent.mandate", &[]).unwrap().is_ok());
+        for path in [
+            "patience.conditioning",
+            "patience.min_samples",
+            "patience.score_horizon",
+        ] {
+            assert!(check_optional(path, &[]).unwrap().is_ok(), "{path}");
+        }
         let group: Value = serde_yaml::from_str("{trend_window: 30d, band_min: 0.5}").unwrap();
         assert!(check_optional("regime", &[group, Value::Null])
             .unwrap()
@@ -778,6 +788,8 @@ sweep:
         for (file, count) in [
             ("experiments/width-and-patience-eth.yml", 16),
             ("experiments/demo-patience.yml", 12),
+            ("experiments/conditioned-odds-eth.yml", 6),
+            ("experiments/scored-rules-eth.yml", 6),
         ] {
             let runs = resolve_experiment(&repo.join(file), &RunOverrides::default()).unwrap();
             assert_eq!(runs.len(), count, "{file}");

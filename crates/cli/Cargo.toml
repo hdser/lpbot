@@ -30,6 +30,7 @@ sha2.workspace = true
 hex.workspace = true
 libc = "0.2"
 postgres.workspace = true
+ureq.workspace = true
 
 [dev-dependencies]
 lpbot-chain = { workspace = true, features = ["testing"] }

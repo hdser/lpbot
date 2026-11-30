@@ -133,6 +133,43 @@ pub fn newest_token(
     Ok(Some(id))
 }
 
+/// The most position NFTs [`tokens_of`] reads; a Safe that trades holds a
+/// few.
+pub const MAX_TOKENS: usize = 1_000;
+
+/// Every position NFT `owner` holds, oldest first.
+pub fn tokens_of(node: &dyn Node, manager: Address, owner: Address) -> anyhow::Result<Vec<U256>> {
+    let count = uint(
+        &node.call(
+            owner,
+            manager,
+            &call_with("balanceOf(address)", &[address_arg(owner)]),
+        )?,
+        0,
+    )?;
+    if count > U256::from(MAX_TOKENS) {
+        anyhow::bail!(
+            "{owner:#x} holds {count} position NFTs, more than the {MAX_TOKENS} read; look at \
+             them by hand"
+        );
+    }
+    (0..count.to::<usize>())
+        .map(|i| {
+            uint(
+                &node.call(
+                    owner,
+                    manager,
+                    &call_with(
+                        "tokenOfOwnerByIndex(address,uint256)",
+                        &[address_arg(owner), U256::from(i)],
+                    ),
+                )?,
+                0,
+            )
+        })
+        .collect()
+}
+
 /// `owner`'s balance of `token`.
 pub fn balance(node: &dyn Node, token: Address, owner: Address) -> anyhow::Result<U256> {
     uint(

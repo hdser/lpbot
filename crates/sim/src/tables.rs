@@ -106,6 +106,10 @@ pub(crate) fn float_or_empty(values: impl IntoIterator<Item = Option<f64>>) -> C
     Column::Float(values.into_iter().collect())
 }
 
+pub(crate) fn text_or_empty<'a>(values: impl IntoIterator<Item = Option<&'a str>>) -> Column {
+    Column::Text(values.into_iter().map(|v| v.map(str::to_string)).collect())
+}
+
 pub(crate) fn int(values: impl IntoIterator<Item = i64>) -> Column {
     Column::Int(values.into_iter().map(Some).collect())
 }
@@ -309,6 +313,33 @@ pub fn result_tables(info: &RunInfo, out: &Output, pool_rank: &[PoolRankRow]) ->
                 (
                     "expected_close",
                     float_or_empty(d.iter().map(|r| r.expected_close)),
+                ),
+                // What the adaptive decision counted the odds of a return on.
+                ("wait_odds", float_or_empty(d.iter().map(|r| r.wait_odds))),
+                (
+                    "odds_samples",
+                    int_or_empty(d.iter().map(|r| r.odds_samples.map(|n| n as i64))),
+                ),
+                (
+                    "odds_basis",
+                    text_or_empty(d.iter().map(|r| r.odds_basis.as_deref())),
+                ),
+                // Each option scored over the horizon (`patience.score_horizon`).
+                (
+                    "score_horizon",
+                    int_or_empty(d.iter().map(|r| r.score_horizon.map(|s| s as i64))),
+                ),
+                (
+                    "result_wait",
+                    float_or_empty(d.iter().map(|r| r.result_wait)),
+                ),
+                (
+                    "result_flip",
+                    float_or_empty(d.iter().map(|r| r.result_flip)),
+                ),
+                (
+                    "result_close",
+                    float_or_empty(d.iter().map(|r| r.result_close)),
                 ),
             ],
         ),
@@ -752,6 +783,7 @@ mod tests {
                     expected_wait: None,
                     expected_flip: None,
                     expected_close: None,
+                    ..DecisionRow::default()
                 },
                 DecisionRow {
                     campaign: 1,
@@ -766,6 +798,13 @@ mod tests {
                     expected_wait: Some(4.9),
                     expected_flip: Some(4.95),
                     expected_close: Some(4.92),
+                    wait_odds: Some(0.25),
+                    odds_samples: Some(40),
+                    odds_basis: Some("distance".into()),
+                    score_horizon: Some(86_400),
+                    result_wait: Some(-0.01),
+                    result_flip: Some(0.002),
+                    result_close: None,
                 },
             ],
             series: vec![SeriesRow {

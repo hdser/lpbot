@@ -27,6 +27,11 @@ pub trait Node {
     fn send_raw(&self, raw: &[u8]) -> anyhow::Result<B256>;
     /// The receipt of `hash`, once it is in a block: (block, success).
     fn receipt(&self, hash: B256) -> anyhow::Result<Option<(u64, bool)>>;
+    /// Whether the node knows `hash` at all, pending or mined. A hash it
+    /// does not know was dropped, or never reached it.
+    fn transaction_known(&self, hash: B256) -> anyhow::Result<bool>;
+    /// The nonce of `address` counting mined transactions only.
+    fn mined_nonce(&self, address: Address) -> anyhow::Result<u64>;
     /// Gas the call would use from `from`.
     fn estimate_gas(&self, from: Address, to: Address, data: &[u8]) -> anyhow::Result<u64>;
     /// The call's return data against the latest state, or the revert.
@@ -110,7 +115,9 @@ pub struct Order {
     pub exit: bool,
 }
 
-/// Sends `order` and replaces it until it lands, journaling every send.
+/// Sends `order` and replaces it until it lands, journaling the simulation
+/// (the gas estimate, which runs the call on the latest state) and every
+/// send.
 /// `sign` is the signer; `wait` lets a block go by (a sleep, or a mined
 /// block in a test). Gives up, with the transaction possibly still
 /// pending, after `max_rounds` waits.
@@ -123,9 +130,22 @@ pub fn submit(
     wait: &mut dyn FnMut(),
     max_rounds: usize,
 ) -> anyhow::Result<Landed> {
-    let estimate = node
-        .estimate_gas(order.from, order.to, &order.data)
-        .map_err(|e| anyhow::anyhow!("the transaction would fail ({e:#}); nothing was sent"))?;
+    let estimate = match node.estimate_gas(order.from, order.to, &order.data) {
+        Ok(estimate) => estimate,
+        Err(e) => {
+            journal.append(&Entry::Simulated {
+                id: order.id.clone(),
+                ok: false,
+                note: format!("{e:#}"),
+            })?;
+            anyhow::bail!("the transaction would fail ({e:#}); nothing was sent");
+        }
+    };
+    journal.append(&Entry::Simulated {
+        id: order.id.clone(),
+        ok: true,
+        note: format!("{estimate} gas on the latest state"),
+    })?;
     let nonce = node.next_nonce(order.from)?;
     let base = node.base_fee()?;
     let mut fees = policy.first(base, order.exit).ok_or_else(|| {
@@ -263,6 +283,20 @@ impl Node for RpcNode<'_> {
         Ok(Some((block, status == 1)))
     }
 
+    fn transaction_known(&self, hash: B256) -> anyhow::Result<bool> {
+        let v = self
+            .client
+            .call("eth_getTransactionByHash", json!([hash]))?;
+        Ok(!v.is_null())
+    }
+
+    fn mined_nonce(&self, address: Address) -> anyhow::Result<u64> {
+        let v = self
+            .client
+            .call("eth_getTransactionCount", json!([address, "latest"]))?;
+        Ok(quantity(&v, "nonce")? as u64)
+    }
+
     fn estimate_gas(&self, from: Address, to: Address, data: &[u8]) -> anyhow::Result<u64> {
         let v = self.client.call(
             "eth_estimateGas",
@@ -347,6 +381,12 @@ mod tests {
                 .borrow()
                 .filter(|(h, _)| *h == hash)
                 .map(|(_, block)| (block, true)))
+        }
+        fn transaction_known(&self, hash: B256) -> anyhow::Result<bool> {
+            Ok(self.sent.borrow().iter().any(|(h, _)| *h == hash))
+        }
+        fn mined_nonce(&self, _: Address) -> anyhow::Result<u64> {
+            Ok(if self.landed.borrow().is_some() { 8 } else { 7 })
         }
         fn estimate_gas(&self, _: Address, _: Address, _: &[u8]) -> anyhow::Result<u64> {
             Ok(200_000)
@@ -455,6 +495,11 @@ mod tests {
             })
             .collect();
         assert_eq!(sent, vec![7, 7, 7, 7], "every send is journaled, one nonce");
+        assert!(
+            matches!(&entries[0], Entry::Simulated { ok: true, note, .. } if note.contains("200000")),
+            "the simulation comes first: {:?}",
+            entries[0]
+        );
         assert!(
             matches!(entries.last(), Some(Entry::Confirmed { hash, .. }) if *hash == landed.hash)
         );

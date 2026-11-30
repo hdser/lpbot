@@ -31,13 +31,10 @@ pub const APPROVE: &str = "approve(address,uint256)";
 /// Safe `MultiSendCallOnly.multiSend(bytes)`.
 pub const MULTI_SEND: &str = "multiSend(bytes)";
 /// Zodiac Roles v2 `execTransactionWithRole(to, value, data, operation,
-/// roleKey, shouldRevert)`.
-///
-/// NOT VERIFIED: this signature is written from the Roles v2 documentation
-/// as remembered, not read from the deployed contract. Before any call is
-/// sent with it (milestone M4), confirm it on a fork against the deployed
-/// Roles v2 modifier: a call built here must reach the module's checks, and
-/// one with a role the sender lacks must revert for that reason.
+/// roleKey, shouldRevert)`, as in the verified Roles v2.1.1 source. Checked
+/// on a fork (`crates/exec/tests/safe_fork.rs`): calls built here reach the
+/// modifier's checks, a whole campaign goes through them, and a sender
+/// without the role is refused with `NoMembership`.
 pub const EXEC_TRANSACTION_WITH_ROLE: &str =
     "execTransactionWithRole(address,uint256,bytes,uint8,bytes32,bool)";
 
@@ -431,8 +428,7 @@ pub struct RolesCall {
 /// The call the keeper sends: to the roles module, which checks `inner`
 /// against the keeper's role and has the Safe make it. With
 /// `should_revert`, a call the Safe makes and that fails reverts the whole
-/// transaction. See [`EXEC_TRANSACTION_WITH_ROLE`]: not yet verified on a
-/// fork.
+/// transaction. See [`EXEC_TRANSACTION_WITH_ROLE`].
 pub fn exec_transaction_with_role(
     roles: Address,
     inner: &Call,

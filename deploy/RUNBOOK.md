@@ -46,6 +46,7 @@ Then Ctrl-b, d. `tmux attach -t node` shows how far it is.
 | `make snapshot` | Once, before the first `make up` | `LPBOT_SNAPSHOT_RESUME=1 make snapshot`. It carries on with the snapshot it began with, written down in `DATA_DIR/reth-snapshot-manifest`, and Reth keeps the files it has already verified. Before downloading, Reth checks what is on disk and prints nothing until `Startup integrity summary`: tens of minutes after an interruption, about 90 for 2 TB on disk. It is not stuck; see "Is the snapshot download working?" below before pressing Ctrl-C. If it is stopped before it finishes, the script says so and gives the resume command |
 | `make gates` | Once the node is synced | `make gates` again, or `make gates STEP=<step>` to start at the step that was running. What is stored is not fetched again. A day file a power cut left empty or cut short is renamed to `<name>.damaged`, named in the output, and fetched again; the `.damaged` files can be deleted |
 | `make history`, `make backtest`, `make calibrate`, `make load` | The steps of `make gates`, one by one | The same command again |
+| `target/release/lpbot run experiments/conditioned-odds-eth.yml`, then `target/release/lpbot calibrate experiments/conditioned-odds-eth.yml`; `target/release/lpbot run experiments/scored-rules-eth.yml` | The conditioned return odds and the scored decisions on real history (`docs/PLAN.md`, E4 and E5), then `make load`. Scoring copies the run for each option not taken over a day, so these runs are several times slower than plain ones (about nine times on the demo) and load the CPU for longer: start them with `nice -n 10` while no history job runs, and expect the Codex runner to put looks off while the load is above its gate. A calibration replays the whole history once for each setting in each window | The same command again: each run's tables are replaced |
 | `make gas-history FROM=<day>` | After `make history`, from the same first day, before any backtest: each block's base fee and priority fee, about 30 minutes for two years of blocks. `make gates` runs it as its `gas` step | The same command again: only the newest chunk of 100,000 blocks is read again |
 | `make pool-stats` | After `make history`, for the pool dashboard (price, value held, volume, fees, the liquidity around the price); `make load` then loads it | The same command again: it replaces each pool's tables |
 | `make watch` | Only to run the watcher by hand instead of as a service: stop the service first (`make watch-stop`), the two must not run at once. See "The live tables" below | The same command again: it carries on from its checkpoint |
@@ -243,7 +244,13 @@ deploy/selection/nightly.sh
 13 5 * * *  $HOME/lpbot/deploy/selection/nightly.sh >> $HOME/lpbot/logs/select-nightly.log 2>&1
 ```
 
-Its log gets a start and an end line (`ok: ...` naming the plan written, or `FAILED: ...`); the output of the last run is in `logs/select-nightly-last.log`. It needs `selection/ladder.yml`, and says so if it is missing.
+Its log gets a start and an end line (`ok: ...` naming the plan written, or `FAILED: ...`); the output of the last run is in `logs/select-nightly-last.log`. It needs `selection/ladder.yml`, and says so if it is missing. Until the owner has written that file, the cron line names the example instead, whose rows the dashboard marks as placeholder gates:
+
+```sh
+13 5 * * *  $HOME/lpbot/deploy/selection/nightly.sh selection/ladder.example.yml >> $HOME/lpbot/logs/select-nightly.log 2>&1
+```
+
+With a database (`LPBOT_DB_URL`, else `POSTGRES_PASSWORD` in `deploy/.env`) it also replaces the ladder's rows of `standings`, which `Runs: ladder and transactions` shows: every candidate, its stage, what it still needs and its share. The same dashboard shows `transactions`, every action of `lpbot live`'s journals, which the per-minute refresh loads (`lpbot load-transactions data/live/<experiment>/journal.jsonl`, gas from each receipt on the node).
 
 **What could trade, and whether a plan may.** `lpbot select list --plan data/selection/<ladder>.json` lists every experiment file, forward first, with its agents and where its runs stand. A plan moves nothing by itself: `lpbot select approve data/selection/<ladder>.json --by <name>` records the owner's yes with the plan's SHA-256 beside it (`<plan>.approved.json`), and `lpbot select check <plan>` says whether the trader would take it (approved, unchanged since, at most 36 hours old). Approving is the owner's step; a session never runs it.
 
@@ -303,8 +310,9 @@ target/release/lpbot paper experiments/forward-regime-usdc.yml
 
 - Each step (every minute, `--every`) it brings each pool its runs trade, once, and the gas to the head under the store's lock, so a forward agent's look and the nightly jobs wait for it a moment, and the Codex runner puts a look off to its next turn if it finds the lock held; and writes the tables to `runs/paper/<experiment>`; `make load RESULTS=runs/paper/<experiment>` puts them on the dashboards.
 - Every 60 steps (about an hour, `--check-every`) it replays the whole history it has seen and prints `equals the replay`, or `DIFFERS from the replay of the same blocks`. A difference is a bug: stop it and keep the output. M2's gate is two weeks of `equals`, with a reorg and a restart in them.
-- The changes it made on final blocks are in `data/paper/<experiment>/<run>.steps.jsonl`: what a live run would have sent.
+- The changes it made on final blocks are in `data/paper/<experiment>/<run>.steps.jsonl`: what a live run would have sent. A run set up again (a restart, or an agent's decision) appends only the steps the file does not hold yet; before 29 November 2026 it appended them all again.
 - To carry on after a restart: the same command. It sets every run up again from the stored history.
+- It holds the store's lock from the catch-up until it has read the events and their gas, and reads up to the newest stored day, not today's date. Before 29 November 2026 it did neither, and both runs stopped on the node: one a second after midnight (`no events stored for pool … on <the new day>`), the other when the weekly history job rewrote the gas past the finalized block during a check (`no gas prices are stored for blocks …`). Either error from a build after that is a new bug: keep the output.
 
 ## The pause flag and the operator's exit
 
@@ -314,19 +322,67 @@ target/release/lpbot exit-all --reason "<why>"
 target/release/lpbot resume
 ```
 
-`pause` holds new entries; `exit-all` also asks every position to be taken out; both write `data/pause.json`, and `resume` clears it. A flag that cannot be read counts as paused. Paper mode only reports it; the live executor, when it is built, acts on it at its next step.
+`pause` holds new entries; `exit-all` also asks every position to be taken out; both write `data/pause.json`, and `resume` clears it. A flag that cannot be read counts as paused. Paper mode only reports it; `lpbot live` acts on it at its next step. `lpbot live` also sets it to exit by itself when the holder's value falls through the run's loss limit (the automatic exit): its reason says so, and it stays set until `resume`.
 
 ## Live mode, on a fork only for now
 
-`lpbot live <experiment> --run <id> --rpc <where transactions go> --data-rpc <the node> --test-account` follows the run as paper mode does and carries out each of the engine's new actions on the chain: on a local fork only (`anvil --fork-url http://127.0.0.1:8545 --chain-id 31337`), with Anvil's public development account standing in for the Safe. Its journal and state are in `data/live/<experiment>/`; it refuses to start while the journal holds an action left open. With the owner's Safe (`--safe`, `--roles`, `--role-key`, `--keeper`, `--signer`) it first checks that the roles modifier runs Roles v2.1.1, is the Safe's only module and has only plain accounts as members. Not to be run against mainnet before M7 (`docs/PLAN.md`).
+`lpbot live <experiment> --run <id> --rpc <where transactions go> --data-rpc <the node> --test-account` follows the run as paper mode does and carries out each of the engine's new actions on the chain: on a local fork only (`anvil --fork-url http://127.0.0.1:8545 --chain-id 31337`), with Anvil's public development account standing in for the Safe. Its journal and state are in `data/live/<experiment>/`. An action a stop left open (the process killed, the machine switched off) is settled first on the next start, by the same command: what was sent is waited for or found dropped, and what the action still has to do is read from the chain, so a mint that landed is not sent again and a position half taken out is finished. If the open action belongs to a run the experiment does not have, it refuses to start and says which. With a Safe (`--safe`, `--roles`, `--role-key`, `--keeper`, `--signer`) it first checks that the roles modifier runs Roles v2.1.1, is the Safe's only module and has only plain accounts as members. It refuses every chain but a local fork (chain id 31337) until M7 (`docs/PLAN.md`).
+
+## The roles policy
+
+`deploy/custody/policy.ts` builds the keeper's and the watchdog's roles and prints the transactions the Safe's owners sign. It sends nothing and fetches nothing. On the owner's machine (the laptop), never with a session holding a key:
+
+```sh
+cd deploy/custody
+npm ci --ignore-scripts
+npm test
+cp policy.example.json ../../data/custody/policy.json   # outside Git: data/ is ignored
+```
+
+Then, in `data/custody/policy.json`, set `safe`, `roles` (the modifier, a Roles v2.1.1 proxy deployed through Zodiac's module factory, owned by the Safe), `keeper` and `watchdog` (two fresh plain accounts, used for nothing else and never published), the pools the runs trade, and each token's daily `mint` and `swap` allowance in whole tokens, sized to the run's capital. Then:
+
+```sh
+npm run -s policy -- --config ../../data/custody/policy.json > ../../data/custody/policy-tx.json
+npm run -s policy -- --config ../../data/custody/policy.json --builder > ../../data/custody/policy-batch.json
+```
+
+The first is the list, each with a line saying what it does; the second is the same calls as a batch for the Safe's Transaction Builder app. Read each description before signing. The order matters: the allowances first, the roles' scopes next, the two members last. Before funding, `lpbot live` against a fork of the node with the real addresses runs the custody checks; the fork test (`crates/exec/tests/safe_fork.rs`) is what the policy was attacked with. Every dependency is pinned in `package-lock.json`; `.npmrc` turns install scripts off.
 
 ## Watching the Safe
 
-`lpbot watch-safe --safe <Safe> --roles <modifier>` reads the node's logs every 30 s and writes an alert to `logs/safe-alerts.jsonl` and its output for any token leaving the Safe except into a pool it trades, any approval to anyone but the position manager or router, the position NFT leaving, and any change to the Safe's owners, modules or guards or to the roles modifier. A `CRITICAL` line is the November 2026 pattern: pause (`lpbot pause`), and the owners remove the keeper's role at once. It runs from the first funded day, in `tmux`; where its alerts go beyond the file is still the owner's choice.
+`lpbot watch-safe --safe <Safe> --roles <modifier>` reads the node's logs every 30 s and writes an alert to `logs/safe-alerts.jsonl` and its output for any token leaving the Safe except into a pool it trades, any approval to anyone but the position manager or router, the position NFT leaving, and any change to the Safe's owners, modules or guards or to the roles modifier. A `CRITICAL` line is the November 2026 pattern: pause (`lpbot pause`), and the owners remove the keeper's role at once. It runs from the first funded day, in `tmux`.
+
+Each alert also goes to Telegram, sent by `watch-safe` itself rather than through Grafana, when `TELEGRAM_BOT_TOKEN` and `TELEGRAM_CHAT_ID` are in its environment: the same two Grafana's alerting reads from `deploy/.env` ("Alerts on Telegram" below). Compose hands them to Grafana only, so in the `tmux` window load them without printing them, then start it:
+
+```sh
+set -a; . deploy/.env; set +a
+target/release/lpbot watch-safe --safe <Safe> --roles <modifier>
+```
+
+Its first line says whether alerts go to Telegram. A message Telegram does not take is tried again at the next step; the file is the record either way.
+
+## The watchdog
+
+`lpbot watchdog` is the third exit path. It runs on a small machine away from the node, with another provider and another connection, since what it covers is the node or the home connection going away. It holds its own key and its own RPC endpoint (a public one, as the node may be the thing that is down). It listens for the trader's heartbeat. Once none has come for the grace time, it takes every position the Safe owns out: `decreaseLiquidity` and `collect`, the tokens to the Safe, nothing else. The tokens stay in whatever the positions held; nothing is swapped back.
+
+- **The grace time is the owner's choice, and has no default** (`--grace`, such as `30m` or `4h`). Short: any blip of the home connection pulls the ranges, and the trader re-enters at its next entry signal. Long: a range sits unattended that long, through whatever the price does. The home connection was down for four days in November 2026. The watchdog warns on Telegram at half the grace time, so the owner can look before it acts.
+- **The heartbeat key is the trader's own**, not the keeper's: it signs only heartbeats and moves nothing. The owner makes its keystore; `lpbot live --heartbeat http://<watchdog>:9455/heartbeat --heartbeat-keystore <file>` asks for its password at the start, and the watchdog is given its address as `--trader`. A beat is refused when it is for another chain or Safe, more than `--max-skew` (2 minutes) from the watchdog's clock, or not newer than the last one accepted.
+- **Reaching it:** it listens on `--listen` (127.0.0.1:9455 by default). Put it behind something that only the node can reach, such as an SSH tunnel or WireGuard, rather than the open internet. A beat cannot be forged, but anyone who can reach the port can keep it from hearing the real ones; the watchdog then pulls, which is the safe way to fail.
+- **Its key and role:** the watchdog's account is a member of the Safe's roles modifier with the watchdog role (decrease and collect on the position manager, recipient the Safe). It pays its own gas, so it holds a little ETH. The owner makes its keystore and types its password when it starts:
+
+```sh
+set -a; . ./telegram.env; set +a      # TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID, as on the node
+lpbot watchdog --rpc <public endpoint> --grace <time> --trader <heartbeat address> \
+  --safe <Safe> --roles <modifier> --role-key <watchdog role> --keystore <file>
+```
+
+  It first checks, as live mode does, that the modifier runs Roles v2.1.1, is the Safe's only module, and that its own account is a plain account. The Safe path waits for the roles policy (M4); until then it runs on a fork only, with `--test-account` (Anvil's public account #1 acting on account #0's positions, which #0 approved).
+- **What it keeps:** `data/watchdog/state.json` (the last beat, and which silence it warned about and pulled for) and `data/watchdog/journal.jsonl` (every transaction it sent). It pulls once per silence. When it restarts, it counts the silence from its own start, so the trader gets a whole grace time again.
+- **After it pulled:** the positions are out and the tokens are in the Safe; the NFTs stay there, empty. Find out why the trader went silent before starting it again. When the beats come back, the watchdog says so, and the next silence starts from there.
 
 ## The signer
 
-`lpbot signer --keystore <file> --roles-module <address>` is the keeper's signer: it asks for the keystore's password at its own terminal, holds the key in memory only, and on `data/signer/keeper.sock` (mode 0600) signs only calls to the roles module on chain 1, with no value, within `--max-gas` and `--max-fee-gwei`; every request is a line on its output, never key material. It is the owner's to start, in `tmux`, and only from M7 (`docs/PLAN.md`): nothing sends through it before then. Creating the keystore and typing its password are the owner's steps; a session never does either.
+`lpbot signer --keystore <file> --roles-module <address>` is the keeper's signer: it asks for the keystore's password at its own terminal, holds the key in memory only, and on `data/signer/keeper.sock` (mode 0600) signs only calls to the roles module on the chain it is started for (`--chain-id`, 1 unless set), with no value, within `--max-gas` and `--max-fee-gwei`; every request is a line on its output, never key material. It is the owner's to start, in `tmux`, and only from M7 (`docs/PLAN.md`): nothing sends through it before then. Creating the keystore and typing its password are the owner's steps; a session never does either.
 
 ## When something is red
 
@@ -344,6 +400,8 @@ The Overview, the first page Grafana opens, shows the node, the watcher and the 
 | CPU at 102 °C or more | The machine is about to throttle hard; the kernel switches it off at 105 °C | `sensors`; stop the heaviest job (a build, a backfill). The fan, the dust and the BIOS fan profile are the owner's |
 | NVMe drive at 70 °C or more | The drive slows down when hot | The machine's ventilation |
 | No daily check-in on Telegram | Grafana, the machine or its internet is down, since nothing else could send | From the laptop: `ssh` to the machine, then `make status` |
+| A transaction reverted (`transactions`) | The live executor's transaction landed and failed | `target/release/lpbot pause --reason reverted`; then the transaction on an explorer and the end of `data/live/<experiment>/journal.jsonl`. The executor reads the chain back before acting again |
+| A candidate passed the gates (`standings`, the owner's ladder only) | A forward run went through every gate of `selection/ladder.yml` | Read `data/selection/<ladder>.json`; nothing moves until `target/release/lpbot select approve data/selection/<ladder>.json` |
 
 ### Alerts on Telegram
 

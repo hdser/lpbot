@@ -1226,8 +1226,75 @@ pub fn plan_text(plan: &Plan) -> String {
     text
 }
 
+/// The gates in one line, for the `standings` table.
+pub fn gates_text(gates: &Gates) -> String {
+    let mut parts = vec![
+        format!("{} days forward", gates.min_days),
+        format!("{} campaigns", gates.min_campaigns),
+        format!("a result of at least {:+}%", gates.min_result_pct),
+        format!("a drawdown within {}%", gates.max_drawdown_pct),
+    ];
+    if gates.min_decisions > 0 {
+        parts.push(format!(
+            "agents: {} decisions scored over {}",
+            gates.min_decisions, gates.horizon
+        ));
+    }
+    if let Some(edge) = gates.min_edge_vs_cash_pct {
+        parts.push(format!("agents: an edge over cash of {edge:+}% a decision"));
+    }
+    parts.join(", ")
+}
+
+/// The ladder whose gates are the example file's placeholders, not the
+/// owner's limits.
+pub const EXAMPLE_LADDER: &str = "example";
+
+/// The plan as rows of the `standings` table: one a candidate of a track.
+pub fn standing_rows(plan: &Plan) -> Vec<lpbot_sim::plan_tables::StandingRow> {
+    let gates = gates_text(&plan.gates);
+    let mut rows = Vec::new();
+    for track in &plan.tracks {
+        for line in &track.lines {
+            let (stage, missing) = match &line.standing {
+                Standing::Practice => ("practice", String::new()),
+                Standing::Forward { missing } => ("forward", missing.join("; ")),
+                Standing::Passed => ("passed", String::new()),
+            };
+            rows.push(lpbot_sim::plan_tables::StandingRow {
+                ladder: plan.ladder.clone(),
+                as_of: plan.as_of as i64,
+                placeholder_gates: plan.ladder == EXAMPLE_LADDER,
+                gates: gates.clone(),
+                track: track.track.clone(),
+                track_capital_usd: track.capital_usd,
+                cash_share: track.cash_share,
+                run_id: line.run_id.clone(),
+                experiment: line.experiment.clone(),
+                what: line.what.clone(),
+                pool: line.pool.clone(),
+                value_token: line.value_token.clone(),
+                stage: stage.to_string(),
+                missing,
+                days: line.days,
+                campaigns: line.campaigns,
+                result_pct: line.result_pct,
+                result_pct_usd: line.result_pct_usd,
+                hold_usd_pct: line.hold_usd_pct,
+                max_drawdown_pct: line.max_drawdown_pct,
+                agent_decisions: line.agent.map(|a| a.decisions as i64),
+                agent_edge_vs_cash_pct: line.agent.and_then(|a| a.mean_edge_vs_cash_pct),
+                share: line.share,
+                capital_usd: line.capital_usd,
+            });
+        }
+    }
+    rows
+}
+
 /// `lpbot select ladder`: prints the plan and writes it under `out`.
-pub fn run_ladder(file: &Path, out: &Path, as_of: u64) -> Result<String> {
+/// Returns the text and the plan.
+pub fn run_ladder(file: &Path, out: &Path, as_of: u64) -> Result<(String, Plan)> {
     let content = std::fs::read_to_string(file)
         .with_context(|| format!("reading the ladder file {}", file.display()))?;
     let ladder_file = parse_ladder(&content).with_context(|| file.display().to_string())?;
@@ -1238,11 +1305,8 @@ pub fn run_ladder(file: &Path, out: &Path, as_of: u64) -> Result<String> {
     std::fs::write(&temporary, serde_json::to_string_pretty(&plan)?)
         .and_then(|()| std::fs::rename(&temporary, &path))
         .with_context(|| format!("writing {}", path.display()))?;
-    Ok(format!(
-        "{}\nWritten to {}.\n",
-        plan_text(&plan),
-        path.display()
-    ))
+    let text = format!("{}\nWritten to {}.\n", plan_text(&plan), path.display());
+    Ok((text, plan))
 }
 
 #[cfg(test)]
@@ -1281,6 +1345,51 @@ mod tests {
             min_edge_vs_cash_pct: None,
             horizon: "1d".to_string(),
         }
+    }
+
+    #[test]
+    fn the_example_ladders_gates_are_marked_as_placeholders() {
+        let plan = Plan {
+            ladder: EXAMPLE_LADDER.to_string(),
+            as_of: 1,
+            gates: gates(),
+            allocation: Allocation::default(),
+            tracks: vec![TrackPlan {
+                track: "dollars".into(),
+                capital_usd: Some(10_000.0),
+                lines: vec![Line {
+                    run_id: "r".into(),
+                    experiment: "x".into(),
+                    what: "w".into(),
+                    pool: "p".into(),
+                    value_token: "USDC".into(),
+                    days: 1.0,
+                    campaigns: 0,
+                    result_pct: 0.0,
+                    result_pct_usd: 0.0,
+                    hold_usd_pct: 0.0,
+                    max_drawdown_pct: 0.0,
+                    agent: Some(AgentEvidence {
+                        decisions: 3,
+                        mean_edge_vs_cash_pct: Some(0.25),
+                    }),
+                    standing: Standing::Forward {
+                        missing: vec!["a".into(), "b".into()],
+                    },
+                    share: 0.0,
+                    capital_usd: None,
+                }],
+                cash_share: 1.0,
+                empty: Vec::new(),
+            }],
+        };
+        let rows = standing_rows(&plan);
+        assert_eq!(rows.len(), 1);
+        assert!(rows[0].placeholder_gates);
+        assert_eq!(rows[0].missing, "a; b");
+        assert_eq!(rows[0].agent_decisions, Some(3));
+        assert_eq!(rows[0].agent_edge_vs_cash_pct, Some(0.25));
+        assert_eq!(rows[0].track_capital_usd, Some(10_000.0));
     }
 
     #[test]
@@ -1749,8 +1858,28 @@ mod tests {
             LADDER.replace("runs/forward", results.to_str().unwrap()),
         )
         .unwrap();
-        let text = run_ladder(&ladder_file, &root.join("selection"), 1_800_000_000).unwrap();
+        let (text, plan) =
+            run_ladder(&ladder_file, &root.join("selection"), 1_800_000_000).unwrap();
         assert!(!text.contains("holds no runs yet"), "{text}");
+        // The same plan as rows of the standings table.
+        let rows = standing_rows(&plan);
+        assert_eq!(rows.len(), 3);
+        assert!(rows
+            .iter()
+            .all(|r| r.ladder == "main" && !r.placeholder_gates));
+        assert!(rows.iter().all(|r| r.as_of == 1_800_000_000));
+        let stages: Vec<&str> = rows.iter().map(|r| r.stage.as_str()).collect();
+        assert_eq!(stages, ["practice", "passed", "forward"]);
+        assert!(
+            rows[2].missing.contains("it is -4.00%"),
+            "{}",
+            rows[2].missing
+        );
+        assert!(rows[1].missing.is_empty());
+        assert!((rows[1].share - 0.5).abs() < 1e-9);
+        assert!(rows[0].gates.contains("days forward"), "{}", rows[0].gates);
+        let table = lpbot_sim::plan_tables::standings_table(&rows);
+        assert_eq!(table.rows(), 3);
         assert!(
             text.contains("2 forward run(s), 1 backtest(s) kept as practice"),
             "{text}"
@@ -1780,7 +1909,7 @@ mod tests {
             ),
         )
         .unwrap();
-        let text = run_ladder(&ladder_file, &root.join("selection"), 1_800_000_000).unwrap();
+        let (text, _) = run_ladder(&ladder_file, &root.join("selection"), 1_800_000_000).unwrap();
         assert!(text.contains("later holds no runs yet"), "{text}");
         assert!(text.contains("50% to fwd-000"), "{text}");
 

@@ -1,0 +1,15 @@
+{
+  "name": "lpbot-custody",
+  "private": true,
+  "description": "Builds the Zodiac Roles v2 policy of lpbot's Safe and prints the transactions its owners sign",
+  "type": "module",
+  "engines": { "node": ">=22.6" },
+  "scripts": {
+    "policy": "node --experimental-strip-types --no-warnings policy.ts",
+    "test": "node --experimental-strip-types --no-warnings --test policy.test.ts"
+  },
+  "dependencies": {
+    "ethers": "6.16.0",
+    "zodiac-roles-sdk": "4.1.5"
+  }
+}

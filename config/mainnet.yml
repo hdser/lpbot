@@ -93,6 +93,9 @@ strategies:
       decide_every: 1h
       switch_margin: calibrated      # or a fixed percentage
       max_wait: null                 # close a position stranded beyond its range this long, such as 72h
+      # conditioning: (optional)       # what the return odds are counted on: off (every starting point) | distance | distance_time | calibrated
+      # min_samples: (optional)        # with conditioning, the matching starting points needed, else every one counts; 30
+      # score_horizon: (optional)      # score each decision against the options not taken over this long, such as 1d; off
     exit:
       max_vol_to_width: null         # a resting range steps aside to cash while the day's volatility exceeds this many widths
       recenter_after: null           # around the price only: move a position price has left this long (0: at once) to the range around the price, with one swap

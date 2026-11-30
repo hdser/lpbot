@@ -158,6 +158,25 @@ impl Key {
         self.address
     }
 
+    /// Signs a text message as `personal_sign` does (EIP-191): 65 bytes, r,
+    /// s and v (27 or 28). Used for the trader's heartbeat to the watchdog,
+    /// never for anything the chain acts on.
+    pub fn sign_message(&self, message: &[u8]) -> Result<[u8; 65], TxError> {
+        let hash = message_hash(message);
+        let (signature, recovery) = self
+            .signing
+            .sign_prehash_recoverable(hash.as_slice())
+            .map_err(|e| TxError::Signature(e.to_string()))?;
+        let (signature, y_odd) = match signature.normalize_s() {
+            Some(low) => (low, !recovery.is_y_odd()),
+            None => (signature, recovery.is_y_odd()),
+        };
+        let mut out = [0u8; 65];
+        out[..64].copy_from_slice(&signature.to_bytes());
+        out[64] = 27 + u8::from(y_odd);
+        Ok(out)
+    }
+
     /// Signs `tx`. The signature is in the lower half of `s`, as the chain
     /// requires.
     pub fn sign(&self, tx: &Eip1559Tx) -> Result<SignedTx, TxError> {
@@ -172,6 +191,42 @@ impl Key {
         };
         Ok(tx.with_signature(y_odd, &signature))
     }
+}
+
+/// The hash `personal_sign` signs (EIP-191): the keccak of
+/// `"\x19Ethereum Signed Message:\n" || len(message) || message`.
+pub fn message_hash(message: &[u8]) -> B256 {
+    let mut data = format!("\x19Ethereum Signed Message:\n{}", message.len()).into_bytes();
+    data.extend_from_slice(message);
+    keccak256(&data)
+}
+
+/// The address that signed `message` with `signature` (65 bytes, v 27 or
+/// 28, or 0 or 1), refusing a signature in the upper half of `s`.
+pub fn recover_message(message: &[u8], signature: &[u8]) -> Result<Address, TxError> {
+    if signature.len() != 65 {
+        return Err(TxError::Signature(format!(
+            "a message signature is 65 bytes, not {}",
+            signature.len()
+        )));
+    }
+    let y_odd = match signature[64] {
+        0 | 27 => false,
+        1 | 28 => true,
+        v => return Err(TxError::Signature(format!("v must be 27 or 28, not {v}"))),
+    };
+    let parsed =
+        Signature::from_slice(&signature[..64]).map_err(|e| TxError::Signature(e.to_string()))?;
+    if parsed.normalize_s().is_some() {
+        return Err(TxError::HighS);
+    }
+    let key = VerifyingKey::recover_from_prehash(
+        message_hash(message).as_slice(),
+        &parsed,
+        RecoveryId::new(y_odd, false),
+    )
+    .map_err(|e| TxError::Signature(e.to_string()))?;
+    Ok(address_of(&key))
 }
 
 fn u64_of(item: &Item<'_>) -> Result<u64, TxError> {
@@ -293,6 +348,40 @@ pub(crate) mod tests {
         let (back, from) = decode_signed(&signed.raw).unwrap();
         assert_eq!(back, transfer());
         assert_eq!(from, DEV_ADDRESS);
+    }
+
+    #[test]
+    fn a_message_signs_as_cast_signs_it_and_recovers_its_signer() {
+        // `cast wallet sign --private-key <DEV_KEY> "<message>"` (cast
+        // 1.6.0-nightly), byte for byte.
+        let message = "lpbot heartbeat v1\nchain 31337\nholder \
+                       0xf39fd6e51aad88f6f4ce6ab8827279cfffb92266\ntime 1764400000\ncounter 7";
+        let key = Key::from_secret(&DEV_KEY).unwrap();
+        let signature = key.sign_message(message.as_bytes()).unwrap();
+        assert_eq!(
+            hex::encode(signature),
+            "ef7cfc495069155aa4f0bbc863cd48f526ca900fcbdb91dffea29c09fb0dd7c33bba8385be000d669\
+             70af6d63e4f3869dcdcdd3a1225626039119efd8549185e1c"
+        );
+        assert_eq!(
+            recover_message(message.as_bytes(), &signature).unwrap(),
+            DEV_ADDRESS
+        );
+        // Another message, or a changed byte, is another signer or none.
+        assert_ne!(
+            recover_message(b"lpbot heartbeat v1", &signature).ok(),
+            Some(DEV_ADDRESS)
+        );
+        let mut bent = signature;
+        bent[10] ^= 1;
+        assert_ne!(
+            recover_message(message.as_bytes(), &bent).ok(),
+            Some(DEV_ADDRESS)
+        );
+        assert!(recover_message(message.as_bytes(), &signature[..64]).is_err());
+        let mut bad_v = signature;
+        bad_v[64] = 30;
+        assert!(recover_message(message.as_bytes(), &bad_v).is_err());
     }
 
     /// The raw transaction cast wrote for `transfer()` with `DEV_KEY`.

@@ -8,6 +8,41 @@
 //! This module only does the comparison. The figures come from the pool's
 //! own history and from the position, and are worked out by whoever calls.
 
+/// What the odds of a return are counted on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Conditioning {
+    /// Every starting point in the lookback: the plain frequency.
+    #[default]
+    Off,
+    /// Only starting points where price had moved about as far away, in
+    /// volatility units, over the time it has now been away.
+    Distance,
+    /// Those that, in addition, had stayed away all that time.
+    DistanceAndTime,
+}
+
+impl Conditioning {
+    pub const ALL: [Conditioning; 3] = [
+        Conditioning::Off,
+        Conditioning::Distance,
+        Conditioning::DistanceAndTime,
+    ];
+
+    /// The name in the config and the result tables.
+    pub fn name(self) -> &'static str {
+        match self {
+            Conditioning::Off => "off",
+            Conditioning::Distance => "distance",
+            Conditioning::DistanceAndTime => "distance_time",
+        }
+    }
+
+    /// The setting named `name`; `None` for anything else.
+    pub fn from_name(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|c| c.name() == name)
+    }
+}
+
 /// Settings of the decision. All of them are meant to be calibrated.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct AdaptiveParams {
@@ -21,6 +56,11 @@ pub struct AdaptiveParams {
     pub reinvest_credit: f64,
     /// History the odds are counted over, in days.
     pub lookback_days: u32,
+    /// What the odds are counted on.
+    pub conditioning: Conditioning,
+    /// With conditioning, the matching starting points needed; with fewer
+    /// the plain frequency is used.
+    pub min_samples: u32,
 }
 
 impl Default for AdaptiveParams {
@@ -30,6 +70,8 @@ impl Default for AdaptiveParams {
             switch_margin: 0.002,
             reinvest_credit: 0.25,
             lookback_days: 30,
+            conditioning: Conditioning::Off,
+            min_samples: 30,
         }
     }
 }
@@ -198,6 +240,16 @@ mod tests {
             close: 96.0,
         };
         assert_eq!(choose(&broken, 96.0, 0.0), Choice::Wait);
+    }
+
+    #[test]
+    fn conditioning_is_off_unless_set_and_named_as_in_the_config() {
+        assert_eq!(AdaptiveParams::default().conditioning, Conditioning::Off);
+        for c in Conditioning::ALL {
+            assert_eq!(Conditioning::from_name(c.name()), Some(c));
+        }
+        assert_eq!(Conditioning::from_name("distance-time"), None);
+        assert_eq!(Conditioning::DistanceAndTime.name(), "distance_time");
     }
 
     #[test]

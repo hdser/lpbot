@@ -6,8 +6,12 @@
 //! it at the end? Both are counted here, from every starting point in the
 //! lookback, on a price path thinned into fixed time steps.
 //!
-//! This is the plain frequency over the lookback. It does not yet condition
-//! on the state the pool is in.
+//! [`TickBuckets::move_odds`] is the plain frequency over the lookback.
+//! [`TickBuckets::move_odds_given`] counts only the starting points that
+//! were in the same state as now: price had moved about as far away, in
+//! volatility units, over the same time it has now been away, and, if
+//! asked, had stayed away all that time. With too few such starting points
+//! it falls back to the plain count.
 
 use lpbot_core::Tick;
 
@@ -32,6 +36,49 @@ pub struct MoveOdds {
     pub drift_if_missed: f64,
     /// Starting points counted.
     pub samples: usize,
+}
+
+/// The state a starting point must share with now to be counted by
+/// [`TickBuckets::move_odds_given`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Given {
+    /// How long price has been away, in seconds: each starting point's own
+    /// move over that long before it is compared with the move over that
+    /// long before now.
+    pub away: u64,
+    /// Also match on whether price stayed on the far side of where it was
+    /// `away` seconds before at every step since: it has been away the
+    /// whole time, as a stranded position has.
+    pub stayed_away: bool,
+    /// Matching starting points needed; with fewer the plain count is used.
+    pub min_samples: usize,
+}
+
+/// Odds counted by [`TickBuckets::move_odds_given`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct GivenOdds {
+    pub odds: MoveOdds,
+    /// Whether they were counted on the matching starting points only;
+    /// `false` when there were too few and the plain count was used.
+    pub conditioned: bool,
+}
+
+/// Bins of a move away, in units of the volatility over the same time:
+/// none or back towards (0), up to half (1), up to one (2), up to two (3),
+/// more (4).
+fn away_bin(moved: f64, scale: f64) -> u8 {
+    let units = moved / scale;
+    if units <= 0.0 {
+        0
+    } else if units <= 0.5 {
+        1
+    } else if units <= 1.0 {
+        2
+    } else if units <= 2.0 {
+        3
+    } else {
+        4
+    }
 }
 
 impl TickBuckets {
@@ -168,18 +215,41 @@ impl TickBuckets {
         delta: Tick,
         horizon: u64,
     ) -> Option<MoveOdds> {
-        let start = self.start?;
         let ahead = (horizon / self.step).max(1) as usize;
-        // The bucket `now` falls in is still filling; stop before it.
+        let (first, complete) = self.starts(now, lookback, ahead)?;
+        Some(self.count(first..complete - ahead, delta, ahead, |_| true))
+    }
+
+    /// The starting points [`move_odds`](Self::move_odds) counts: from
+    /// `first` to the buckets ended by `now` (`complete`), less a horizon of
+    /// `ahead` buckets. The bucket `now` falls in is still filling; it is
+    /// left out. `None` when no starting point has a full horizon after it.
+    fn starts(&self, now: u64, lookback: u64, ahead: usize) -> Option<(usize, usize)> {
+        let start = self.start?;
         let complete = ((now.saturating_sub(start)) / self.step) as usize;
         let complete = complete.min(self.close.len());
         let first = (now.saturating_sub(lookback).saturating_sub(start) / self.step) as usize;
         if complete <= ahead || first + ahead >= complete {
             return None;
         }
+        Some((first, complete))
+    }
 
+    /// Counts the starting points in `starts` that `counted` keeps: which
+    /// made the move of `delta` ticks within `ahead` buckets, and where the
+    /// rest ended.
+    fn count(
+        &self,
+        starts: std::ops::Range<usize>,
+        delta: Tick,
+        ahead: usize,
+        counted: impl Fn(usize) -> bool,
+    ) -> MoveOdds {
         let (mut hits, mut misses, mut drift) = (0usize, 0usize, 0f64);
-        for i in first..complete - ahead {
+        for i in starts {
+            if !counted(i) {
+                continue;
+            }
             let from = self.close[i];
             let window = i + 1..=i + ahead;
             let hit = if delta >= 0 {
@@ -195,14 +265,87 @@ impl TickBuckets {
             }
         }
         let samples = hits + misses;
-        Some(MoveOdds {
-            p_hit: hits as f64 / samples as f64,
+        MoveOdds {
+            p_hit: if samples > 0 {
+                hits as f64 / samples as f64
+            } else {
+                0.0
+            },
             drift_if_missed: if misses > 0 {
                 drift / misses as f64
             } else {
                 0.0
             },
             samples,
+        }
+    }
+
+    /// Odds of a move of `delta` ticks within `horizon` seconds, as
+    /// [`move_odds`](Self::move_odds) counts them, but over the starting
+    /// points in the same state as now (see [`Given`]). Price must move
+    /// `delta` to come back, so it went away the other way: a starting
+    /// point matches when its own move over `given.away` seconds before it,
+    /// in that direction and in units of the lookback's volatility over that
+    /// time, falls in the same bin as the move before now (none or back,
+    /// up to half, up to one, up to two, more). With `stayed_away` it must
+    /// also match on whether price stayed beyond where it was that long
+    /// before, at every step since. With fewer than `given.min_samples`
+    /// matching starting points, or no volatility to measure the move in,
+    /// the plain count; `None` exactly when that is `None`.
+    pub fn move_odds_given(
+        &self,
+        now: u64,
+        lookback: u64,
+        delta: Tick,
+        horizon: u64,
+        given: &Given,
+    ) -> Option<GivenOdds> {
+        let plain = GivenOdds {
+            odds: self.move_odds(now, lookback, delta, horizon)?,
+            conditioned: false,
+        };
+        let ahead = (horizon / self.step).max(1) as usize;
+        let (first, complete) = self.starts(now, lookback, ahead)?;
+        let back = ((given.away / self.step) as usize).max(1);
+        let current = complete - 1;
+        if delta == 0 || current < back {
+            return Some(plain);
+        }
+        // The step-to-step volatility over the lookback, scaled to `back`
+        // steps: what a move away of that long is measured in.
+        let changes: Vec<f64> = (first.max(1)..complete)
+            .map(|j| f64::from(self.close[j] - self.close[j - 1]))
+            .collect();
+        if changes.len() < 2 {
+            return Some(plain);
+        }
+        let n = changes.len() as f64;
+        let mean = changes.iter().sum::<f64>() / n;
+        let variance = changes.iter().map(|c| (c - mean).powi(2)).sum::<f64>() / (n - 1.0);
+        let scale = variance.sqrt() * (back as f64).sqrt();
+        if !scale.is_finite() || scale <= 0.0 {
+            return Some(plain);
+        }
+        // Away is the other way from the move that brings price back.
+        let away: Tick = if delta > 0 { -1 } else { 1 };
+        let moved = |i: usize| f64::from(away * (self.close[i] - self.close[i - back]));
+        let stayed = |i: usize| {
+            let from = self.close[i - back];
+            self.close[i + 1 - back..=i]
+                .iter()
+                .all(|close| away * (close - from) > 0)
+        };
+        let bin = away_bin(moved(current), scale);
+        let stayed_now = stayed(current);
+        let odds = self.count(first.max(back)..complete - ahead, delta, ahead, |i| {
+            away_bin(moved(i), scale) == bin && (!given.stayed_away || stayed(i) == stayed_now)
+        });
+        if odds.samples < given.min_samples.max(1) {
+            return Some(plain);
+        }
+        Some(GivenOdds {
+            odds,
+            conditioned: true,
         })
     }
 }
@@ -386,6 +529,148 @@ mod tests {
             .move_odds(60 * HOUR + 1, 1_000 * HOUR, 10, HOUR)
             .unwrap();
         assert_eq!(early.samples, 59);
+    }
+
+    /// Price drops 30 ticks for one hour in every six and is back the next.
+    /// Over all starting points, a rise of 30 within the hour came only
+    /// after the drops; given that price has just dropped, it always came.
+    #[test]
+    fn odds_given_a_move_away_count_only_the_starting_points_after_one() {
+        let mut ticks: Vec<Tick> = Vec::new();
+        for _ in 0..20 {
+            ticks.extend([0, 0, 0, 0, -30, 0]);
+        }
+        // Now: price has just dropped.
+        ticks.extend([0, 0, 0, 0, -30]);
+        let buckets = hourly(&ticks);
+        let now = ticks.len() as u64 * HOUR;
+        let plain = buckets.move_odds(now, 1_000 * HOUR, 30, HOUR).unwrap();
+        // 124 starting points with an hour after them; the 20 drops among
+        // them came back.
+        assert_eq!(plain.samples, 124);
+        assert!((plain.p_hit - 20.0 / 124.0).abs() < 1e-12, "{plain:?}");
+
+        let given = Given {
+            away: HOUR,
+            stayed_away: false,
+            min_samples: 5,
+        };
+        let odds = buckets
+            .move_odds_given(now, 1_000 * HOUR, 30, HOUR, &given)
+            .unwrap();
+        assert!(odds.conditioned);
+        assert_eq!(odds.odds.samples, 20);
+        assert_eq!(odds.odds.p_hit, 1.0);
+        assert_eq!(odds.odds.drift_if_missed, 0.0);
+
+        // Too few matching starting points: the plain count.
+        let strict = Given {
+            min_samples: 21,
+            ..given
+        };
+        let odds = buckets
+            .move_odds_given(now, 1_000 * HOUR, 30, HOUR, &strict)
+            .unwrap();
+        assert!(!odds.conditioned);
+        assert_eq!(odds.odds, plain);
+
+        // Flat now: the starting points that had not moved away (flat, or
+        // back up after a drop), none of which rose 30 within the hour.
+        let mut flat = ticks.clone();
+        flat.push(0);
+        let buckets = hourly(&flat);
+        let now = flat.len() as u64 * HOUR;
+        let odds = buckets
+            .move_odds_given(now, 1_000 * HOUR, 30, HOUR, &given)
+            .unwrap();
+        assert!(odds.conditioned);
+        assert_eq!(odds.odds.p_hit, 0.0);
+        // From hour 1 (hour 0 has no hour before it) to hour 124, all but
+        // the 21 drops.
+        assert_eq!(odds.odds.samples, 124 - 21);
+    }
+
+    /// Two ways of being 30 ticks lower than two hours before: down all the
+    /// way (and back up within the hour), or up a tick first (and staying
+    /// down). Measured in the volatility over two hours (about 9.6 ticks),
+    /// both are more than two units away, and so is the hour after the
+    /// second, 31 below its start; every other point is in another bin.
+    /// Given the distance alone the 30 such points count, 10 of which came
+    /// back. Given also that price stayed away the whole time, as it has
+    /// now, the spikes' first hour drops out.
+    #[test]
+    fn odds_given_price_stayed_away_tell_a_steady_fall_from_a_spike() {
+        let mut ticks: Vec<Tick> = Vec::new();
+        for _ in 0..10 {
+            // Down all the way, then back.
+            ticks.extend([0; 30]);
+            ticks.extend([-2, -30, 0]);
+            // Up a tick, then down, staying there.
+            ticks.extend([0; 30]);
+            ticks.push(1);
+            ticks.extend([-30; 10]);
+            ticks.extend([0; 3]);
+        }
+        // Now: down all the way.
+        ticks.extend([0; 30]);
+        ticks.extend([-2, -30]);
+        let buckets = hourly(&ticks);
+        let now = ticks.len() as u64 * HOUR;
+        let distance = Given {
+            away: 2 * HOUR,
+            stayed_away: false,
+            min_samples: 5,
+        };
+        let odds = buckets
+            .move_odds_given(now, 10_000 * HOUR, 30, HOUR, &distance)
+            .unwrap();
+        assert!(odds.conditioned);
+        // The ten falls came back; the spikes' two hours did not.
+        assert_eq!(odds.odds.samples, 30, "{odds:?}");
+        assert!((odds.odds.p_hit - 1.0 / 3.0).abs() < 1e-12);
+        // Those that did not ended where they were.
+        assert_eq!(odds.odds.drift_if_missed, 0.0);
+
+        let stayed = Given {
+            stayed_away: true,
+            ..distance
+        };
+        let odds = buckets
+            .move_odds_given(now, 10_000 * HOUR, 30, HOUR, &stayed)
+            .unwrap();
+        assert!(odds.conditioned);
+        assert_eq!((odds.odds.samples, odds.odds.p_hit), (20, 0.5));
+        // Unconditionally a rise of 30 within the hour is rare.
+        let plain = buckets.move_odds(now, 10_000 * HOUR, 30, HOUR).unwrap();
+        assert!(plain.p_hit < 0.03, "{plain:?}");
+    }
+
+    #[test]
+    fn odds_given_a_state_fall_back_where_nothing_can_be_measured() {
+        // A flat price has no volatility to measure a move in.
+        let flat = hourly(&[7; 50]);
+        let given = Given {
+            away: 2 * HOUR,
+            stayed_away: true,
+            min_samples: 1,
+        };
+        let plain = flat.move_odds(50 * HOUR, 100 * HOUR, 5, HOUR).unwrap();
+        let odds = flat
+            .move_odds_given(50 * HOUR, 100 * HOUR, 5, HOUR, &given)
+            .unwrap();
+        assert!(!odds.conditioned);
+        assert_eq!(odds.odds, plain);
+        // No move to make, or no history: as the plain count says.
+        assert!(
+            !flat
+                .move_odds_given(50 * HOUR, 100 * HOUR, 0, HOUR, &given)
+                .unwrap()
+                .conditioned
+        );
+        assert_eq!(
+            TickBuckets::new(HOUR).move_odds_given(HOUR, HOUR, 1, HOUR, &given),
+            None
+        );
     }
 
     #[test]
