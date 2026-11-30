@@ -1,10 +1,13 @@
 //! `lpbot watch-safe`: the Safe watched from the local node, block by block
-//! (`lpbot_exec::monitor`). Every alert is printed and appended to
-//! `logs/safe-alerts.jsonl`; where it is sent beyond that (a table the
-//! dashboards read, or Telegram) is the owner's choice (`docs/PLAN.md`,
-//! decisions). Two narrow queries a step: the four tokens' and the position
-//! manager's transfers and approvals from the Safe, and every event of the
-//! Safe and its roles modifier.
+//! (`lpbot_exec::monitor`). Every alert is printed, appended to
+//! `logs/safe-alerts.jsonl` (the record) and, when `TELEGRAM_BOT_TOKEN` and
+//! `TELEGRAM_CHAT_ID` are set, sent to the owner's Telegram chat
+//! ([`crate::telegram`]), straight from here rather than through Grafana:
+//! the one alert that cannot wait for a dashboard to be up. A message that
+//! cannot be sent is tried again at the next step. Two narrow queries a
+//! step: the four tokens' and the position manager's transfers and
+//! approvals from the Safe, and every event of the Safe and its roles
+//! modifier.
 
 use std::io::Write as _;
 use std::path::Path;
@@ -13,6 +16,8 @@ use alloy_primitives::{keccak256, Address, B256};
 use anyhow::{anyhow, Result};
 use lpbot_exec::monitor::{classify, Alert, Allowed, Log, Severity};
 use serde_json::{json, Value};
+
+use crate::telegram::{Outbox, Telegram};
 
 fn quantity(value: &Value) -> Result<u64> {
     let text = value
@@ -134,7 +139,27 @@ pub fn record(alerts: &[Alert], path: &Path) -> Result<()> {
     Ok(())
 }
 
+/// The Telegram message for an alert: what happened and what to do.
+pub fn message(alert: &Alert, allowed: &Allowed) -> String {
+    let (head, todo) = match alert.severity {
+        Severity::Critical => (
+            "CRITICAL: value may be leaving the Safe",
+            "Remove the keeper's role in the roles modifier now (one transaction from the Safe's \
+             owners), then look at the transaction.",
+        ),
+        Severity::Warning => (
+            "Warning: the custody's configuration changed",
+            "Check that the owners made this change; if not, act as for a critical alert.",
+        ),
+    };
+    format!(
+        "lpbot watch-safe. {head}\n{}\nSafe {:#x}, block {}, transaction {}\n{todo}",
+        alert.what, allowed.safe, alert.block, alert.transaction
+    )
+}
+
 /// Watches from `from` (or the head) until stopped, or for `steps` steps.
+#[allow(clippy::too_many_arguments)]
 pub fn watch(
     client: &lpbot_chain::RpcClient,
     allowed: &Allowed,
@@ -142,6 +167,7 @@ pub fn watch(
     every: std::time::Duration,
     steps: Option<u32>,
     alerts_path: &Path,
+    telegram: Option<&Telegram>,
 ) -> Result<()> {
     let head = || -> Result<u64> { quantity(&client.call("eth_blockNumber", json!([]))?) };
     let mut next = match from {
@@ -149,11 +175,17 @@ pub fn watch(
         None => head()?,
     };
     println!(
-        "watching Safe {:#x} and roles modifier {:#x} from block {next}; alerts go to {}",
+        "watching Safe {:#x} and roles modifier {:#x} from block {next}; alerts go to {}{}",
         allowed.safe,
         allowed.roles,
-        alerts_path.display()
+        alerts_path.display(),
+        if telegram.is_some() {
+            " and to Telegram"
+        } else {
+            " only: TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID are not set"
+        }
     );
+    let mut outbox = Outbox::default();
     let mut done = 0u32;
     loop {
         let to = head()?;
@@ -176,9 +208,18 @@ pub fn watch(
                     );
                 }
                 record(&alerts, alerts_path)?;
+                for a in &alerts {
+                    outbox.push(message(a, allowed));
+                }
                 from = end + 1;
             }
             next = to + 1;
+        }
+        if let (_, Some(e)) = outbox.flush(telegram) {
+            eprintln!(
+                "telegram: {} alert(s) not sent yet, tried again at the next step: {e}",
+                outbox.len()
+            );
         }
         done += 1;
         if steps.is_some_and(|s| done >= s) {
@@ -230,6 +271,65 @@ mod tests {
         let text = std::fs::read_to_string(&path).unwrap();
         assert_eq!(text.lines().count(), 1);
         assert!(text.contains("\"critical\""));
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn a_step_records_each_alert_and_sends_it_to_telegram() {
+        use lpbot_chain::testing::MockNode;
+        let safe = Address::repeat_byte(0x5a);
+        let usdc = Address::repeat_byte(0xa0);
+        let thief = Address::repeat_byte(0xee);
+        let log = json!({
+            "address": format!("{usdc:#x}"),
+            "topics": [
+                format!("{}", keccak256("Transfer(address,address,uint256)")),
+                word(safe),
+                word(thief),
+            ],
+            "data": format!("0x{:0>64}", "64"),
+            "blockNumber": "0x10",
+            "transactionHash": format!("0x{}", "11".repeat(32)),
+        });
+        // The node: the head at 16, and the transfer in the first query
+        // only (the second asks for the Safe's own events).
+        let node = MockNode::start(move |method, params| match method {
+            "eth_blockNumber" => Ok(json!("0x10")),
+            "eth_getLogs" if params[0].get("topics").is_some() => Ok(json!([log.clone()])),
+            "eth_getLogs" => Ok(json!([])),
+            other => Err((-32601, format!("no {other}"))),
+        });
+        let client = lpbot_chain::RpcClient::new(node.url());
+        let api = crate::telegram::tests::MockApi::start(Vec::new());
+        let telegram = Telegram::new(&api.url, "123:SECRET", "-42");
+        let allowed = Allowed {
+            safe,
+            roles: Address::repeat_byte(0x70),
+            position_manager: Address::repeat_byte(0xc3),
+            spenders: Vec::new(),
+            recipients: Vec::new(),
+            tokens: vec![usdc],
+        };
+        let path =
+            std::env::temp_dir().join(format!("lpbot-alerts-tg-{}.jsonl", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        watch(
+            &client,
+            &allowed,
+            Some(16),
+            std::time::Duration::from_millis(1),
+            Some(1),
+            &path,
+            Some(&telegram),
+        )
+        .unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap().lines().count(), 1);
+        let requests = api.requests.lock().unwrap();
+        assert_eq!(requests.len(), 1);
+        let text = requests[0].1["text"].as_str().unwrap();
+        assert!(text.contains("CRITICAL"), "{text}");
+        assert!(text.contains("Remove the keeper's role"), "{text}");
+        assert!(text.contains("100 of token"), "{text}");
         std::fs::remove_file(path).unwrap();
     }
 }

@@ -27,7 +27,9 @@ use alloy_primitives::{Address, Bytes, B256, U256};
 use lpbot_core::{Step, StepRecord};
 use lpbot_risk::checks::{self, ActionLog, Kind, Verdict};
 use lpbot_risk::pause::State;
+use lpbot_risk::{LossCheck, LossLimit};
 use lpbot_signer::{Eip1559Tx, SignedTx};
+use lpbot_venues::uniswap_v3::full_math::mul_div;
 use lpbot_venues::uniswap_v3::liquidity_amounts::{
     get_amounts_for_liquidity, get_liquidity_for_amount0, get_liquidity_for_amount1,
 };
@@ -401,6 +403,44 @@ pub fn transactions(planned: &Planned, custody: &Custody) -> Vec<Call> {
     match custody {
         Custody::Roles { .. } => planned.separate.clone(),
         Custody::TestAccount { .. } => planned.inner.clone(),
+    }
+}
+
+/// An amount of one of the pool's tokens in the other, at `sqrt_price_x96`
+/// (token1 per token0), rounded down.
+pub fn convert(amount: U256, from_token0: bool, sqrt_price_x96: U256) -> anyhow::Result<U256> {
+    let q96 = U256::from(1u8) << 96;
+    let e = |e| anyhow::anyhow!("converting at the pool price: {e:?}");
+    if from_token0 {
+        mul_div(
+            mul_div(amount, sqrt_price_x96, q96).map_err(e)?,
+            sqrt_price_x96,
+            q96,
+        )
+        .map_err(e)
+    } else {
+        mul_div(
+            mul_div(amount, q96, sqrt_price_x96).map_err(e)?,
+            q96,
+            sqrt_price_x96,
+        )
+        .map_err(e)
+    }
+}
+
+/// The automatic exit path (`docs/DESIGN.md`, "Risk"): whether the
+/// holder's value in the value token has fallen through the run's loss
+/// limit since `start`. `Some` says why, and then every position is taken
+/// out and the pause flag set. The comparison is a signal, in floating
+/// point; the exit's amounts are worked out in integers as any other.
+pub fn automatic_exit(limit: &LossLimit, start: U256, now: U256) -> Option<String> {
+    match limit.check(f64::from(start), f64::from(now)) {
+        LossCheck::Within { .. } => None,
+        LossCheck::Breached { loss_pct } => Some(format!(
+            "the loss limit: the holder's value fell {loss_pct:.2}% since live mode started, \
+             through the run's limit of {:.2}%",
+            limit.limit_pct()
+        )),
     }
 }
 
@@ -996,6 +1036,54 @@ impl Trader<'_> {
         }))
     }
 
+    /// What the holder has of the pool's two tokens, its position at the
+    /// price now and what the position is owed, all in the value token.
+    /// Fees accrued since the position's last update are not counted.
+    pub fn value(&self, value_is_token0: bool) -> anyhow::Result<U256> {
+        let book = self.book()?;
+        let market = self.market()?;
+        let (mut held0, mut held1) = (book.balance0, book.balance1);
+        if let Some(p) = book.position {
+            let found = reconcile::read_position(
+                self.node,
+                self.contracts.position_manager,
+                self.custody.holder(),
+                p.token_id,
+            )?;
+            let sqrt_a =
+                get_sqrt_ratio_at_tick(p.tick_lower).map_err(|e| anyhow::anyhow!("{e:?}"))?;
+            let sqrt_b =
+                get_sqrt_ratio_at_tick(p.tick_upper).map_err(|e| anyhow::anyhow!("{e:?}"))?;
+            let (a0, a1) =
+                get_amounts_for_liquidity(market.sqrt_price_x96, sqrt_a, sqrt_b, p.liquidity)
+                    .map_err(|e| anyhow::anyhow!("{e:?}"))?;
+            held0 += a0 + U256::from(found.owed0);
+            held1 += a1 + U256::from(found.owed1);
+        }
+        Ok(if value_is_token0 {
+            held0 + convert(held1, false, market.sqrt_price_x96)?
+        } else {
+            held1 + convert(held0, true, market.sqrt_price_x96)?
+        })
+    }
+
+    /// Takes every position out and swaps the other token back to the value
+    /// token: the operator's `exit-all` and the automatic exit, both.
+    #[allow(clippy::too_many_arguments)]
+    pub fn exit_all(
+        &mut self,
+        id: &str,
+        run: &str,
+        value_is_token0: bool,
+        pause: &State,
+        now: u64,
+        sign: &mut dyn FnMut(&Eip1559Tx) -> anyhow::Result<SignedTx>,
+        wait: &mut dyn FnMut(),
+    ) -> anyhow::Result<Result<Acted, Refusal>> {
+        let records = self.exit_records(value_is_token0, 0)?;
+        self.act(id, run, "close", &records, pause, now, sign, wait)
+    }
+
     /// The operator's exit (`lpbot exit-all`): the open position taken out
     /// and the other token swapped back, built from the chain alone.
     pub fn exit_records(
@@ -1292,6 +1380,38 @@ mod tests {
             ),
             Err(Refusal::Nothing(_))
         ));
+    }
+
+    #[test]
+    fn amounts_convert_at_the_pool_price_and_back() {
+        // tick 0 is a price of 1; tick 6932 about 2 (1.0001^6932).
+        let one = get_sqrt_ratio_at_tick(0).unwrap();
+        let amount = U256::from(1_000_000u64);
+        assert_eq!(convert(amount, true, one).unwrap(), amount);
+        assert_eq!(convert(amount, false, one).unwrap(), amount);
+        let two = get_sqrt_ratio_at_tick(6_932).unwrap();
+        let in1 = convert(amount, true, two).unwrap();
+        assert!(
+            in1 > U256::from(1_999_000u64) && in1 < U256::from(2_001_000u64),
+            "{in1}"
+        );
+        let back = convert(in1, false, two).unwrap();
+        assert!(back <= amount && back > U256::from(999_990u64), "{back}");
+    }
+
+    #[test]
+    fn the_automatic_exit_fires_at_the_loss_limit_and_not_before() {
+        let limit = LossLimit::new(10.0).unwrap();
+        let start = U256::from(1_000_000u64);
+        assert_eq!(automatic_exit(&limit, start, U256::from(950_000u64)), None);
+        assert_eq!(
+            automatic_exit(&limit, start, U256::from(1_200_000u64)),
+            None
+        );
+        let why = automatic_exit(&limit, start, U256::from(900_000u64)).unwrap();
+        assert!(why.contains("10.00%"), "{why}");
+        // A value that cannot be trusted counts as a breach.
+        assert!(automatic_exit(&limit, U256::ZERO, U256::from(1u8)).is_some());
     }
 
     #[test]

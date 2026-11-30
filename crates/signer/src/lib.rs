@@ -27,4 +27,4 @@ pub use keystore::{decrypt, KeystoreError};
 pub use password::{read_password, PasswordError};
 pub use policy::{roles_selector, Policy, Refusal, ROLES_SIGNATURE};
 pub use server::{bind, serve, Answer, Server, ServerError};
-pub use tx::{decode_signed, Eip1559Tx, Key, SignedTx, TxError};
+pub use tx::{decode_signed, message_hash, recover_message, Eip1559Tx, Key, SignedTx, TxError};

@@ -133,6 +133,9 @@ pub struct LiveArgs<'a> {
     pub state_dir: PathBuf,
     pub limits: Limits,
     pub gas_cap_wei: u128,
+    /// The watchdog's endpoint and the heartbeat key; `None` runs without
+    /// a watchdog.
+    pub heartbeat: Option<HeartbeatArg>,
 }
 
 fn code_len(node: &RpcNode<'_>, at: Address) -> Result<usize> {
@@ -177,6 +180,25 @@ pub fn check_chain(chain_id: u64) -> Result<()> {
     Ok(())
 }
 
+/// The Safe's custody checked before anything is sent through it: the
+/// modifier runs Roles v2.1.1, is the Safe's only module, and `member` (the
+/// keeper, or the watchdog) is a plain account.
+pub(crate) fn check_roles_custody(
+    node: &RpcNode<'_>,
+    safe: Address,
+    roles: Address,
+    member: Address,
+) -> Result<()> {
+    let code = node
+        .client
+        .call("eth_getCode", serde_json::json!([roles, "latest"]))?;
+    let code = hex::decode(code.as_str().unwrap_or("0x").trim_start_matches("0x"))?;
+    custody::check_roles_modifier(roles, &code)?;
+    custody::check_safe_modules(&safe_modules(node, safe)?, roles)?;
+    custody::check_members(&[(member, code_len(node, member)?)])?;
+    Ok(())
+}
+
 /// Checks the custody before anything is sent.
 fn preflight(node: &RpcNode<'_>, chain_id: u64, custody: &CustodyArg) -> Result<()> {
     match custody {
@@ -194,21 +216,121 @@ fn preflight(node: &RpcNode<'_>, chain_id: u64, custody: &CustodyArg) -> Result<
             roles,
             keeper,
             ..
-        } => {
-            let code = node
-                .client
-                .call("eth_getCode", serde_json::json!([roles, "latest"]))?;
-            let code = hex::decode(code.as_str().unwrap_or("0x").trim_start_matches("0x"))?;
-            custody::check_roles_modifier(*roles, &code)?;
-            custody::check_safe_modules(&safe_modules(node, *safe)?, *roles)?;
-            custody::check_members(&[(*keeper, code_len(node, *keeper)?)])?;
-        }
+        } => check_roles_custody(node, *safe, *roles, *keeper)?,
     }
     Ok(())
 }
 
+/// Anvil's development key #2: public, accepted on chain id 31337 only,
+/// where it signs the test trader's heartbeats.
+pub const TEST_HEARTBEAT_KEY: &str =
+    "5de4111afa1a4b94908f83103eb1f1706367c2e68ca870fc3fb9a804cdab365a";
+
+/// Where `lpbot live` sends its heartbeat, and the key it signs it with
+/// (its own, not the keeper's).
+pub struct HeartbeatArg {
+    pub url: String,
+    pub key: Key,
+}
+
+/// The trader's side of the watchdog: a signed beat at every step, the
+/// counter kept in `<state>/heartbeat.json` so it only ever rises.
+pub struct Beater {
+    url: String,
+    key: Key,
+    chain_id: u64,
+    holder: Address,
+    counter: u64,
+    path: PathBuf,
+    agent: ureq::Agent,
+}
+
+impl Beater {
+    pub fn new(
+        arg: HeartbeatArg,
+        chain_id: u64,
+        holder: Address,
+        state_dir: &Path,
+    ) -> Result<Self> {
+        let path = state_dir.join("heartbeat.json");
+        let counter = match std::fs::read_to_string(&path) {
+            Ok(text) => serde_json::from_str::<serde_json::Value>(&text)?["counter"]
+                .as_u64()
+                .ok_or_else(|| anyhow!("{} has no counter", path.display()))?,
+            Err(_) => 0,
+        };
+        Ok(Self {
+            url: arg.url,
+            key: arg.key,
+            chain_id,
+            holder,
+            counter,
+            path,
+            agent: ureq::AgentBuilder::new()
+                .timeout(std::time::Duration::from_secs(10))
+                .build(),
+        })
+    }
+
+    /// The next beat at `now`: its counter above every one before, and
+    /// above the time in milliseconds, so a lost counter file still rises.
+    pub fn next(&mut self, now: u64) -> Result<lpbot_exec::watchdog::SignedBeat> {
+        self.counter = (self.counter + 1).max(now.saturating_mul(1_000));
+        let tmp = self.path.with_extension("json.tmp");
+        std::fs::write(
+            &tmp,
+            serde_json::json!({"counter": self.counter}).to_string(),
+        )?;
+        std::fs::rename(&tmp, &self.path)?;
+        lpbot_exec::watchdog::Heartbeat {
+            chain_id: self.chain_id,
+            holder: self.holder,
+            time: now,
+            counter: self.counter,
+        }
+        .sign(&self.key)
+    }
+
+    /// Sends a beat. A watchdog that cannot be reached is reported, not a
+    /// reason to stop trading: its own silence clock is what acts.
+    pub fn beat(&mut self, now: u64) -> Result<()> {
+        let beat = self.next(now)?;
+        match self
+            .agent
+            .post(&self.url)
+            .set("Content-Type", "application/json")
+            .send_string(&serde_json::to_string(&beat)?)
+        {
+            Ok(_) => Ok(()),
+            Err(ureq::Error::Status(code, response)) => Err(anyhow!(
+                "the watchdog refused the heartbeat ({code}): {}",
+                response.into_string().unwrap_or_default()
+            )),
+            Err(ureq::Error::Transport(t)) => {
+                Err(anyhow!("the watchdog could not be reached: {}", t.kind()))
+            }
+        }
+    }
+}
+
+/// What live mode keeps in `<state>/state.json`: the block it first started
+/// at, and each run's value in its value token then, for the automatic exit.
+#[derive(Debug, Default, serde::Serialize, serde::Deserialize)]
+struct LiveState {
+    start_block: u64,
+    #[serde(default)]
+    start_values: std::collections::BTreeMap<String, String>,
+}
+
+fn save_live_state(path: &Path, state: &LiveState) -> Result<()> {
+    let tmp = path.with_extension("json.tmp");
+    std::fs::write(&tmp, serde_json::to_string_pretty(state)?)?;
+    std::fs::rename(&tmp, path)?;
+    Ok(())
+}
+
 /// Follows the runs and carries out their actions until stopped.
-pub fn live(args: &LiveArgs<'_>) -> Result<()> {
+pub fn live(args: LiveArgs<'_>) -> Result<()> {
     let client = lpbot_chain::RpcClient::new(args.rpc);
     let node = RpcNode { client: &client };
     let chain_id = {
@@ -273,18 +395,30 @@ pub fn live(args: &LiveArgs<'_>) -> Result<()> {
     let mut done = done_ids(&entries);
     // Actions are carried out only from the block live mode first started.
     let state_path = args.state_dir.join("state.json");
-    let start_block = match std::fs::read_to_string(&state_path) {
-        Ok(text) => serde_json::from_str::<serde_json::Value>(&text)?["start_block"]
-            .as_u64()
-            .ok_or_else(|| anyhow!("{} has no start_block", state_path.display()))?,
+    let mut live_state = match std::fs::read_to_string(&state_path) {
+        Ok(text) => serde_json::from_str::<LiveState>(&text)
+            .with_context(|| format!("{} is not live mode's state", state_path.display()))?,
         Err(_) => {
-            let head = node.block_number()?;
-            std::fs::write(
-                &state_path,
-                serde_json::json!({"start_block": head}).to_string(),
-            )?;
-            head
+            let state = LiveState {
+                start_block: node.block_number()?,
+                ..LiveState::default()
+            };
+            save_live_state(&state_path, &state)?;
+            state
         }
+    };
+    let start_block = live_state.start_block;
+    let mut beater = match args.heartbeat {
+        Some(arg) => {
+            let beater = Beater::new(arg, chain_id, custody.holder(), &args.state_dir)?;
+            println!(
+                "heartbeat to {} every step, signed by {:#x}",
+                beater.url,
+                beater.key.address()
+            );
+            Some(beater)
+        }
+        None => None,
     };
     println!(
         "live from block {start_block} on chain {chain_id}, holder {:#x}, journal {}",
@@ -341,6 +475,38 @@ pub fn live(args: &LiveArgs<'_>) -> Result<()> {
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_secs());
         let mut wait = || std::thread::sleep(std::time::Duration::from_secs(4));
+        let value_is_token0 = value == snapshot.token0;
+        // The automatic exit: the holder's value through the run's loss
+        // limit since live mode started sets the flag to exit.
+        let worth = trader.value(value_is_token0)?;
+        let run_id = &setup.info.run_id;
+        let start = match live_state.start_values.get(run_id) {
+            Some(text) => text
+                .parse::<U256>()
+                .map_err(|e| anyhow!("{}: start value of {run_id}: {e}", state_path.display()))?,
+            None => {
+                live_state
+                    .start_values
+                    .insert(run_id.clone(), worth.to_string());
+                save_live_state(&state_path, &live_state)?;
+                worth
+            }
+        };
+        if !matches!(args.pause.state(), State::Exiting(_)) {
+            if let Some(why) =
+                lpbot_exec::trader::automatic_exit(&setup.settings.loss_limit, start, worth)
+            {
+                args.pause
+                    .set(
+                        true,
+                        &format!("{run_id}: {why}"),
+                        "lpbot live (automatic)",
+                        now,
+                    )
+                    .map_err(|e| anyhow!("setting the pause flag to exit: {e}"))?;
+                println!("automatic exit, {run_id}: {why}");
+            }
+        }
         let state = args.pause.state();
         if to_resume.as_deref() == Some(setup.info.run_id.as_str()) {
             let resumed = trader.resume(&state, now, &mut sign, &mut wait, 60)?;
@@ -349,13 +515,11 @@ pub fn live(args: &LiveArgs<'_>) -> Result<()> {
         }
         if let State::Exiting(why) = &state {
             if !exited {
-                let records = trader.exit_records(value == snapshot.token0, 0)?;
                 let id = format!("{}/exit-all/{now}", setup.info.run_id);
-                match trader.act(
+                match trader.exit_all(
                     &id,
                     &setup.info.run_id,
-                    "close",
-                    &records,
+                    value_is_token0,
                     &state,
                     now,
                     &mut sign,
@@ -418,6 +582,12 @@ pub fn live(args: &LiveArgs<'_>) -> Result<()> {
             }
         }
         actions = std::mem::take(&mut trader.actions);
+        // Alive and done with this step: tell the watchdog.
+        if let Some(beater) = beater.as_mut() {
+            if let Err(e) = beater.beat(now) {
+                println!("heartbeat not delivered: {e:#}");
+            }
+        }
         Ok(())
     };
     let journal_dir = args.state_dir.join("paper");
@@ -488,6 +658,42 @@ mod tests {
             "{refused}"
         );
         assert!(check_chain(100).is_err());
+    }
+
+    #[test]
+    fn heartbeats_rise_across_restarts_and_verify_against_the_key() {
+        let dir = std::env::temp_dir().join(format!("lpbot-beater-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let key = || Key::from_secret(&hex::decode(TEST_HEARTBEAT_KEY).unwrap()).unwrap();
+        let holder = Address::repeat_byte(0x5a);
+        let arg = || HeartbeatArg {
+            url: "http://127.0.0.1:1/heartbeat".into(),
+            key: key(),
+        };
+        let mut beater = Beater::new(arg(), 31_337, holder, &dir).unwrap();
+        let first = beater.next(1_000).unwrap();
+        let second = beater.next(1_000).unwrap();
+        assert!(second.beat.counter > first.beat.counter);
+        // Restarted: the counter carries on from the file.
+        let mut again = Beater::new(arg(), 31_337, holder, &dir).unwrap();
+        assert!(again.next(1_000).unwrap().beat.counter > second.beat.counter);
+        // Lost: it still rises past the old one, with the clock.
+        std::fs::remove_file(dir.join("heartbeat.json")).unwrap();
+        let mut lost = Beater::new(arg(), 31_337, holder, &dir).unwrap();
+        assert!(lost.next(1_001).unwrap().beat.counter > second.beat.counter);
+        let guard = lpbot_exec::watchdog::Guard {
+            chain_id: 31_337,
+            holder,
+            trader: key().address(),
+            max_skew: 60,
+            grace: 600,
+        };
+        let mut heard = lpbot_exec::watchdog::Heard::default();
+        guard.accept(&mut heard, &first, 1_000, 0).unwrap();
+        // Nothing listens on port 1: reported, not a panic.
+        assert!(beater.beat(1_002).is_err());
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

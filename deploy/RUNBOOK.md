@@ -322,7 +322,7 @@ target/release/lpbot exit-all --reason "<why>"
 target/release/lpbot resume
 ```
 
-`pause` holds new entries; `exit-all` also asks every position to be taken out; both write `data/pause.json`, and `resume` clears it. A flag that cannot be read counts as paused. Paper mode only reports it; the live executor, when it is built, acts on it at its next step.
+`pause` holds new entries; `exit-all` also asks every position to be taken out; both write `data/pause.json`, and `resume` clears it. A flag that cannot be read counts as paused. Paper mode only reports it; `lpbot live` acts on it at its next step. `lpbot live` also sets it to exit by itself when the holder's value falls through the run's loss limit (the automatic exit): its reason says so, and it stays set until `resume`.
 
 ## Live mode, on a fork only for now
 
@@ -350,7 +350,35 @@ The first is the list, each with a line saying what it does; the second is the s
 
 ## Watching the Safe
 
-`lpbot watch-safe --safe <Safe> --roles <modifier>` reads the node's logs every 30 s and writes an alert to `logs/safe-alerts.jsonl` and its output for any token leaving the Safe except into a pool it trades, any approval to anyone but the position manager or router, the position NFT leaving, and any change to the Safe's owners, modules or guards or to the roles modifier. A `CRITICAL` line is the November 2026 pattern: pause (`lpbot pause`), and the owners remove the keeper's role at once. It runs from the first funded day, in `tmux`; where its alerts go beyond the file is still the owner's choice.
+`lpbot watch-safe --safe <Safe> --roles <modifier>` reads the node's logs every 30 s and writes an alert to `logs/safe-alerts.jsonl` and its output for any token leaving the Safe except into a pool it trades, any approval to anyone but the position manager or router, the position NFT leaving, and any change to the Safe's owners, modules or guards or to the roles modifier. A `CRITICAL` line is the November 2026 pattern: pause (`lpbot pause`), and the owners remove the keeper's role at once. It runs from the first funded day, in `tmux`.
+
+Each alert also goes to Telegram, sent by `watch-safe` itself rather than through Grafana, when `TELEGRAM_BOT_TOKEN` and `TELEGRAM_CHAT_ID` are in its environment: the same two Grafana's alerting reads from `deploy/.env` ("Alerts on Telegram" below). Compose hands them to Grafana only, so in the `tmux` window load them without printing them, then start it:
+
+```sh
+set -a; . deploy/.env; set +a
+target/release/lpbot watch-safe --safe <Safe> --roles <modifier>
+```
+
+Its first line says whether alerts go to Telegram. A message Telegram does not take is tried again at the next step; the file is the record either way.
+
+## The watchdog
+
+`lpbot watchdog` is the third exit path. It runs on a small machine away from the node, with another provider and another connection, since what it covers is the node or the home connection going away. It holds its own key and its own RPC endpoint (a public one, as the node may be the thing that is down). It listens for the trader's heartbeat. Once none has come for the grace time, it takes every position the Safe owns out: `decreaseLiquidity` and `collect`, the tokens to the Safe, nothing else. The tokens stay in whatever the positions held; nothing is swapped back.
+
+- **The grace time is the owner's choice, and has no default** (`--grace`, such as `30m` or `4h`). Short: any blip of the home connection pulls the ranges, and the trader re-enters at its next entry signal. Long: a range sits unattended that long, through whatever the price does. The home connection was down for four days in November 2026. The watchdog warns on Telegram at half the grace time, so the owner can look before it acts.
+- **The heartbeat key is the trader's own**, not the keeper's: it signs only heartbeats and moves nothing. The owner makes its keystore; `lpbot live --heartbeat http://<watchdog>:9455/heartbeat --heartbeat-keystore <file>` asks for its password at the start, and the watchdog is given its address as `--trader`. A beat is refused when it is for another chain or Safe, more than `--max-skew` (2 minutes) from the watchdog's clock, or not newer than the last one accepted.
+- **Reaching it:** it listens on `--listen` (127.0.0.1:9455 by default). Put it behind something that only the node can reach, such as an SSH tunnel or WireGuard, rather than the open internet. A beat cannot be forged, but anyone who can reach the port can keep it from hearing the real ones; the watchdog then pulls, which is the safe way to fail.
+- **Its key and role:** the watchdog's account is a member of the Safe's roles modifier with the watchdog role (decrease and collect on the position manager, recipient the Safe). It pays its own gas, so it holds a little ETH. The owner makes its keystore and types its password when it starts:
+
+```sh
+set -a; . ./telegram.env; set +a      # TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID, as on the node
+lpbot watchdog --rpc <public endpoint> --grace <time> --trader <heartbeat address> \
+  --safe <Safe> --roles <modifier> --role-key <watchdog role> --keystore <file>
+```
+
+  It first checks, as live mode does, that the modifier runs Roles v2.1.1, is the Safe's only module, and that its own account is a plain account. The Safe path waits for the roles policy (M4); until then it runs on a fork only, with `--test-account` (Anvil's public account #1 acting on account #0's positions, which #0 approved).
+- **What it keeps:** `data/watchdog/state.json` (the last beat, and which silence it warned about and pulled for) and `data/watchdog/journal.jsonl` (every transaction it sent). It pulls once per silence. When it restarts, it counts the silence from its own start, so the trader gets a whole grace time again.
+- **After it pulled:** the positions are out and the tokens are in the Safe; the NFTs stay there, empty. Find out why the trader went silent before starting it again. When the beats come back, the watchdog says so, and the next silence starts from there.
 
 ## The signer
 
