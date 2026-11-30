@@ -39,6 +39,7 @@ mod select_ops;
 mod supervisor_list;
 mod supervisor_procs;
 mod supervisor_status;
+mod transactions_cmd;
 mod watch_cmd;
 mod watch_safe_cmd;
 mod zones_cmd;
@@ -96,6 +97,11 @@ enum Command {
     /// Safe to run every minute: runs whose looks are loaded are left alone.
     /// Results and scores still need `lpbot run` and `lpbot load-results`.
     LoadLooks(LoadLooksArgs),
+    /// The executor's journals into the `transactions` table, one row an
+    /// action, with each landed transaction's gas read from its receipt.
+    /// Replaces the rows of every run a journal names, so it is safe to run
+    /// every minute.
+    LoadTransactions(LoadTransactionsArgs),
     /// Once the node is synced: every check against real chain data, then
     /// the backtest, the load and the calibration. Stops at the first
     /// step that fails.
@@ -246,6 +252,13 @@ struct LadderArgs {
     /// Folder the plan is written to, as <ladder>.json.
     #[arg(long, default_value = "data/selection")]
     out: PathBuf,
+    /// Also replace the ladder's rows of the `standings` table.
+    #[arg(long)]
+    load: bool,
+    /// Database to load into, as postgres://user:password@host:port/name.
+    /// Defaults to LPBOT_DB_URL.
+    #[arg(long)]
+    db: Option<String>,
 }
 
 #[derive(Subcommand)]
@@ -376,6 +389,26 @@ struct LoadLooksArgs {
     /// Defaults to LPBOT_DB_URL.
     #[arg(long)]
     db: Option<String>,
+}
+
+#[derive(Args)]
+struct LoadTransactionsArgs {
+    /// Journals of `lpbot live`, such as data/live/<experiment>/journal.jsonl.
+    #[arg(required = true)]
+    journals: Vec<PathBuf>,
+    /// The experiment the runs belong to. Defaults to each journal's folder.
+    #[arg(long)]
+    experiment: Option<String>,
+    /// Database to load into, as postgres://user:password@host:port/name.
+    /// Defaults to LPBOT_DB_URL.
+    #[arg(long)]
+    db: Option<String>,
+    /// The node the receipts' gas is read from.
+    #[command(flatten)]
+    chain: ChainArgs,
+    /// Leave the gas columns empty instead of asking the node.
+    #[arg(long)]
+    no_receipts: bool,
 }
 
 #[derive(Args)]
@@ -1379,6 +1412,59 @@ fn real_main() -> Result<()> {
             );
             Ok(())
         }
+        Command::LoadTransactions(args) => {
+            let url = load_cmd::database(args.db).ok_or_else(|| {
+                anyhow::anyhow!(
+                    "no database given: pass --db or set LPBOT_DB_URL \
+                     (`deploy/agents/refresh.sh --looks` takes it from deploy/.env)"
+                )
+            })?;
+            let chain = if args.no_receipts {
+                None
+            } else {
+                let config = chain_cmd::load_base_config(&args.chain.config)?;
+                Some(chain_cmd::connect_to(
+                    &config,
+                    &args.chain.chain,
+                    args.chain.rpc.as_deref(),
+                )?)
+            };
+            let receipts = chain
+                .as_ref()
+                .map(|c| transactions_cmd::NodeReceipts { client: &c.client });
+            let mut client = load_cmd::connect(&url)?;
+            for path in &args.journals {
+                let experiment = args
+                    .experiment
+                    .clone()
+                    .or_else(|| transactions_cmd::experiment_of(path))
+                    .ok_or_else(|| {
+                        anyhow::anyhow!(
+                            "{} is in no folder named after its experiment: pass --experiment",
+                            path.display()
+                        )
+                    })?;
+                let entries = lpbot_exec::journal::Journal::new(path)
+                    .read()
+                    .map_err(|e| anyhow::anyhow!("reading {}: {e}", path.display()))?;
+                let (rows, runs) = transactions_cmd::rows(
+                    &entries,
+                    &experiment,
+                    &path.display().to_string(),
+                    receipts
+                        .as_ref()
+                        .map(|r| r as &dyn transactions_cmd::Receipts),
+                )?;
+                let table = lpbot_sim::plan_tables::transactions_table(&rows);
+                let written = lpbot_sim::plan_db::replace_transactions(&mut client, &runs, &table)?;
+                println!(
+                    "loaded {written} action(s) of {} run(s) into transactions from {}",
+                    runs.len(),
+                    path.display()
+                );
+            }
+            Ok(())
+        }
         Command::LoadLooks(args) => {
             let url = load_cmd::database(args.db).ok_or_else(|| {
                 anyhow::anyhow!(
@@ -1907,7 +1993,25 @@ fn real_main() -> Result<()> {
             let now = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .map_or(0, |since| since.as_secs());
-            print!("{}", select_cmd::run_ladder(&args.file, &args.out, now)?);
+            let (text, plan) = select_cmd::run_ladder(&args.file, &args.out, now)?;
+            print!("{text}");
+            if args.load {
+                let url = load_cmd::database(args.db.clone()).ok_or_else(|| {
+                    anyhow::anyhow!(
+                        "no database given: pass --db or set LPBOT_DB_URL \
+                         (`deploy/selection/nightly.sh` takes it from deploy/.env)"
+                    )
+                })?;
+                let mut client = load_cmd::connect(&url)?;
+                let table =
+                    lpbot_sim::plan_tables::standings_table(&select_cmd::standing_rows(&plan));
+                let written =
+                    lpbot_sim::plan_db::replace_standings(&mut client, &plan.ladder, &table)?;
+                println!(
+                    "loaded {written} row(s) of ladder {} into standings",
+                    plan.ladder
+                );
+            }
             Ok(())
         }
         Command::WatchPools(args) => {

@@ -9,7 +9,9 @@
 #       loads only the looks decided since the last load, with their
 #       reasoning (`lpbot load-looks`), without replays: every minute.
 #       With no experiment named, it then writes every agent's state now
-#       (`lpbot supervisor status --load`) for the dashboard's Now row, and
+#       (`lpbot supervisor status --load`) for the dashboard's Now row, the
+#       live executor's journals into `transactions` (`lpbot
+#       load-transactions`), and
 #       logs a line for each agent whose state changed.
 #
 # With no experiment named, every experiment under experiments/ whose window
@@ -102,6 +104,18 @@ if [ "$mode" = looks ]; then
     fi
     printf '%s\n' "$out" | grep . |
       while IFS= read -r line; do echo "$(stamp) $line"; done
+  fi
+  # The live executor's journals into the transactions table, quietly
+  # unless it fails. A binary built before the command existed is skipped.
+  if [ "$named" -eq 0 ] && "$lpbot" load-transactions --help >/dev/null 2>&1; then
+    for journal in data/live/*/journal.jsonl; do
+      [ -f "$journal" ] || continue
+      if ! out=$("$lpbot" load-transactions "$journal" 2>&1); then
+        status=1
+        printf '%s\n' "$out" | grep . |
+          while IFS= read -r line; do echo "$(stamp) $journal: $line"; done
+      fi
+    done
   fi
   exit $status
 fi

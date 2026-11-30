@@ -244,7 +244,13 @@ deploy/selection/nightly.sh
 13 5 * * *  $HOME/lpbot/deploy/selection/nightly.sh >> $HOME/lpbot/logs/select-nightly.log 2>&1
 ```
 
-Its log gets a start and an end line (`ok: ...` naming the plan written, or `FAILED: ...`); the output of the last run is in `logs/select-nightly-last.log`. It needs `selection/ladder.yml`, and says so if it is missing.
+Its log gets a start and an end line (`ok: ...` naming the plan written, or `FAILED: ...`); the output of the last run is in `logs/select-nightly-last.log`. It needs `selection/ladder.yml`, and says so if it is missing. Until the owner has written that file, the cron line names the example instead, whose rows the dashboard marks as placeholder gates:
+
+```sh
+13 5 * * *  $HOME/lpbot/deploy/selection/nightly.sh selection/ladder.example.yml >> $HOME/lpbot/logs/select-nightly.log 2>&1
+```
+
+With a database (`LPBOT_DB_URL`, else `POSTGRES_PASSWORD` in `deploy/.env`) it also replaces the ladder's rows of `standings`, which `Runs: ladder and transactions` shows: every candidate, its stage, what it still needs and its share. The same dashboard shows `transactions`, every action of `lpbot live`'s journals, which the per-minute refresh loads (`lpbot load-transactions data/live/<experiment>/journal.jsonl`, gas from each receipt on the node).
 
 **What could trade, and whether a plan may.** `lpbot select list --plan data/selection/<ladder>.json` lists every experiment file, forward first, with its agents and where its runs stand. A plan moves nothing by itself: `lpbot select approve data/selection/<ladder>.json --by <name>` records the owner's yes with the plan's SHA-256 beside it (`<plan>.approved.json`), and `lpbot select check <plan>` says whether the trader would take it (approved, unchanged since, at most 36 hours old). Approving is the owner's step; a session never runs it.
 
@@ -304,8 +310,9 @@ target/release/lpbot paper experiments/forward-regime-usdc.yml
 
 - Each step (every minute, `--every`) it brings each pool its runs trade, once, and the gas to the head under the store's lock, so a forward agent's look and the nightly jobs wait for it a moment, and the Codex runner puts a look off to its next turn if it finds the lock held; and writes the tables to `runs/paper/<experiment>`; `make load RESULTS=runs/paper/<experiment>` puts them on the dashboards.
 - Every 60 steps (about an hour, `--check-every`) it replays the whole history it has seen and prints `equals the replay`, or `DIFFERS from the replay of the same blocks`. A difference is a bug: stop it and keep the output. M2's gate is two weeks of `equals`, with a reorg and a restart in them.
-- The changes it made on final blocks are in `data/paper/<experiment>/<run>.steps.jsonl`: what a live run would have sent.
+- The changes it made on final blocks are in `data/paper/<experiment>/<run>.steps.jsonl`: what a live run would have sent. A run set up again (a restart, or an agent's decision) appends only the steps the file does not hold yet; before 29 November 2026 it appended them all again.
 - To carry on after a restart: the same command. It sets every run up again from the stored history.
+- It holds the store's lock from the catch-up until it has read the events and their gas, and reads up to the newest stored day, not today's date. Before 29 November 2026 it did neither, and both runs stopped on the node: one a second after midnight (`no events stored for pool … on <the new day>`), the other when the weekly history job rewrote the gas past the finalized block during a check (`no gas prices are stored for blocks …`). Either error from a build after that is a new bug: keep the output.
 
 ## The pause flag and the operator's exit
 
@@ -345,6 +352,8 @@ The Overview, the first page Grafana opens, shows the node, the watcher and the 
 | CPU at 102 °C or more | The machine is about to throttle hard; the kernel switches it off at 105 °C | `sensors`; stop the heaviest job (a build, a backfill). The fan, the dust and the BIOS fan profile are the owner's |
 | NVMe drive at 70 °C or more | The drive slows down when hot | The machine's ventilation |
 | No daily check-in on Telegram | Grafana, the machine or its internet is down, since nothing else could send | From the laptop: `ssh` to the machine, then `make status` |
+| A transaction reverted (`transactions`) | The live executor's transaction landed and failed | `target/release/lpbot pause --reason reverted`; then the transaction on an explorer and the end of `data/live/<experiment>/journal.jsonl`. The executor reads the chain back before acting again |
+| A candidate passed the gates (`standings`, the owner's ladder only) | A forward run went through every gate of `selection/ladder.yml` | Read `data/selection/<ladder>.json`; nothing moves until `target/release/lpbot select approve data/selection/<ladder>.json` |
 
 ### Alerts on Telegram
 
