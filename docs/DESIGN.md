@@ -401,7 +401,10 @@ binary checksum and build marker before inference. This panel uses
 passive peer records, without board advice. A persistent ownership fence
 excludes another writer; individual CLI mutations and finite history jobs use
 shared process locks, released before waiting for a future look. Old CLI jobs
-must drain naturally before those locks can protect a deployment.
+must drain naturally before those locks can protect a deployment. The
+coordinator itself exits once a rebuild replaces the binary it started from,
+and the service starts it again on the new one; a process left on the old
+binary cannot start jobs.
 
 The coordinator records unchanged structured fields through `agent decide`,
 checking the exact pending look, its information boundary and freshness under
