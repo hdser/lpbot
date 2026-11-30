@@ -88,7 +88,16 @@ A switch needs a clear margin over the current course, so the bot does not flip 
 
 The odds of a move are counted, not modelled: over the lookback, from every ten-minute starting point, did price travel that many ticks in that direction within the horizon? The drift is the average change from the starting points that did not. Four settings govern the decision, and all four are fitted by the calibrator: the horizon, the lookback, the margin a switch must clear, and how much of the best range's yield is credited to closing.
 
-What this version leaves out: the odds are the plain frequency over the lookback, not yet conditioned on how far price already is from the range, how long it has been away, or the long-horizon state of the market. A single large move in the lookback shifts them visibly. The decision table records what was expected, but decisions are not yet scored against the other two actions afterwards.
+**Conditioned odds** (`patience.conditioning`, `lpbot_data::odds::TickBuckets::move_odds_given`). The plain frequency counts every starting point, whatever price was doing there. Conditioned, only the starting points in the same state as now count:
+
+- `off` (the default): every starting point, exactly as before conditioning existed.
+- `distance`: price had moved as far away over the time it has now been away (`seconds_stranded`), measured in the lookback's volatility over that time and put in one of five bins: none or back towards the range, up to half a unit, up to one, up to two, more.
+- `distance_time`: in addition, price had stayed beyond where it was that long before at every step since, as a stranded position's price has, or had not, matching now.
+- `calibrated`: the calibrator chooses among the three; the run itself counts as `off`.
+
+With fewer than `patience.min_samples` (default 30) matching starting points, or no volatility to measure the move in, the plain frequency is used and the decision row says `fallback`. The time away used is at most half the lookback, so starting points have that much history before them. The calibrator fits the conditioning with the other four settings when a run leaves it out or sets `calibrated`, and keeps it when the run sets it, so a sweep over the three tests each against the fixed rules out of sample. The long-horizon state of the market (the regime gates' trend) is not part of the conditioning yet.
+
+**Scoring decisions** (`patience.score_horizon`, off unless set). Every patience decision, adaptive or fixed, is scored against the two options not taken. At the decision the engine makes a copy of itself for each option not taken, carries that option out on the copy, and feeds the copy the same blocks as the run, with the run's own rule deciding after it. At the horizon it records the change in what each held, marked at the pool price, in whole value tokens. The option taken is the run itself. This is a one-step deviation: over a horizon longer than the interval between decisions, a later decision can differ, so an option's score is not what always taking it would have done. Closing ends the campaign and is the exception. Flipping is scored only when there is a nearer range to go to. A decision whose horizon reaches past the history is left unscored. The copies share the run's price path and never score themselves, and the run is not changed by them: its six tables equal those of the same run unscored, apart from the scores. They make a run slower while positions are stranded, by up to twice the horizon over `decide_every` copies at once, so scoring is set per experiment. `lpbot run` prints how often the option taken was the best and the total given up against the best. That total is summed over decisions whose horizons overlap, so it counts the same blocks more than once. Agents get the same from `lpbot agent evaluate`.
 
 Two things stay outside the adaptive part:
 
@@ -993,7 +1002,7 @@ A sweep may only set a setting the strategy already has in the base config; a mi
 | --- | --- | --- |
 | `runs` | Run | Config hash, code version, mode, window, run inputs, entry shape, headline results in the value token and in dollars, start and end price |
 | `campaigns` | Campaign | Pool, zone, width, fee tier, entry shape, entry and exit, amount in and out, fees, days held, passes, flips, moves around the price, time beyond the range |
-| `decisions` | Patience decision | The three options with their expected results, the choice, and how it turned out |
+| `decisions` | Patience decision | The three options with their expected results, the choice, the odds of a return waiting was counted with (`wait_odds`, `odds_samples`, `odds_basis`), and, with `patience.score_horizon`, what each option did over it (`score_horizon`, `result_wait`, `result_flip`, `result_close`) |
 | `series` | Run and time step | Price, the range as prices, position value and value if held in the value token and in dollars, cumulative fees, in or out of range |
 | `pool_rank` | Pool and refresh | Fee, volume, in-range liquidity, implied volatility |
 | `zone_map` | Pool, zone and lookback | Passes per day, time in range, return odds |
@@ -1028,6 +1037,13 @@ A position NFT is `nft-<token>`. A pool position is its owner, range and the blo
 | Table | One row per | Holds |
 | --- | --- | --- |
 | `agent_status` | Forward agent run | Experiment, agent, model, what runs it and where, its state, a sentence about it and what to do about it (the commands, and no times, so it stays the same while the state does), whether the agent list names it, looks decided and the last one (number, time, action, range), the next look's due time, when the look waiting was first seen shown, the process waiting for it (kind, id, until when), whether it listens for questions, the fence's holder and since when (never its token), the scheduler and when it was last seen working, the runner's phase, stop and last error, how many agents the pass found, and when it was checked |
+
+**What the ladder and the executor write** (`lpbot_sim::plan_tables`, added at the owner's request on 29 November 2026). Two tables, each write replacing the rows it owns in one transaction:
+
+| Table | One row per | Holds |
+| --- | --- | --- |
+| `standings` | Candidate of a track of a ladder | The ladder, when it was worked out, its gates in one line and whether they are the example file's placeholders, the track, its capital and its cash share, the run and its experiment, what sets it apart, pool, value token, its stage (practice, forward, passed), what it still needs, days forward, campaigns, results in the value token and in dollars, drawdown, an agent's scored decisions and edge over cash, and its share and capital. `lpbot select ladder --load` replaces the ladder's rows |
+| `transactions` | Action of the live executor | Run, experiment, the action's id, campaign and name, its steps (mint, burn, swap), the block and time decided, how far it got (intent, planned, simulated, sent, confirmed, reverted, reconciled, abandoned) and why, where it went, nonce, how many sends (more than one is a replacement), the hash and block that landed, success, gas used, its price and its cost in ETH (from the receipt), what the engine counted it would move (put in, taken out, fees, a swap's amounts, in each token's smallest unit), the position read back, and the journal. `lpbot load-transactions` replaces the rows of every run a journal names |
 
 **The viewer.** It is generic because it knows only these tables, never a particular experiment. A new strategy or sweep needs no new charts. My choice is Grafana, since it is already in the stack for monitoring; a small web page served by the bot itself is the alternative if you prefer no extra tool.
 

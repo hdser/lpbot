@@ -231,6 +231,7 @@ fn known_tables() -> BTreeSet<String> {
         .chain(lpbot_sim::LIVE_TABLES.iter())
         .chain(lpbot_sim::AGENT_TABLES.iter())
         .chain(lpbot_sim::SUPERVISOR_TABLES.iter())
+        .chain(lpbot_sim::PLAN_TABLES.iter())
         .map(|t| t.to_string())
         .collect()
 }

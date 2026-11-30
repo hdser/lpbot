@@ -1,0 +1,26 @@
+# E4 (docs/PLAN.md, "The evidence track"): the adaptive patience decision
+# with its return odds counted on every starting point (off), on those where
+# price had moved as far away over the time it has been away (distance), and
+# on those that had also stayed away all that time (distance_time), at the
+# pool's two smallest widths. Every decision is scored over a day against
+# the options not taken (E5). Expands into 6 backtest runs.
+#
+#   lpbot run experiments/conditioned-odds-eth.yml        # in sample, with the scores
+#   lpbot calibrate experiments/conditioned-odds-eth.yml  # walk-forward, each conditioning against the fixed rules
+#
+# Each run pins its conditioning, so the calibrator fits the other settings
+# around it and says whether that adaptive decision beats always wait, flip
+# and close out of sample. Leave patience.conditioning out (or set it to
+# calibrated) to let the calibrator choose it too.
+
+experiment: conditioned-odds-eth
+base: config/mainnet.yml
+mode: backtest
+window: { from: 2025-05-01, to: 2026-10-31 }
+run: { capital_usd: 10000, loss_limit_pct: 5, autonomy: auto }
+strategy: eth-zone-roundtrip
+sweep:
+  entry.width_ticks: [60, 120]
+  patience.mode: [adaptive]
+  patience.conditioning: [off, distance, distance_time]
+  patience.score_horizon: [1d]

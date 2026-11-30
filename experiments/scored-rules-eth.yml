@@ -1,0 +1,18 @@
+# E5 (docs/PLAN.md, "The evidence track"): the three fixed patience rules
+# with every decision scored over a day against the two options not taken,
+# each carried out at the decision with the rule deciding after it. Expands
+# into 6 backtest runs; their decisions table holds result_wait, result_flip
+# and result_close, and `lpbot run` prints how often the rule took the best.
+#
+#   lpbot run experiments/scored-rules-eth.yml
+
+experiment: scored-rules-eth
+base: config/mainnet.yml
+mode: backtest
+window: { from: 2025-05-01, to: 2026-10-31 }
+run: { capital_usd: 10000, loss_limit_pct: 5, autonomy: auto }
+strategy: eth-zone-roundtrip
+sweep:
+  entry.width_ticks: [60, 120]
+  patience.mode: [wait, flip, close]
+  patience.score_horizon: [1d]

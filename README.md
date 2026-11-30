@@ -23,6 +23,7 @@ Backtests, and the pools followed live. The bot reads pools from a node, replays
 | The keeper's signer (`lpbot signer`), the executor's journal, its submitter (nonce, replacement of a stuck transaction within the gas cap) and reconciliation (the position read back after a transaction) | |
 | Risk checks (width, price gaps, swap impact, slippage, gas, actions per day, node lag, replica against the chain, sleeve caps) and the pause flag (`lpbot pause`, `exit-all`, `resume`) | |
 | `lpbot select list`, `approve` and `check`, and the ladder every night (`deploy/selection/nightly.sh`) | |
+| The `standings` and `transactions` tables (`lpbot select ladder --load`, `lpbot load-transactions`) on `Runs: ladder and transactions`, with alerts for a reverted transaction and a candidate through the owner's gates | |
 | `lpbot live` on a local fork: the engine's actions carried out on the chain, checked, journaled and read back, and an action a crash left open settled on the next start; `lpbot watch-safe`: alerts on value leaving the Safe or its permissions changing | |
 | The Safe's roles policy as code (`deploy/custody/policy.ts`): the keeper and watchdog roles on a Roles v2.1.1 modifier, printed as the transactions the owners sign; on a fork, a Safe built with it refused every move outside the policy, ran a whole campaign, and the executor killed at every step never minted twice nor lost a position (`crates/exec/tests/safe_fork.rs`) | |
 | Backfill: pool history into Parquet, one file per pool and day, with a replay check (`lpbot backfill --verify`) | |

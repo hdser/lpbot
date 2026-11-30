@@ -46,6 +46,7 @@ Then Ctrl-b, d. `tmux attach -t node` shows how far it is.
 | `make snapshot` | Once, before the first `make up` | `LPBOT_SNAPSHOT_RESUME=1 make snapshot`. It carries on with the snapshot it began with, written down in `DATA_DIR/reth-snapshot-manifest`, and Reth keeps the files it has already verified. Before downloading, Reth checks what is on disk and prints nothing until `Startup integrity summary`: tens of minutes after an interruption, about 90 for 2 TB on disk. It is not stuck; see "Is the snapshot download working?" below before pressing Ctrl-C. If it is stopped before it finishes, the script says so and gives the resume command |
 | `make gates` | Once the node is synced | `make gates` again, or `make gates STEP=<step>` to start at the step that was running. What is stored is not fetched again. A day file a power cut left empty or cut short is renamed to `<name>.damaged`, named in the output, and fetched again; the `.damaged` files can be deleted |
 | `make history`, `make backtest`, `make calibrate`, `make load` | The steps of `make gates`, one by one | The same command again |
+| `target/release/lpbot run experiments/conditioned-odds-eth.yml`, then `target/release/lpbot calibrate experiments/conditioned-odds-eth.yml`; `target/release/lpbot run experiments/scored-rules-eth.yml` | The conditioned return odds and the scored decisions on real history (`docs/PLAN.md`, E4 and E5), then `make load`. Scoring copies the run for each option not taken over a day, so these runs are several times slower than plain ones (about nine times on the demo) and load the CPU for longer: start them with `nice -n 10` while no history job runs, and expect the Codex runner to put looks off while the load is above its gate. A calibration replays the whole history once for each setting in each window | The same command again: each run's tables are replaced |
 | `make gas-history FROM=<day>` | After `make history`, from the same first day, before any backtest: each block's base fee and priority fee, about 30 minutes for two years of blocks. `make gates` runs it as its `gas` step | The same command again: only the newest chunk of 100,000 blocks is read again |
 | `make pool-stats` | After `make history`, for the pool dashboard (price, value held, volume, fees, the liquidity around the price); `make load` then loads it | The same command again: it replaces each pool's tables |
 | `make watch` | Only to run the watcher by hand instead of as a service: stop the service first (`make watch-stop`), the two must not run at once. See "The live tables" below | The same command again: it carries on from its checkpoint |
@@ -243,7 +244,13 @@ deploy/selection/nightly.sh
 13 5 * * *  $HOME/lpbot/deploy/selection/nightly.sh >> $HOME/lpbot/logs/select-nightly.log 2>&1
 ```
 
-Its log gets a start and an end line (`ok: ...` naming the plan written, or `FAILED: ...`); the output of the last run is in `logs/select-nightly-last.log`. It needs `selection/ladder.yml`, and says so if it is missing.
+Its log gets a start and an end line (`ok: ...` naming the plan written, or `FAILED: ...`); the output of the last run is in `logs/select-nightly-last.log`. It needs `selection/ladder.yml`, and says so if it is missing. Until the owner has written that file, the cron line names the example instead, whose rows the dashboard marks as placeholder gates:
+
+```sh
+13 5 * * *  $HOME/lpbot/deploy/selection/nightly.sh selection/ladder.example.yml >> $HOME/lpbot/logs/select-nightly.log 2>&1
+```
+
+With a database (`LPBOT_DB_URL`, else `POSTGRES_PASSWORD` in `deploy/.env`) it also replaces the ladder's rows of `standings`, which `Runs: ladder and transactions` shows: every candidate, its stage, what it still needs and its share. The same dashboard shows `transactions`, every action of `lpbot live`'s journals, which the per-minute refresh loads (`lpbot load-transactions data/live/<experiment>/journal.jsonl`, gas from each receipt on the node).
 
 **What could trade, and whether a plan may.** `lpbot select list --plan data/selection/<ladder>.json` lists every experiment file, forward first, with its agents and where its runs stand. A plan moves nothing by itself: `lpbot select approve data/selection/<ladder>.json --by <name>` records the owner's yes with the plan's SHA-256 beside it (`<plan>.approved.json`), and `lpbot select check <plan>` says whether the trader would take it (approved, unchanged since, at most 36 hours old). Approving is the owner's step; a session never runs it.
 
@@ -303,8 +310,9 @@ target/release/lpbot paper experiments/forward-regime-usdc.yml
 
 - Each step (every minute, `--every`) it brings each pool its runs trade, once, and the gas to the head under the store's lock, so a forward agent's look and the nightly jobs wait for it a moment, and the Codex runner puts a look off to its next turn if it finds the lock held; and writes the tables to `runs/paper/<experiment>`; `make load RESULTS=runs/paper/<experiment>` puts them on the dashboards.
 - Every 60 steps (about an hour, `--check-every`) it replays the whole history it has seen and prints `equals the replay`, or `DIFFERS from the replay of the same blocks`. A difference is a bug: stop it and keep the output. M2's gate is two weeks of `equals`, with a reorg and a restart in them.
-- The changes it made on final blocks are in `data/paper/<experiment>/<run>.steps.jsonl`: what a live run would have sent.
+- The changes it made on final blocks are in `data/paper/<experiment>/<run>.steps.jsonl`: what a live run would have sent. A run set up again (a restart, or an agent's decision) appends only the steps the file does not hold yet; before 29 November 2026 it appended them all again.
 - To carry on after a restart: the same command. It sets every run up again from the stored history.
+- It holds the store's lock from the catch-up until it has read the events and their gas, and reads up to the newest stored day, not today's date. Before 29 November 2026 it did neither, and both runs stopped on the node: one a second after midnight (`no events stored for pool … on <the new day>`), the other when the weekly history job rewrote the gas past the finalized block during a check (`no gas prices are stored for blocks …`). Either error from a build after that is a new bug: keep the output.
 
 ## The pause flag and the operator's exit
 
@@ -364,6 +372,8 @@ The Overview, the first page Grafana opens, shows the node, the watcher and the 
 | CPU at 102 °C or more | The machine is about to throttle hard; the kernel switches it off at 105 °C | `sensors`; stop the heaviest job (a build, a backfill). The fan, the dust and the BIOS fan profile are the owner's |
 | NVMe drive at 70 °C or more | The drive slows down when hot | The machine's ventilation |
 | No daily check-in on Telegram | Grafana, the machine or its internet is down, since nothing else could send | From the laptop: `ssh` to the machine, then `make status` |
+| A transaction reverted (`transactions`) | The live executor's transaction landed and failed | `target/release/lpbot pause --reason reverted`; then the transaction on an explorer and the end of `data/live/<experiment>/journal.jsonl`. The executor reads the chain back before acting again |
+| A candidate passed the gates (`standings`, the owner's ladder only) | A forward run went through every gate of `selection/ladder.yml` | Read `data/selection/<ladder>.json`; nothing moves until `target/release/lpbot select approve data/selection/<ladder>.json` |
 
 ### Alerts on Telegram
 

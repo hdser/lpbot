@@ -44,7 +44,7 @@ One sentence each:
 - **No custom contract.** A Safe with the Zodiac Roles module; the one non-Rust piece is the TypeScript script that applies the roles policy.
 - **No paid RPC.** The local node decides; public endpoints cross-check and serve the exit-only fallback; private submission uses a free relay.
 - **Funds are the owner's.** Creating the Safe, applying the policy, making and funding keys, and every approval of capital are the owner's steps. A session writes the code, the fork tests and the runbook, and never holds a key, a password or a seed. "What the owner does" below lists them.
-- **New tables need the owner's yes.** The viewer knows sixteen tables. This plan proposes two more and builds neither until approved.
+- **New tables need the owner's yes.** The viewer knows eighteen tables: the owner approved this plan's two, `standings` and `transactions`, on 29 November 2026.
 
 ## The pieces
 
@@ -139,7 +139,7 @@ Holds the keeper's encrypted keystore, listens on a local socket, and signs one 
 ### 9. What is seen (`crates/sim` tables, Grafana)
 
 - Live and paper runs use the six result tables, so the existing dashboards show them.
-- Two tables proposed, not built without approval: `standings` (the ladder's last result: every candidate, its rung, what it needs, its share; replaced each run, as `agent_status` is) and `transactions` (the journal's on-chain steps: run, campaign, hash, block, gas, what moved), which is also the ledger export the design asks for.
+- Two tables, built at the owner's request on 29 November 2026 (`lpbot_sim::plan_tables`): `standings` (the ladder's last result: every candidate, its rung, what it needs, its share; replaced each night by `lpbot select ladder --load`) and `transactions` (the journal's on-chain steps: run, campaign, hash, block, gas from the receipt, what moved; `lpbot load-transactions`), which is also the ledger export the design asks for. Both are on `Runs: ladder and transactions`, with alerts for a reverted transaction and a candidate through the owner's gates.
 - Alerts, as Grafana rules like the others: a transaction stuck or reverted, a reconciliation difference, the heartbeat missed, an exit triggered, a candidate demoted; and, from the first funded day, any token leaving the Safe to an address other than the position manager, the router or a pool, and any change to the Safe's modules or owners or to the modifier's roles, scopes and members.
 
 ## Where the milestones stand
@@ -148,7 +148,7 @@ Updated 28 November 2026, on the branch `real-positions`.
 
 | | State | What is built | What its gate still needs |
 | --- | --- | --- | --- |
-| M1 | Built | `lpbot select list` (every experiment file, forward or practice, with its agents and, given a plan, where its runs stand); `lpbot select approve` (the owner's yes, with the plan's SHA-256, beside the plan); `lpbot select check` and `select_ops::approved_plan`, which refuse a plan with no approval, changed since, or older than 36 hours; `deploy/selection/nightly.sh` (forward rules into `runs/forward-rules`, then the ladder) | The cron line on the node |
+| M1 | Built | `lpbot select list` (every experiment file, forward or practice, with its agents and, given a plan, where its runs stand); `lpbot select approve` (the owner's yes, with the plan's SHA-256, beside the plan); `lpbot select check` and `select_ops::approved_plan`, which refuse a plan with no approval, changed since, or older than 36 hours; `deploy/selection/nightly.sh` (forward rules into `runs/forward-rules`, then the ladder, loaded into `standings`) | The cron line on the node, on the example's placeholder gates until the owner writes `selection/ladder.yml` |
 | M2 | Built | `lpbot paper <experiment>`: the engine as a stream (`lpbot_sim::engine::Stream`), a base fed final blocks and a copy fed the rest at every step, the tables written as it goes, the final steps journaled under `data/paper/`, and every `--check-every` steps a replay of the whole history compared with it | Two weeks on the node with every check equal, a reorg and a restart in them |
 | M3 | Done | The seam: the engine records every change to its position as `lpbot_core::StepRecord` (mint, burn, swap), with no change to any result; the planner (`lpbot_exec::planner`) turns one action's records into the calls, bounded, and `verify` reads them back. On a fork of mainnet the planner's calls did on the deployed contracts what the engine counted, to the unit (`crates/exec/tests/fork.rs`) | Passed: 104 runs (the 78 of `regime-usd-usdc-weth-005`, the 14 of `forward-regime-usdc`, 12 agent runs of `agent-wording-a` and `-c`) rerun with the binary from before the split and after it wrote all six tables byte for byte the same |
 | M4 | Built, fork only | The policy as code (`deploy/custody/policy.ts`, Zodiac Roles SDK 4.1.5 and ethers 6.16.0 pinned, installed without install scripts; it prints the Safe transactions, or a Transaction Builder batch); on a fork (`crates/exec/tests/safe_fork.rs`) a Safe 1.4.1 from its factory, a Roles v2.1.1 proxy from Zodiac's module factory as its only module, the policy applied by the owner, the custody checks passing. With the keeper's key the modifier refused all 20 tries: an approval to an attacker, transfers of WETH and of the NFT, `multicall`, a mint to an attacker, in a pool not listed, with ether or over the day's allowance, a collect and a swap to an attacker, a swap through a pool not listed or over the allowance, delegate calls to MultiSend, to an attacker and of the manager's mint, ether out, a stranger's key and each role asked for by the other's member. A whole campaign ran through the Safe with the trader, signed through the signer's socket, each mint and swap metered, a call over what was left of the day refused and allowed again a day later. The watchdog's key decreased and collected to the Safe and was refused a collect elsewhere, burn, mint, swap and approve. The fork also showed that Anvil's public accounts carry EIP-7702 delegations on mainnet, which the member check refuses | The pool-maths differential fork test (Phase 1); the policy simulated against the owner's real Safe before funding (M7) |
@@ -185,8 +185,8 @@ The plumbing can be finished with nothing on the ladder's top rung. These decide
 | E1 | Start the frozen rules and an agent panel forward on the node, and leave the files alone | Forward days are the only clean evidence, and they only accrue from the day they start |
 | E2 | Finish the wording test; put the two or three wordings that models follow into the forward panel on all three models | A wording a model misreads wastes months of forward time |
 | E3 | Backfill history before 2025 | Eighteen months give twelve scored periods; the regime gate trades five to fifteen times in them. More history is the only fast way to more campaigns |
-| E4 | Condition the return odds on how far and how long price has been away (gap 1 of Phase 2) | The patience decision is the bot's core and still reads unconditional odds |
-| E5 | Score each decision against the options not taken (gap 2) | It is how the adaptive decision is told from luck, for rules as it already is for agents |
+| E4 | Condition the return odds on how far and how long price has been away (gap 1 of Phase 2). Built: `patience.conditioning` (`distance`, `distance_time`, fitted by `lpbot calibrate` unless a run pins it), tested on simulated data; next, `lpbot run` and `lpbot calibrate` on `experiments/conditioned-odds-eth.yml` against real history | The patience decision is the bot's core and still reads unconditional odds |
+| E5 | Score each decision against the options not taken (gap 2). Built: `patience.score_horizon`, into the `decisions` table and a line per run, tested on simulated data; next, `experiments/scored-rules-eth.yml` and the conditioned runs on real history | It is how the adaptive decision is told from luck, for rules as it already is for agents |
 
 A choice for the owner follows from this (below): whether M7 and M8 wait for a candidate that passed the gates, or whether one candidate is run at dust size as a trial of the pipes, labelled as that and outside the ladder.
 
@@ -210,7 +210,6 @@ Before the milestone named, not all at once.
 
 | Decision | Needed by | Note |
 | --- | --- | --- |
-| Approve the two tables, `standings` and `transactions`, or keep both as files | M1 and M5 | Without `standings` the ladder is a command and a JSON file; without `transactions` the journal is not on a dashboard |
 | The ladder's gates, including the new tracking gate | M1 | The example file's values are placeholders |
 | Capital for the first real campaigns and its loss limit | M7 | The design says campaign-sized; this plan suggests the smallest amount for which gas stays under about 1% of a campaign |
 | Dust trial of the pipes before any candidate passes, or wait | M7 | The trial settles fill costs and latency sooner; it also puts money on a strategy no evidence supports, so it should be sized as a cost |
