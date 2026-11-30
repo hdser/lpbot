@@ -176,15 +176,21 @@ The lake, `/data/lpbot/lake`:
 
 | Path | Holds |
 | --- | --- |
-| `events/chain=ethereum/pool=<address>/day=<YYYY-MM-DD>/` | Every universe pool's events, one Parquet file per pool and day: 24 pools from 31 January 2025, about 15,800 files, 2.9 GB. `make history`, the forward runs' catch-up and, every night once its cron line is in, `deploy/history/daily.sh` add to it |
-| `snapshots/chain=ethereum/pool=<address>/day=<day>.json` | Each pool's state before its first stored day (2025-01-31 and 2026-01-31) |
-| `gas/chain=ethereum/blocks=<first block>[.partial].parquet` | Each block's base fee and priority fee, in chunks of 100,000 blocks. Only the newest chunk is stored here (`blocks=26400000.partial.parquet`, from the forward runs' catch-up); `make gas-history FROM=<day>` stores earlier blocks |
+| `events/chain=ethereum/pool=<address>/day=<YYYY-MM-DD>/` | Every universe pool's events, one Parquet file per pool and day: 24 pools from 1 January 2023 (`0xf98c…50d7`, created later, from 29 August 2024), about 33,700 files, 4.4 GB. The days before 31 January 2025 were stored into `/data/lpbot/lake-old` on 29 and 30 November 2026, then linked in (E3). `make history`, the forward runs' catch-up and, every night once its cron line is in, `deploy/history/daily.sh` add to it |
+| `snapshots/chain=ethereum/pool=<address>/day=<day>.json` | Each pool's state before its first stored day (2023-01-01, or 2024-08-29 for the younger pool), and again at 2025-01-31 and 2026-01-31 |
+| `gas/chain=ethereum/blocks=<first block>[.partial].parquet` | Each block's base fee and priority fee, in chunks of 100,000 blocks, for every block from 1 January 2023 (block 16,308,190; 103 chunks). The newest chunk stays `.partial` until it fills, kept current by the forward runs' catch-up and the daily job |
 | `manager/events/chain=ethereum/pool=<position manager>/` | The NFT position manager's logs by day, for the watcher, 177 MB |
 | `live/checkpoint-ethereum.json` | The watcher's checkpoint at the finalized block, every ten minutes, 55 MB. Deleting it makes the watcher rebuild ([RUNBOOK.md](RUNBOOK.md), "Rebuild") |
 
 ### Postgres
 
-Database and user `lpbot`. Sixteen tables, created empty by the start-up script from `deploy/postgres/schema.sql` (generated from `lpbot_sim::tables` and kept in step by a test):
+Database and user `lpbot`. Eighteen tables, created empty by the start-up script from `deploy/postgres/schema.sql` (generated from `lpbot_sim::tables` and kept in step by a test). The start-up script runs only on an empty database, so tables added later are created by running the schema again. Every statement in it is safe to repeat; that is how `standings` and `transactions` came on 30 November 2026:
+
+```sh
+docker compose -f deploy/docker-compose.yml exec -T -e PGOPTIONS="-c client_min_messages=warning" postgres psql -q -U lpbot -d lpbot -v ON_ERROR_STOP=1 -f - < deploy/postgres/schema.sql
+```
+
+Restart Grafana after a pull that adds alert rules (`$C restart grafana`); it reads `deploy/grafana/alerting/` only when it starts.
 
 | Tables | Written by |
 | --- | --- |
@@ -193,7 +199,7 @@ Database and user `lpbot`. Sixteen tables, created empty by the start-up script 
 | The five live tables: `live_pools`, `live_pool_series`, `live_liquidity`, `live_swaps`, `live_positions` | The watcher, continuously |
 | The two agent tables: `agent_looks`, `agent_scores` | `lpbot run` on an agent experiment, then `make load RESULTS=runs/<name>`. For the forward panels, cron does it (`crontab -l`): `deploy/agents/refresh.sh --looks` every minute (the looks, from the logs) and `deploy/agents/refresh.sh` hourly (scores and results); its log is `logs/agent-refresh.log`. Cron also runs `deploy/history/daily.sh` at 03:23 UTC (and with `--verify` on Sundays at 04:43), which keeps every pool's stored history current; its log is `logs/history-daily.log` |
 | The supervisor table: `agent_status` | `lpbot supervisor status --load`, at the end of every per-minute `deploy/agents/refresh.sh --looks`: every forward agent's state now, all rows replaced each time |
-| The plan tables: `standings`, `transactions` | `deploy/selection/nightly.sh` at 05:13 UTC (`lpbot select ladder --load`: the ladder's candidates, replaced each night), and the per-minute `deploy/agents/refresh.sh --looks` (`lpbot load-transactions`, every `data/live/*/journal.jsonl`). The `Runs: ladder and transactions` dashboard shows both |
+| The plan tables: `standings`, `transactions` | `deploy/selection/nightly.sh` at 05:13 UTC, once its cron line is in (not yet on 30 November 2026; `lpbot select ladder --load`: the ladder's candidates, replaced each night), and the per-minute `deploy/agents/refresh.sh --looks` (`lpbot load-transactions`, every `data/live/*/journal.jsonl`). The `Runs: ladder and transactions` dashboard shows both |
 
 ### Grafana
 

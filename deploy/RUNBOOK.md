@@ -108,6 +108,8 @@ make watch-start          # no checkpoint: it rebuilds from the stored history
 
 To follow positions from a later day, which is quicker but sees fewer positions, set `LPBOT_WATCH_ARGS="--from 2026-01-31"` in `deploy/.env` before `make watch-start`; the replay starts at the newest snapshot on or before that day.
 
+Since 30 November 2026 the store starts on 1 January 2023, so a rebuild without `--from` starts there. It first stores the position manager's logs from 1 January 2023, two years more than the 25 minutes the first start took for 2025, and replays four years instead of two. Allow an hour or two. `LPBOT_WATCH_ARGS="--from 2025-01-31"` starts where the watcher first started.
+
 **Running it by hand.** `make watch` runs the same command in the foreground, from the source; use it inside `tmux`, with the service stopped:
 
 ```sh
@@ -269,6 +271,7 @@ crontab -e     # then add these two lines
 - Every day at 03:23 UTC it stores what is missing for every pool of the universe, up to the newest final block (`lpbot backfill --resume`), then the gas prices of the same blocks (`lpbot gas-history`). It starts from the store itself: the earliest of the pools' newest stored days. A night that was missed, or a week with the machine off, leaves no gap, since the next run fetches all of it.
 - On Sundays at 04:43 UTC it does the same and then replays the whole store and compares every pool with the chain (`--verify`), which is the proof that nothing is missing. Each pool is replayed from its newest stored snapshot, at low priority: the whole run took a minute on the laptop through the tunnel (28 November 2026, 24 pools, 0 differing); allow a few on the node.
 - While it runs it holds the store's lock, as every command on the store does. A look of a forward agent that falls in that time waits for it, and the server runner puts its job off to its next turn. Without the replay that is well under a minute for one day; ten missed days of all 24 pools are about 480,000 logs.
+- The Sunday replay starts at each pool's newest snapshot (2026-01-31), so it does not cover older days. To check the whole store, from 1 January 2023 to the head, run `nice -n 10 target/release/lpbot backfill --from 2023-01-01 --verify --data-dir /data/lpbot/lake` in `tmux`. It holds the lock for the whole replay, so run it just after an agent's look. Without `--data-dir` or `LPBOT_DATA_DIR`, it starts a new store in `data/lake` and fetches everything from the node again; that happened on 30 November 2026.
 - `make history-daily` runs it by hand; `make history-daily VERIFY=1` with the replay. Running it twice does no harm.
 - It needs the store to exist (`make history FROM=<day>` and `make gas-history FROM=<day>`, or `make gates`) and the binary built from a commit that has `backfill --resume`: `git pull`, then `CARGO_BUILD_JOBS=2 cargo build --release -p lpbot`.
 
