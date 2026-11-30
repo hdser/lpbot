@@ -664,6 +664,116 @@
           "isPaused": false
         },
         {
+          "uid": "lpbot-transaction-reverted",
+          "title": "Transaction reverted",
+          "condition": "C",
+          "data": [
+            {
+              "refId": "A",
+              "relativeTimeRange": {
+                "from": 600,
+                "to": 0
+              },
+              "datasourceUid": "results",
+              "model": {
+                "refId": "A",
+                "rawQuery": true,
+                "editorMode": "code",
+                "format": "table",
+                "rawSql": "select id, experiment, action, coalesce(hash, '') as hash, 1 as value\nfrom transactions\nwhere state = 'reverted' and decided_time > extract(epoch from now()) - 86400"
+              }
+            },
+            {
+              "refId": "C",
+              "datasourceUid": "__expr__",
+              "model": {
+                "refId": "C",
+                "type": "threshold",
+                "expression": "A",
+                "conditions": [
+                  {
+                    "evaluator": {
+                      "type": "gt",
+                      "params": [
+                        0
+                      ]
+                    }
+                  }
+                ]
+              }
+            }
+          ],
+          "noDataState": "OK",
+          "execErrState": "KeepLast",
+          "for": "0s",
+          "labels": {
+            "urgency": "urgent"
+          },
+          "annotations": {
+            "summary": "{{ $labels.action }} of {{ $labels.experiment }} reverted on chain ({{ $labels.hash }})",
+            "what_to_do": "Run `target/release/lpbot pause --reason reverted` first. Then read the transaction on a block explorer and the end of data/live/{{ $labels.experiment }}/journal.jsonl: the executor reads the chain back before it acts again.",
+            "runbook_url": "https://github.com/hdser/lpbot/blob/main/deploy/RUNBOOK.md#when-something-is-red",
+            "__dashboardUid__": "lpbot-ladder",
+            "__panelId__": "9"
+          },
+          "isPaused": false
+        },
+        {
+          "uid": "lpbot-candidate-passed",
+          "title": "Candidate passed the gates",
+          "condition": "C",
+          "data": [
+            {
+              "refId": "A",
+              "relativeTimeRange": {
+                "from": 600,
+                "to": 0
+              },
+              "datasourceUid": "results",
+              "model": {
+                "refId": "A",
+                "rawQuery": true,
+                "editorMode": "code",
+                "format": "table",
+                "rawSql": "select ladder, track, experiment, what, 1 as value\nfrom standings\nwhere stage = 'passed' and not placeholder_gates"
+              }
+            },
+            {
+              "refId": "C",
+              "datasourceUid": "__expr__",
+              "model": {
+                "refId": "C",
+                "type": "threshold",
+                "expression": "A",
+                "conditions": [
+                  {
+                    "evaluator": {
+                      "type": "gt",
+                      "params": [
+                        0
+                      ]
+                    }
+                  }
+                ]
+              }
+            }
+          ],
+          "noDataState": "OK",
+          "execErrState": "KeepLast",
+          "for": "0s",
+          "labels": {
+            "urgency": "notice"
+          },
+          "annotations": {
+            "summary": "{{ $labels.experiment }} ({{ $labels.what }}) passed the {{ $labels.ladder }} ladder's gates on track {{ $labels.track }}",
+            "what_to_do": "Read data/selection/{{ $labels.ladder }}.json. Nothing moves until you approve it: target/release/lpbot select approve data/selection/{{ $labels.ladder }}.json.",
+            "runbook_url": "https://github.com/hdser/lpbot/blob/main/deploy/RUNBOOK.md#when-something-is-red",
+            "__dashboardUid__": "lpbot-ladder",
+            "__panelId__": "2"
+          },
+          "isPaused": false
+        },
+        {
           "uid": "lpbot-daily-check-in",
           "title": "Daily check-in",
           "condition": "C",
