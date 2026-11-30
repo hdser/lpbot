@@ -138,6 +138,15 @@ The runner fields are operational settings:
 - `max_load` defaults to `4` for host load.
 - `max_cpu_c` defaults to `80`; missing CPU measurements also defer the job.
 
+These gates, the store's lock and an lpbot job of an older build still
+running put work off; they are not errors. At start the runner waits them out
+(holding `coordinator.lock`, retrying every `poll_seconds`, logging each new
+reason once) rather than exiting, so the service keeps one process up and the
+supervisor never reports its agents' scheduler as down for them. `--check`
+and `--once` do not wait. At a due look the reason goes to the agent's
+`deferred` field in `state.json`, not its `error`, and `lpbot supervisor
+status` shows it beside `due` or `late`.
+
 ## Check and cut over
 
 Run these from the node checkout using the reviewed binary:
