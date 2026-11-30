@@ -653,7 +653,12 @@ fn show(
     let decisions = &who.decisions;
     note_unused(out, decisions);
     let strategy = &run.config.strategies[0];
-    let seen = describe(observation, &prepared.pool_name, &strategy.value_token);
+    let seen = describe(
+        observation,
+        &prepared.pool_name,
+        &strategy.value_token,
+        crate::agent_brief::frame(strategy)?,
+    );
     // What the look knows: the market up to the block it is shown at.
     let as_of = observation.time;
     let own = agent_log::read_records(&agent_log::records_path(decisions))?;
@@ -1023,8 +1028,38 @@ fn hours(seconds: u64) -> String {
     }
 }
 
-/// The observation as text for the agent: what it sees and nothing else.
-pub fn describe(o: &Observation, pool: &str, value_token: &str) -> String {
+/// An open range in a frame that does not move with the price: its width
+/// and where the price is against its edges, from its edges in percent
+/// from the price now.
+pub fn range_frame(lower_pct: f64, upper_pct: f64) -> String {
+    let lower = 1.0 + lower_pct / 100.0;
+    let upper = 1.0 + upper_pct / 100.0;
+    let width = (upper / lower - 1.0) * 100.0;
+    let span = (upper - lower).max(f64::MIN_POSITIVE);
+    let place = if lower > 1.0 {
+        format!(
+            "price is {:.2}% below its lower edge, {:.2} of the range's width",
+            (1.0 - 1.0 / lower) * 100.0,
+            (lower - 1.0) / span
+        )
+    } else if upper < 1.0 {
+        format!(
+            "price is {:.2}% above its upper edge, {:.2} of the range's width",
+            (1.0 / upper - 1.0) * 100.0,
+            (1.0 - upper) / span
+        )
+    } else {
+        format!(
+            "price is inside it, {:.0}% of the way from its lower edge to its upper",
+            (1.0 - lower) / span * 100.0
+        )
+    };
+    format!("Range: {width:.2}% wide, the same at every look; {place}.")
+}
+
+/// The observation as text for the agent: what it sees and nothing else;
+/// with `frame`, an open range's [`range_frame`] too (`agent.frame: range`).
+pub fn describe(o: &Observation, pool: &str, value_token: &str, frame: bool) -> String {
     let mut text = String::new();
     let _ = writeln!(
         text,
@@ -1059,6 +1094,9 @@ pub fn describe(o: &Observation, pool: &str, value_token: &str) -> String {
                 p.fees_pct,
                 p.value_share_pct
             );
+            if frame {
+                let _ = writeln!(text, "{}", range_frame(p.lower_pct, p.upper_pct));
+            }
         }
         None => {
             let _ = writeln!(text, "Position: none.");
@@ -1432,13 +1470,48 @@ mod tests {
                 value_share_pct: 60.0,
             }),
         };
-        let text = describe(&o, "USDC/WETH 0.05", "USDC");
+        let text = describe(&o, "USDC/WETH 0.05", "USDC", false);
+        assert!(!text.contains("Range:"), "no frame unless asked: {text}");
+        let framed = describe(&o, "USDC/WETH 0.05", "USDC", true);
+        assert!(
+            framed.contains(
+                "Range: 1.53% wide, the same at every look; price is 0.50% above its upper edge"
+            ),
+            "{framed}"
+        );
+        assert_eq!(
+            framed.replace(&format!("{}\n", range_frame(-2.0, -0.5)), ""),
+            text
+        );
         assert!(text.contains("Look 3, day 1.50"), "{text}");
         assert!(!text.contains("42"), "the look's time is not shown: {text}");
         assert!(text.contains("-2.00% to -0.50%, in_range"), "{text}");
         assert!(text.contains("   1h    -1.25"), "{text}");
         assert!(text.contains("1.80x"), "{text}");
         assert!(text.contains("the last ended 2.0 h ago"), "{text}");
+    }
+
+    #[test]
+    fn a_range_frame_keeps_the_width_and_places_the_price_against_its_edges() {
+        // Below the price: the price is above it.
+        assert_eq!(
+            range_frame(-4.0, -2.0),
+            "Range: 2.08% wide, the same at every look; price is 2.04% above its upper edge, \
+             1.00 of the range's width."
+        );
+        // Above the price: the price is below it.
+        assert!(range_frame(1.0, 3.0)
+            .ends_with("price is 0.99% below its lower edge, 0.50 of the range's width."));
+        // Around it.
+        assert!(range_frame(-1.0, 3.0)
+            .ends_with("price is inside it, 25% of the way from its lower edge to its upper."));
+        // The same range seen from two prices has the same width.
+        let width = |text: String| text.split(" wide").next().unwrap().to_string();
+        let (lower, upper) = ((0.96 / 0.97 - 1.0) * 100.0, (0.98 / 0.97 - 1.0) * 100.0);
+        assert_eq!(
+            width(range_frame(-4.0, -2.0)),
+            width(range_frame(lower, upper))
+        );
     }
 
     #[test]

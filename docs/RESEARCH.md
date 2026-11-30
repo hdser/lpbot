@@ -2,6 +2,29 @@
 
 What backtests on real history have shown, newest first. Each entry names the experiment files, so every figure can be rerun: `cargo run --release -p lpbot -- run <file>`, then `lpbot load-results` to see the runs in Grafana. All results here are in-sample unless an entry says otherwise.
 
+## 29 November 2026: the next trend wording, on four weeks no wording had run on
+
+**The question.** The five wordings of 28 November left four things unclear: what "slowed" means, how to give up a filled range that price has left, when a resting range is stale, and where a range is while its edges are printed from the moving price. `trend-exit` (`crates/cli/mandates/trend-exit.md`) answers each in figures, and `frame: range` adds a `Range` line to every look: the range's width, the same at every look, and where the price is against its two edges. Is the new text followed, by Haiku and by Opus?
+
+**The test** (`agent-wording-e` to `-h`, USDC/WETH 0.05%, $10,000 in USDC, each agent alone, about 30 looks a week). `trend` against `trend-exit` with the frame, on Haiku 5.5 and Opus 5.5. The weeks were fixed by rules that read no prices: first the two newest complete weeks no wording had run on (9 and 16 November); when both turned out to sit in a falling month, the two September 2026 weeks no wording had run on (7 and 21 September). All are after the models' training data. Result against holding dollars, with campaigns:
+
+| Week | Haiku, `trend` | Haiku, `trend-exit` | Opus, `trend` | Opus, `trend-exit` |
+| --- | --- | --- | --- | --- |
+| 9 November (falling month) | 0.00% (0) | 0.00% (0) | 0.00% (0) | 0.00% (0) |
+| 16 November (falling month) | 0.00% (0) | 0.00% (0) | 0.00% (0) | 0.00% (0) |
+| 7 September (rising month) | +0.05% (2) | +0.01% (1) | +0.24% (4) | 0.00% (0) |
+| 21 September (rising month) | +0.49% (2) | 0.00% (0) | +0.06% (4) | 0.00% (0) |
+
+One run a cell: this screens a wording, it does not rank it. What it shows:
+
+- **The falling-month test is followed by both models under both wordings.** In November the 30-day change was −14% to −36% against a line of about −12%, and all eight runs stayed out at every look while the weeks fell 15% to 30%.
+- **The new entry timing is unusable as written.** In the rising weeks three of the four `trend-exit` runs never entered and the fourth entered at its 29th look of 30. Both models gave the same reason: it asks for a 4-hour fall of at least the day line's `vol/day` and an hour under a quarter of it at the same look, but a fall meets the first only while it is still running, and by the time the hour is quiet the fall has left the 4-hour window. One spike also raises the day's `vol/day` and shuts entries for a day. The old wording's looser "after a fall has slowed" let the same models trade and make a little. The exits, the stale range and the frame were therefore hardly tried.
+- **Still unclear, in most reports:** a round trip under `trend` has no depth, so touching a range's top counts and invites churn (`trend-exit`'s "at least halfway across" answers it, untried); a range three times the day's `vol/day` right after a spike is very wide (13% on a 0.05% pool); the 90-day change jumps by ten points in a day when the price it is compared with 90 days back moves; the sign of `change` is not stated; nothing is said about entering with hours left.
+- **Without the frame,** a `trend` agent holding a resting range had to infer whether price had touched it, as on 28 November.
+- One Haiku run made one call outside the `lpbot agent` commands, a tool listing that read nothing of the run; its decisions are kept.
+
+**What follows.** A wording that measures "slowed" so it can be met at a few-hour cadence: the price at least the day line's `vol/day` below the day line's high, with the last hour moving less than a quarter of that. Also: width from the smaller of the day's and the week's `vol/day`, and the sign of `change` said once in the brief. Test it on weeks none of these nine ran on, August 2026 first, again on both models, and tune nothing on these four.
+
 ## 27 November 2026: the long timeframe decides whether, the short one when
 
 **The question.** Round 4's one family that came near holding up waits for ETH to move 3% to 5% within four hours and provides on the side that bets on the move stalling. It knows nothing of the weeks before the move. Does asking the long timeframe first, and entering on the short one only when it agrees, help? The engine got three long-timeframe gates (`regime.*`: the trend over a window, how straight price went, where it sits in its band) and a trend exit, and `lpbot select walk-forward` now does the out-of-sample scoring that round 4 did by hand.
@@ -80,7 +103,7 @@ What the agents found unclear, in most reports: "a fall has slowed" has no measu
 ### What follows
 
 - The regime gate that held up is slow: five to fifteen campaigns in eighteen months. The forward runs need months, not weeks, before the ladder's gates mean anything; earlier history would say more, sooner.
-- The next wording of the trend mandate: keep the test for a falling month, give a filled range that price has left an exit of its own (a distance or a time, in figures), say what "slowed" means, and say when a resting range is stale. Test it on weeks none of the five ran on, and on Opus as well as Haiku; do not tune it on these four. The other mandates (range, fade, patient) have not run at all.
+- The next wording of the trend mandate: keep the test for a falling month, give a filled range that price has left an exit of its own (a distance or a time, in figures), say what "slowed" means, and say when a resting range is stale. Test it on weeks none of the five ran on, and on Opus as well as Haiku; do not tune it on these four. The other mandates (range, fade, patient) have not run at all. (Done on 29 November 2026 as `trend-exit`, above: its entry timing turned out unusable.)
 - Print a position's range in a frame that does not move with the price (how far price is from each edge, and which side it is on), since every wording was harder to follow for it.
 - The trend exit (`exit.trend_min_pct`) is built and tested and has not been swept on real history.
 - Regimes on other families: the wide one-sided ETH ranges of round 2, and the agents' own entries scored by the regime they were made in.

@@ -306,6 +306,7 @@ pub const OPTIONAL_SETTINGS: &[(&str, &[&str])] = &[
     ("exit.trend_min_pct", &[]),
     ("exit.trend_max_pct", &[]),
     ("agent.mandate", &[]),
+    ("agent.frame", &[]),
     ("patience.conditioning", &[]),
     ("patience.min_samples", &[]),
     ("patience.score_horizon", &[]),
