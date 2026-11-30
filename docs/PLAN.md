@@ -183,8 +183,8 @@ The plumbing can be finished with nothing on the ladder's top rung. These decide
 | E1 | Start the frozen rules and an agent panel forward on the node, and leave the files alone | Forward days are the only clean evidence, and they only accrue from the day they start |
 | E2 | Finish the wording test; put the two or three wordings that models follow into the forward panel on all three models | A wording a model misreads wastes months of forward time |
 | E3 | Backfill history before 2025 | Eighteen months give twelve scored periods; the regime gate trades five to fifteen times in them. More history is the only fast way to more campaigns |
-| E4 | Condition the return odds on how far and how long price has been away (gap 1 of Phase 2) | The patience decision is the bot's core and still reads unconditional odds |
-| E5 | Score each decision against the options not taken (gap 2) | It is how the adaptive decision is told from luck, for rules as it already is for agents |
+| E4 | Condition the return odds on how far and how long price has been away (gap 1 of Phase 2). Built: `patience.conditioning` (`distance`, `distance_time`, fitted by `lpbot calibrate` unless a run pins it), tested on simulated data; next, `lpbot run` and `lpbot calibrate` on `experiments/conditioned-odds-eth.yml` against real history | The patience decision is the bot's core and still reads unconditional odds |
+| E5 | Score each decision against the options not taken (gap 2). Built: `patience.score_horizon`, into the `decisions` table and a line per run, tested on simulated data; next, `experiments/scored-rules-eth.yml` and the conditioned runs on real history | It is how the adaptive decision is told from luck, for rules as it already is for agents |
 
 A choice for the owner follows from this (below): whether M7 and M8 wait for a candidate that passed the gates, or whether one candidate is run at dust size as a trial of the pipes, labelled as that and outside the ladder.
 

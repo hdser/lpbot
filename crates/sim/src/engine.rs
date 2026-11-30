@@ -25,10 +25,12 @@ use alloy_primitives::{I256, U256};
 use lpbot_core::{Campaign, EntrySide, PoolId, Step, StepRecord, Tick};
 use lpbot_data::gas::BlockFees;
 use lpbot_data::lake::TimedEvent;
-use lpbot_data::odds::TickBuckets;
+use lpbot_data::odds::{Given, MoveOdds, TickBuckets};
 use lpbot_data::zone_map::{zone_stats, PathPoint, DAY};
 use lpbot_risk::{parts_per_million, LiquidityShareCap, LossCheck, LossLimit, MILLION};
-use lpbot_strategy::adaptive::{self, AdaptiveParams, Choice, Expected, Gamble, Options};
+use lpbot_strategy::adaptive::{
+    self, AdaptiveParams, Choice, Conditioning, Expected, Gamble, Options,
+};
 use lpbot_strategy::zone_round_trip::{
     around_price, choose_zone, entry_candidates, gap, ZoneScore,
 };
@@ -459,6 +461,12 @@ pub struct Settings {
     pub block_fees: Option<Arc<BlockFees>>,
     /// Seconds between rows of the series.
     pub series_every: u64,
+    /// Scores every patience decision against the options not taken over
+    /// this many seconds (`patience.score_horizon`); `None` does not. Each
+    /// option is carried out on a copy of the run fed the same blocks, so a
+    /// run with it is slower while positions are stranded; the run itself
+    /// is not changed.
+    pub score_horizon: Option<u64>,
     /// Trading starts here. Earlier events only build up history.
     pub trade_from: u64,
     /// The run ends here and whatever is open is closed.
@@ -524,7 +532,7 @@ pub struct CampaignRow {
 }
 
 /// One patience decision.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Default)]
 pub struct DecisionRow {
     pub campaign: u32,
     pub time: u64,
@@ -550,6 +558,66 @@ pub struct DecisionRow {
     pub expected_wait: Option<f64>,
     pub expected_flip: Option<f64>,
     pub expected_close: Option<f64>,
+    /// The odds of a return through the range that waiting was counted
+    /// with, the starting points they were counted over, and what on:
+    /// `unconditional`, `distance`, `distance_time`, or `fallback` when
+    /// conditioning was asked for and too few starting points matched
+    /// (`patience.conditioning`). Empty for a fixed rule.
+    pub wait_odds: Option<f64>,
+    pub odds_samples: Option<u64>,
+    pub odds_basis: Option<String>,
+    /// With `patience.score_horizon`: the seconds each option was scored
+    /// over, and for each, carried out at this decision with the run's own
+    /// rule after it, the change in what the run held, marked at the pool
+    /// price, over that time, in whole value tokens. The option taken is
+    /// the run itself. Empty when the run does not score, when the history
+    /// ends first, and for flipping when there was nowhere nearer to go.
+    pub score_horizon: Option<u64>,
+    pub result_wait: Option<f64>,
+    pub result_flip: Option<f64>,
+    pub result_close: Option<f64>,
+}
+
+/// How often the option a run took was the best of the three it was
+/// scored against, and what it gave up (`Settings::score_horizon`).
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct DecisionScores {
+    /// Decisions with every available option scored.
+    pub scored: usize,
+    /// Of those, how many took the best of them (a tie counts).
+    pub best_taken: usize,
+    /// The best option's result less the one taken, summed, in whole value
+    /// tokens.
+    pub given_up: f64,
+}
+
+/// Sums the scores of the patience decisions: those with waiting and
+/// closing scored, and flipping where it was possible.
+pub fn decision_scores(decisions: &[DecisionRow]) -> DecisionScores {
+    let mut scores = DecisionScores::default();
+    for row in decisions {
+        let (Some(wait), Some(close)) = (row.result_wait, row.result_close) else {
+            continue;
+        };
+        let taken = match row.action.as_str() {
+            "wait" => wait,
+            "close" => close,
+            "flip" => match row.result_flip {
+                Some(flip) => flip,
+                None => continue,
+            },
+            _ => continue,
+        };
+        let best = row
+            .result_flip
+            .map_or(wait.max(close), |f| f.max(wait).max(close));
+        scores.scored += 1;
+        if taken >= best {
+            scores.best_taken += 1;
+        }
+        scores.given_up += best - taken;
+    }
+    scores
 }
 
 /// One row of the run's time series.
@@ -938,6 +1006,35 @@ struct Engine<'a> {
     /// newest block end's time, block, equity and state, where it is shown.
     agent_due: bool,
     last_end: Option<(u64, u64, f64, &'static str)>,
+    /// Scoring (`Settings::score_horizon`): the options not taken, each on
+    /// a copy of the engine; the copies made at this block's end, fed from
+    /// the next; and the run's own decisions waiting for their horizon, as
+    /// (decision, option, until, equity then).
+    branches: Vec<Branch<'a>>,
+    new_branches: Vec<Branch<'a>>,
+    own_scores: Vec<(usize, Choice, u64, f64)>,
+    /// A copy carrying out an option not taken: it scores nothing itself
+    /// and reads the price path of the run it was copied from.
+    is_branch: bool,
+}
+
+/// An option not taken at a patience decision, carried out on a copy of
+/// the engine that is fed the same blocks as the run until the horizon.
+#[derive(Clone)]
+struct Branch<'a> {
+    decision: usize,
+    option: Choice,
+    until: u64,
+    start_equity: f64,
+    engine: Box<Engine<'a>>,
+}
+
+/// The odds of a return the adaptive decision counted waiting with.
+#[derive(Debug, Clone, Copy)]
+struct OddsUsed {
+    p_hit: f64,
+    samples: usize,
+    basis: &'static str,
 }
 
 impl<'a> Engine<'a> {
@@ -1977,6 +2074,63 @@ impl<'a> Engine<'a> {
     /// other token: what waiting, flipping and closing are each expected to
     /// leave in the value token, and the choice. Without enough history to
     /// count odds on it waits and expects nothing.
+    /// The odds of a move of `delta` ticks within `horizon`, counted on
+    /// what `params` asks, with what they were counted on.
+    fn return_odds(
+        &self,
+        params: &AdaptiveParams,
+        now: u64,
+        lookback: u64,
+        delta: Tick,
+        away: u64,
+    ) -> Option<(MoveOdds, &'static str)> {
+        let given = |stayed_away| Given {
+            // Starting points need that much history before them.
+            away: away.min(lookback / 2),
+            stayed_away,
+            min_samples: params.min_samples as usize,
+        };
+        let counted = |given: Given| {
+            self.buckets
+                .move_odds_given(now, lookback, delta, params.horizon, &given)
+                .map(|odds| {
+                    let basis = if odds.conditioned {
+                        params.conditioning.name()
+                    } else {
+                        "fallback"
+                    };
+                    (odds.odds, basis)
+                })
+        };
+        match params.conditioning {
+            Conditioning::Off => self
+                .buckets
+                .move_odds(now, lookback, delta, params.horizon)
+                .map(|odds| (odds, "unconditional")),
+            Conditioning::Distance => counted(given(false)),
+            Conditioning::DistanceAndTime => counted(given(true)),
+        }
+    }
+
+    /// The range a flip would go to: the same token next to the price, if
+    /// that is not the leg's own range.
+    fn flip_target(
+        &self,
+        leg: &Leg,
+        view: &Campaign,
+        market: &MarketView,
+    ) -> Option<PatienceAction> {
+        match FixedRule::Flip.decide(view, market) {
+            PatienceAction::Flip { target }
+                if (target.tick_lower, target.tick_upper) != (leg.lower, leg.upper) =>
+            {
+                Some(PatienceAction::Flip { target })
+            }
+            _ => None,
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
     fn adaptive_decision(
         &mut self,
         params: &AdaptiveParams,
@@ -1984,7 +2138,8 @@ impl<'a> Engine<'a> {
         view: &Campaign,
         market: &MarketView,
         now: u64,
-    ) -> Result<(PatienceAction, Option<Expected>), SimError> {
+        away: u64,
+    ) -> Result<(PatienceAction, Option<Expected>, Option<OddsUsed>), SimError> {
         let tick = market.current_tick;
         let fee = f64::from(self.pool.fee_pips()) / 1_000_000.0;
         let per_other = self.value_per_other();
@@ -2020,8 +2175,13 @@ impl<'a> Engine<'a> {
         // Waiting: the leg pays out its whole range in the value token,
         // plus the fee on the pass, if price comes back through it.
         let back = pass_through(leg.lower, leg.upper);
-        let Some(back_odds) = self.buckets.move_odds(now, lookback, back, params.horizon) else {
-            return Ok((PatienceAction::Wait, None));
+        let Some((back_odds, basis)) = self.return_odds(params, now, lookback, back, away) else {
+            return Ok((PatienceAction::Wait, None, None));
+        };
+        let used = OddsUsed {
+            p_hit: back_odds.p_hit,
+            samples: back_odds.samples,
+            basis,
         };
         let whole_range = to_f64(match self.s.value {
             Token::Zero => get_amount0_delta(leg.sqrt_lower, leg.sqrt_upper, leg.liquidity, false)?,
@@ -2034,19 +2194,13 @@ impl<'a> Engine<'a> {
         };
 
         // Flipping: the same token in the range next to the price.
-        let target = match FixedRule::Flip.decide(view, market) {
-            PatienceAction::Flip { target }
-                if (target.tick_lower, target.tick_upper) != (leg.lower, leg.upper) =>
-            {
-                Some(target)
-            }
+        let target = match self.flip_target(leg, view, market) {
+            Some(PatienceAction::Flip { target }) => Some(target),
             _ => None,
         };
         let flip = target.as_ref().and_then(|target| {
             let through = pass_through(target.tick_lower, target.tick_upper);
-            let odds = self
-                .buckets
-                .move_odds(now, lookback, through, params.horizon)?;
+            let (odds, _) = self.return_odds(params, now, lookback, through, away)?;
             let middle = f64::from(target.tick_lower + target.tick_upper) / 2.0 - f64::from(tick);
             Some(Gamble {
                 odds: odds.p_hit,
@@ -2081,7 +2235,220 @@ impl<'a> Engine<'a> {
                 None => PatienceAction::Wait,
             },
         };
-        Ok((action, Some(expected)))
+        Ok((action, Some(expected), Some(used)))
+    }
+
+    /// Applies one event: the action due first, then the event to the
+    /// pool, with the position's share of its fees.
+    fn apply(&mut self, event: &TimedEvent) -> Result<(), SimError> {
+        let engine = self;
+        engine.out.summary.events += 1;
+
+        // An action decided earlier is carried out on the state before
+        // this block's events.
+        if engine
+            .pending
+            .as_ref()
+            .is_some_and(|(due, _)| event.block >= *due)
+        {
+            let (_, action) = engine.pending.take().expect("checked");
+            engine.execute(action, event.time, event.block)?;
+        }
+
+        // A flash loan's fee goes to the liquidity active at the price, as
+        // the pool computes it: after the protocol's cut, over its active
+        // liquidity, which the position joins while the price is in its
+        // range. Read before the event, which changes neither.
+        let mut growth = (U256::ZERO, U256::ZERO);
+        if let (PoolEvent::Flash { paid0, paid1 }, Some(leg)) = (&event.event, &engine.leg) {
+            if leg.is_active_at(engine.pool.tick()) {
+                let (protocol0, protocol1) = engine.pool.fee_protocol();
+                let active = engine.pool.liquidity();
+                let lp0 = after_protocol(*paid0, protocol0);
+                let lp1 = after_protocol(*paid1, protocol1);
+                growth.0 = diluted_fee_growth(lp0, active, leg.liquidity);
+                growth.1 = diluted_fee_growth(lp1, active, leg.liquidity);
+            }
+        }
+
+        // The position takes its share of every swap step inside its range,
+        // as fee growth with its own liquidity counted in.
+        let range = engine.leg.as_ref().map(|l| (l.lower, l.upper, l.liquidity));
+        let mut observer = |step: &StepInfo| {
+            let Some((lower, upper, liquidity)) = range else {
+                return;
+            };
+            if step.tick_start < lower || step.tick_start >= upper {
+                return;
+            }
+            let added = diluted_fee_growth(step.lp_fee, step.liquidity, liquidity);
+            if step.zero_for_one {
+                growth.0 = growth.0.wrapping_add(added);
+            } else {
+                growth.1 = growth.1.wrapping_add(added);
+            }
+        };
+        // With a position in place its bounds split swap steps, so input
+        // amounts may differ from the event by rounding.
+        let mode = if range.is_some() {
+            Replay::Tolerant
+        } else {
+            Replay::Strict
+        };
+        engine
+            .pool
+            .apply_event(&event.event, mode, &mut observer)
+            .map_err(|source| SimError::Replay {
+                block: event.block,
+                log_index: event.log_index,
+                source,
+            })?;
+        if let Some(leg) = &mut engine.leg {
+            leg.growth0 = leg.growth0.wrapping_add(growth.0);
+            leg.growth1 = leg.growth1.wrapping_add(growth.1);
+        }
+
+        if let PoolEvent::Swap(swap) = &event.event {
+            engine.buckets.push(event.time, swap.tick);
+            // A copy reads the run's path; only the run writes it.
+            if !engine.is_branch {
+                engine.path.push(PathPoint {
+                    time: event.time,
+                    tick: swap.tick,
+                    volume1: to_f64(swap.amount1.unsigned_abs()),
+                    liquidity: swap.liquidity as f64,
+                });
+            }
+        }
+        Ok(())
+    }
+
+    /// Records a patience decision and schedules what it says: the run's
+    /// own, or an option a copy carries out.
+    fn act_on(&mut self, action: &PatienceAction, row: DecisionRow, block: u64) {
+        self.out.decisions.push(row);
+        match action {
+            PatienceAction::Wait => {}
+            PatienceAction::Flip { .. } => {
+                let decision = self.out.decisions.len() - 1;
+                self.schedule(block, Action::Flip { decision });
+            }
+            PatienceAction::Close => self.schedule(
+                block,
+                Action::Close {
+                    reason: "patience_close",
+                },
+            ),
+        }
+    }
+
+    /// A copy of the engine as it is now, without its output, its price
+    /// path (which it reads from this one) or its scoring, that carries
+    /// out `action` instead.
+    fn branch(&mut self, action: &PatienceAction, row: &DecisionRow, block: u64) -> Engine<'a> {
+        let out = std::mem::take(&mut self.out);
+        let path = std::mem::take(&mut self.path);
+        let branches = std::mem::take(&mut self.branches);
+        let new_branches = std::mem::take(&mut self.new_branches);
+        let own_scores = std::mem::take(&mut self.own_scores);
+        let mut copy = self.clone();
+        self.out = out;
+        self.path = path;
+        self.branches = branches;
+        self.new_branches = new_branches;
+        self.own_scores = own_scores;
+        copy.is_branch = true;
+        let (name, target) = match action {
+            PatienceAction::Wait => ("wait", None),
+            PatienceAction::Flip { target } => {
+                ("flip", Some((target.tick_lower, target.tick_upper)))
+            }
+            PatienceAction::Close => ("close", None),
+        };
+        let row = DecisionRow {
+            action: name.to_string(),
+            target_lower: target.map(|t| t.0),
+            target_upper: target.map(|t| t.1),
+            ..row.clone()
+        };
+        copy.act_on(action, row, block);
+        copy
+    }
+
+    /// Writes an option's score into its decision's row.
+    fn record_score(&mut self, decision: usize, option: Choice, change: f64) {
+        let unit = self.value_unit;
+        if let Some(row) = self.out.decisions.get_mut(decision) {
+            let result = Some(change / unit);
+            match option {
+                Choice::Wait => row.result_wait = result,
+                Choice::Flip => row.result_flip = result,
+                Choice::Close => row.result_close = result,
+            }
+        }
+    }
+
+    /// Feeds one event to the copies scoring options not taken, then to
+    /// the run. The copies read the run's price path as it stood before the
+    /// event, as the run does while it carries out an action. A copy the
+    /// engine cannot carry on is dropped, leaving its option unscored.
+    fn feed(&mut self, event: &TimedEvent) -> Result<(), SimError> {
+        if !self.branches.is_empty() {
+            let mut path = std::mem::take(&mut self.path);
+            self.branches.retain_mut(|branch| {
+                std::mem::swap(&mut branch.engine.path, &mut path);
+                let fed = branch.engine.apply(event).is_ok();
+                std::mem::swap(&mut branch.engine.path, &mut path);
+                fed
+            });
+            self.path = path;
+        }
+        self.apply(event)
+    }
+
+    /// Ends a block for the copies, then for the run; scores the options
+    /// whose horizon has passed; and from the next block feeds the copies
+    /// made at this one.
+    fn end_block(&mut self, time: u64, block: u64) -> Result<(), SimError> {
+        if !self.branches.is_empty() {
+            let mut path = std::mem::take(&mut self.path);
+            let mut scored = Vec::new();
+            self.branches.retain_mut(|branch| {
+                std::mem::swap(&mut branch.engine.path, &mut path);
+                let ended = branch.engine.on_block_end(time, block);
+                let equity = branch.engine.equity();
+                std::mem::swap(&mut branch.engine.path, &mut path);
+                match (ended, equity) {
+                    (Ok(()), Ok(equity)) if time >= branch.until => {
+                        scored.push((branch.decision, branch.option, equity - branch.start_equity));
+                        false
+                    }
+                    (Ok(()), Ok(_)) => true,
+                    _ => false,
+                }
+            });
+            self.path = path;
+            for (decision, option, change) in scored {
+                self.record_score(decision, option, change);
+            }
+        }
+        self.on_block_end(time, block)?;
+        if self
+            .own_scores
+            .iter()
+            .any(|&(_, _, until, _)| time >= until)
+        {
+            let equity = self.equity()?;
+            let (due, waiting): (Vec<_>, Vec<_>) = std::mem::take(&mut self.own_scores)
+                .into_iter()
+                .partition(|&(_, _, until, _)| time >= until);
+            self.own_scores = waiting;
+            for (decision, option, _, start) in due {
+                self.record_score(decision, option, equity - start);
+            }
+        }
+        self.branches.append(&mut self.new_branches);
+        Ok(())
     }
 
     /// One block's step when following a provider: an open campaign is
@@ -2239,6 +2606,7 @@ impl<'a> Engine<'a> {
             expected_wait: None,
             expected_flip: None,
             expected_close: None,
+            ..DecisionRow::default()
         });
         match decision.action {
             AgentAction::StayOut | AgentAction::Hold => {}
@@ -2643,6 +3011,7 @@ impl<'a> Engine<'a> {
                     expected_wait: None,
                     expected_flip: None,
                     expected_close: None,
+                    ..DecisionRow::default()
                 });
                 let decision = self.out.decisions.len() - 1;
                 self.schedule(block, Action::Recenter { decision });
@@ -2755,6 +3124,7 @@ impl<'a> Engine<'a> {
                     expected_wait: None,
                     expected_flip: None,
                     expected_close: None,
+                    ..DecisionRow::default()
                 });
                 self.schedule(
                     block,
@@ -2766,10 +3136,11 @@ impl<'a> Engine<'a> {
             }
             let market = self.market()?;
             let view = self.campaign_view(&leg);
-            let (action, expected) = match self.s.policy {
-                Policy::Fixed(rule) => (rule.decide(&view, &market), None),
+            let away = time.saturating_sub(since);
+            let (action, expected, odds) = match self.s.policy {
+                Policy::Fixed(rule) => (rule.decide(&view, &market), None, None),
                 Policy::Adaptive(params) => {
-                    self.adaptive_decision(&params, &leg, &view, &market, time)?
+                    self.adaptive_decision(&params, &leg, &view, &market, time, away)?
                 }
             };
             let unit = self.value_unit;
@@ -2780,33 +3151,59 @@ impl<'a> Engine<'a> {
                 }
                 PatienceAction::Close => ("close", None),
             };
-            self.out.decisions.push(DecisionRow {
+            let mut row = DecisionRow {
                 campaign: self.campaign.as_ref().map_or(0, |c| c.id),
                 time,
                 block,
                 tick,
                 leg: if leg.flip { "flip" } else { "entry" }.to_string(),
-                seconds_stranded: time.saturating_sub(since),
+                seconds_stranded: away,
                 action: name.to_string(),
                 target_lower: target.map(|t| t.0),
                 target_upper: target.map(|t| t.1),
                 expected_wait: expected.map(|e| e.wait / unit),
                 expected_flip: expected.and_then(|e| e.flip).map(|v| v / unit),
                 expected_close: expected.map(|e| e.close / unit),
-            });
-            match action {
-                PatienceAction::Wait => {}
-                PatienceAction::Flip { .. } => {
-                    let decision = self.out.decisions.len() - 1;
-                    self.schedule(block, Action::Flip { decision });
+                wait_odds: odds.map(|o| o.p_hit),
+                odds_samples: odds.map(|o| o.samples as u64),
+                odds_basis: odds.map(|o| o.basis.to_string()),
+                ..DecisionRow::default()
+            };
+            // Scoring: the options not taken, each carried out on a copy;
+            // the one taken is the run itself.
+            if let (Some(horizon), false) = (self.s.score_horizon, self.is_branch) {
+                row.score_horizon = Some(horizon);
+                let decision = self.out.decisions.len();
+                let until = time.saturating_add(horizon);
+                let taken = match &action {
+                    PatienceAction::Wait => Choice::Wait,
+                    PatienceAction::Flip { .. } => Choice::Flip,
+                    PatienceAction::Close => Choice::Close,
+                };
+                self.own_scores.push((decision, taken, until, equity));
+                for option in [Choice::Wait, Choice::Flip, Choice::Close] {
+                    if option == taken {
+                        continue;
+                    }
+                    let other = match option {
+                        Choice::Wait => Some(PatienceAction::Wait),
+                        Choice::Flip => self.flip_target(&leg, &view, &market),
+                        Choice::Close => Some(PatienceAction::Close),
+                    };
+                    let Some(other) = other else {
+                        continue;
+                    };
+                    let engine = Box::new(self.branch(&other, &row, block));
+                    self.new_branches.push(Branch {
+                        decision,
+                        option,
+                        until,
+                        start_equity: equity,
+                        engine,
+                    });
                 }
-                PatienceAction::Close => self.schedule(
-                    block,
-                    Action::Close {
-                        reason: "patience_close",
-                    },
-                ),
             }
+            self.act_on(&action, row, block);
         }
         Ok(())
     }
@@ -3051,6 +3448,10 @@ impl<'a> Stream<'a> {
             stopped: false,
             agent_due: false,
             last_end: None,
+            branches: Vec::new(),
+            new_branches: Vec::new(),
+            own_scores: Vec::new(),
+            is_branch: false,
         };
         Ok(Self {
             engine,
@@ -3068,89 +3469,14 @@ impl<'a> Stream<'a> {
         if let Some((time, block)) = self.open {
             if block != event.block {
                 self.open = None;
-                self.engine.on_block_end(time, block)?;
+                self.engine.end_block(time, block)?;
                 if self.engine.stopped {
                     return Ok(());
                 }
             }
         }
         self.last = (event.time, event.block);
-        let engine = &mut self.engine;
-        engine.out.summary.events += 1;
-
-        // An action decided earlier is carried out on the state before
-        // this block's events.
-        if engine
-            .pending
-            .as_ref()
-            .is_some_and(|(due, _)| event.block >= *due)
-        {
-            let (_, action) = engine.pending.take().expect("checked");
-            engine.execute(action, event.time, event.block)?;
-        }
-
-        // A flash loan's fee goes to the liquidity active at the price, as
-        // the pool computes it: after the protocol's cut, over its active
-        // liquidity, which the position joins while the price is in its
-        // range. Read before the event, which changes neither.
-        let mut growth = (U256::ZERO, U256::ZERO);
-        if let (PoolEvent::Flash { paid0, paid1 }, Some(leg)) = (&event.event, &engine.leg) {
-            if leg.is_active_at(engine.pool.tick()) {
-                let (protocol0, protocol1) = engine.pool.fee_protocol();
-                let active = engine.pool.liquidity();
-                let lp0 = after_protocol(*paid0, protocol0);
-                let lp1 = after_protocol(*paid1, protocol1);
-                growth.0 = diluted_fee_growth(lp0, active, leg.liquidity);
-                growth.1 = diluted_fee_growth(lp1, active, leg.liquidity);
-            }
-        }
-
-        // The position takes its share of every swap step inside its range,
-        // as fee growth with its own liquidity counted in.
-        let range = engine.leg.as_ref().map(|l| (l.lower, l.upper, l.liquidity));
-        let mut observer = |step: &StepInfo| {
-            let Some((lower, upper, liquidity)) = range else {
-                return;
-            };
-            if step.tick_start < lower || step.tick_start >= upper {
-                return;
-            }
-            let added = diluted_fee_growth(step.lp_fee, step.liquidity, liquidity);
-            if step.zero_for_one {
-                growth.0 = growth.0.wrapping_add(added);
-            } else {
-                growth.1 = growth.1.wrapping_add(added);
-            }
-        };
-        // With a position in place its bounds split swap steps, so input
-        // amounts may differ from the event by rounding.
-        let mode = if range.is_some() {
-            Replay::Tolerant
-        } else {
-            Replay::Strict
-        };
-        engine
-            .pool
-            .apply_event(&event.event, mode, &mut observer)
-            .map_err(|source| SimError::Replay {
-                block: event.block,
-                log_index: event.log_index,
-                source,
-            })?;
-        if let Some(leg) = &mut engine.leg {
-            leg.growth0 = leg.growth0.wrapping_add(growth.0);
-            leg.growth1 = leg.growth1.wrapping_add(growth.1);
-        }
-
-        if let PoolEvent::Swap(swap) = &event.event {
-            engine.buckets.push(event.time, swap.tick);
-            engine.path.push(PathPoint {
-                time: event.time,
-                tick: swap.tick,
-                volume1: to_f64(swap.amount1.unsigned_abs()),
-                liquidity: swap.liquidity as f64,
-            });
-        }
+        self.engine.feed(event)?;
         self.open = Some((event.time, event.block));
         Ok(())
     }
@@ -3159,7 +3485,7 @@ impl<'a> Stream<'a> {
     pub fn end_block(&mut self) -> Result<(), SimError> {
         if let Some((time, block)) = self.open.take() {
             if !self.engine.stopped {
-                self.engine.on_block_end(time, block)?;
+                self.engine.end_block(time, block)?;
             }
         }
         Ok(())

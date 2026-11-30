@@ -89,6 +89,13 @@ ALTER TABLE decisions ADD COLUMN IF NOT EXISTS target_upper bigint;
 ALTER TABLE decisions ADD COLUMN IF NOT EXISTS expected_wait double precision;
 ALTER TABLE decisions ADD COLUMN IF NOT EXISTS expected_flip double precision;
 ALTER TABLE decisions ADD COLUMN IF NOT EXISTS expected_close double precision;
+ALTER TABLE decisions ADD COLUMN IF NOT EXISTS wait_odds double precision;
+ALTER TABLE decisions ADD COLUMN IF NOT EXISTS odds_samples bigint;
+ALTER TABLE decisions ADD COLUMN IF NOT EXISTS odds_basis text;
+ALTER TABLE decisions ADD COLUMN IF NOT EXISTS score_horizon bigint;
+ALTER TABLE decisions ADD COLUMN IF NOT EXISTS result_wait double precision;
+ALTER TABLE decisions ADD COLUMN IF NOT EXISTS result_flip double precision;
+ALTER TABLE decisions ADD COLUMN IF NOT EXISTS result_close double precision;
 CREATE INDEX IF NOT EXISTS decisions_run_id ON decisions (run_id);
 
 CREATE TABLE IF NOT EXISTS series (run_id text NOT NULL);
