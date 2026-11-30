@@ -326,7 +326,27 @@ target/release/lpbot resume
 
 ## Live mode, on a fork only for now
 
-`lpbot live <experiment> --run <id> --rpc <where transactions go> --data-rpc <the node> --test-account` follows the run as paper mode does and carries out each of the engine's new actions on the chain: on a local fork only (`anvil --fork-url http://127.0.0.1:8545 --chain-id 31337`), with Anvil's public development account standing in for the Safe. Its journal and state are in `data/live/<experiment>/`; it refuses to start while the journal holds an action left open. With the owner's Safe (`--safe`, `--roles`, `--role-key`, `--keeper`, `--signer`) it first checks that the roles modifier runs Roles v2.1.1, is the Safe's only module and has only plain accounts as members. Not to be run against mainnet before M7 (`docs/PLAN.md`).
+`lpbot live <experiment> --run <id> --rpc <where transactions go> --data-rpc <the node> --test-account` follows the run as paper mode does and carries out each of the engine's new actions on the chain: on a local fork only (`anvil --fork-url http://127.0.0.1:8545 --chain-id 31337`), with Anvil's public development account standing in for the Safe. Its journal and state are in `data/live/<experiment>/`. An action a stop left open (the process killed, the machine switched off) is settled first on the next start, by the same command: what was sent is waited for or found dropped, and what the action still has to do is read from the chain, so a mint that landed is not sent again and a position half taken out is finished. If the open action belongs to a run the experiment does not have, it refuses to start and says which. With a Safe (`--safe`, `--roles`, `--role-key`, `--keeper`, `--signer`) it first checks that the roles modifier runs Roles v2.1.1, is the Safe's only module and has only plain accounts as members. It refuses every chain but a local fork (chain id 31337) until M7 (`docs/PLAN.md`).
+
+## The roles policy
+
+`deploy/custody/policy.ts` builds the keeper's and the watchdog's roles and prints the transactions the Safe's owners sign. It sends nothing and fetches nothing. On the owner's machine (the laptop), never with a session holding a key:
+
+```sh
+cd deploy/custody
+npm ci --ignore-scripts
+npm test
+cp policy.example.json ../../data/custody/policy.json   # outside Git: data/ is ignored
+```
+
+Then, in `data/custody/policy.json`, set `safe`, `roles` (the modifier, a Roles v2.1.1 proxy deployed through Zodiac's module factory, owned by the Safe), `keeper` and `watchdog` (two fresh plain accounts, used for nothing else and never published), the pools the runs trade, and each token's daily `mint` and `swap` allowance in whole tokens, sized to the run's capital. Then:
+
+```sh
+npm run -s policy -- --config ../../data/custody/policy.json > ../../data/custody/policy-tx.json
+npm run -s policy -- --config ../../data/custody/policy.json --builder > ../../data/custody/policy-batch.json
+```
+
+The first is the list, each with a line saying what it does; the second is the same calls as a batch for the Safe's Transaction Builder app. Read each description before signing. The order matters: the allowances first, the roles' scopes next, the two members last. Before funding, `lpbot live` against a fork of the node with the real addresses runs the custody checks; the fork test (`crates/exec/tests/safe_fork.rs`) is what the policy was attacked with. Every dependency is pinned in `package-lock.json`; `.npmrc` turns install scripts off.
 
 ## Watching the Safe
 
@@ -334,7 +354,7 @@ target/release/lpbot resume
 
 ## The signer
 
-`lpbot signer --keystore <file> --roles-module <address>` is the keeper's signer: it asks for the keystore's password at its own terminal, holds the key in memory only, and on `data/signer/keeper.sock` (mode 0600) signs only calls to the roles module on chain 1, with no value, within `--max-gas` and `--max-fee-gwei`; every request is a line on its output, never key material. It is the owner's to start, in `tmux`, and only from M7 (`docs/PLAN.md`): nothing sends through it before then. Creating the keystore and typing its password are the owner's steps; a session never does either.
+`lpbot signer --keystore <file> --roles-module <address>` is the keeper's signer: it asks for the keystore's password at its own terminal, holds the key in memory only, and on `data/signer/keeper.sock` (mode 0600) signs only calls to the roles module on the chain it is started for (`--chain-id`, 1 unless set), with no value, within `--max-gas` and `--max-fee-gwei`; every request is a line on its output, never key material. It is the owner's to start, in `tmux`, and only from M7 (`docs/PLAN.md`): nothing sends through it before then. Creating the keystore and typing its password are the owner's steps; a session never does either.
 
 ## When something is red
 
