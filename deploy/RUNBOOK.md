@@ -297,7 +297,13 @@ The Codex runner and the Claude agents share `target/release/lpbot`. After a reb
 ps -eo pid,lstart,args | grep "lpbot agent next" | grep -v grep
 ```
 
-and rebuild just after the Claude agents' looks, when their new waits start on the new binary, or accept that the Codex looks run late until the last old wait ends. Never stop a Claude session's wait to hurry it. After the build, `systemctl --user restart codex-panel.service` is not needed: the service restarts by itself every 30 s while it defers, and takes the new binary.
+and rebuild just before a Claude agent's look, so its next wait starts on the new binary, or accept that the Codex looks run late until the last old wait ends. Never stop a Claude session's wait to hurry it.
+
+After the build, the runner notices that its binary was replaced, exits, and the service starts it again 30 s later on the new one (`Restart=on-failure`). A runner started from a build before 30 November 2026 does not: it keeps the old binary and fails every look with `No such file or directory (os error 2)` in `journalctl --user -u codex-panel`. On 30 November 2026, after a rebuild at 07:58, solo's 08:27 look failed this way. When the runner is on such a build, restart it once after the rebuild, when no Codex job is running (`pgrep -af codex` shows none):
+
+```sh
+systemctl --user restart codex-panel.service
+```
 
 A pull that changes `config/mainnet.yml` can change a live run's identity; `cargo test -p lpbot-core the_live_forward_runs_keep_their_identity` on the pulled checkout says whether it does, before anything is rebuilt.
 

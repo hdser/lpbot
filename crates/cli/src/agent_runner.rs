@@ -548,12 +548,35 @@ fn resources(config: &Config, root: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Which file a binary is: its device and inode. A rebuild puts another file
+/// at the path, and for a moment none.
+#[cfg(unix)]
+fn file_id(path: &Path) -> Option<(u64, u64)> {
+    use std::os::unix::fs::MetadataExt;
+    std::fs::metadata(path).ok().map(|m| (m.dev(), m.ino()))
+}
+#[cfg(not(unix))]
+fn file_id(_: &Path) -> Option<(u64, u64)> {
+    None
+}
+
+/// Whether the binary this runner started from was replaced since, as
+/// `cargo build` does. The process keeps running the old file, which Linux
+/// then names "… (deleted)", so every look would fail with "No such file or
+/// directory" until it is restarted. The runner exits instead, and the
+/// service starts the new binary.
+fn replaced(path: &Path, started: Option<(u64, u64)>) -> bool {
+    started.is_some() && file_id(path) != started
+}
+
 /// An already-running older CLI cannot acquire locks added by this deployment.
 /// Let it finish naturally; never type into or kill Claude's sessions.
 #[cfg(target_os = "linux")]
 fn legacy_jobs() -> Result<()> {
     use std::os::unix::fs::MetadataExt;
-    let current = std::fs::metadata(std::env::current_exe()?)?;
+    // The running binary itself, which this path reaches even once a rebuild
+    // has replaced its file.
+    let current = std::fs::metadata("/proc/self/exe")?;
     for entry in std::fs::read_dir("/proc")? {
         let path = entry?.path();
         if !path
@@ -1595,7 +1618,15 @@ pub fn run(args: &Args) -> Result<()> {
         config.experiment_sha256.as_bytes(),
     )?;
     save(&state_path, &state)?;
+    let binary = std::env::current_exe()?;
+    let started = file_id(&binary);
     loop {
+        if replaced(&binary, started) {
+            bail!(
+                "{} was rebuilt since this runner started; exiting so the service starts the new binary",
+                binary.display()
+            );
+        }
         verify_resolved(&config, &state)?;
         for agent in &config.agents {
             let mut current = state.agents.remove(&agent.name).unwrap_or_default();

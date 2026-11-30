@@ -760,3 +760,23 @@ fn changing_only_the_shared_base_cannot_reuse_an_active_run() {
     let error = verify_resolved_runs(&config, &state, &changed_runs).unwrap_err();
     assert!(format!("{error:#}").contains("base config"));
 }
+
+#[test]
+fn a_binary_a_rebuild_replaced_is_noticed_and_an_untouched_one_is_not() {
+    let dir = TestDir::new();
+    let binary = dir.0.join("lpbot");
+    std::fs::write(&binary, b"old").unwrap();
+    let started = file_id(&binary);
+    assert!(started.is_some());
+    assert!(!replaced(&binary, started));
+    // cargo writes the new binary beside the old one, then moves it into place.
+    let new = dir.0.join("lpbot.new");
+    std::fs::write(&new, b"new").unwrap();
+    std::fs::rename(&new, &binary).unwrap();
+    assert!(replaced(&binary, started));
+    // A moment with no file at the path counts as replaced too.
+    std::fs::remove_file(&binary).unwrap();
+    assert!(replaced(&binary, started));
+    // A runner that could not tell its binary when it started never exits for it.
+    assert!(!replaced(&binary, None));
+}
