@@ -2,6 +2,63 @@
 
 What backtests on real history have shown, newest first. Each entry names the experiment files, so every figure can be rerun: `cargo run --release -p lpbot -- run <file>`, then `lpbot load-results` to see the runs in Grafana. All results here are in-sample unless an entry says otherwise.
 
+## 30 November 2026: conditioned odds and scored decisions (E4, E5), the patience decision out of sample
+
+**The question.** Two gaps of Phase 2 had been built and run only on simulated data. Does counting the odds of a return only from starting points like the present one, as far from the range and away as long (`patience.conditioning`), make the adaptive patience decision beat always waiting out of sample (E4)? And a day after each decision, how often was the option taken the best of the three (E5)?
+
+**The test.** WETH/USDT 0.3%, the value token ETH, $10,000, a 5% loss limit in ETH, May 2025 to October 2026, gas at each block's price, at the pool's two smallest widths (60 and 120 ticks).
+
+- `scored-rules-eth`: the three fixed rules, 6 runs.
+- `conditioned-odds-eth`: the adaptive decision with the odds counted on every starting point (`off`), on those as far away (`distance`), and on those also away as long (`distance_time`), 6 runs.
+- In all twelve, every decision is scored over a day against the two options not taken (`patience.score_horizon: 1d`): each is carried out at the decision, with the run's rule deciding after it.
+- Then `lpbot calibrate experiments/conditioned-odds-eth.yml`. Each run pins its conditioning; the calibrator fits horizon, margin and reinvest credit on 90 days and scores on the next 14, over 32 windows from 30 July 2025 to 20 October 2026, against the fixed rules over the same windows.
+
+**The whole window, in sample.** All twelve runs stopped at the 5% loss limit in ETH. In dollars they made +19.2% to +19.6%, against +25.9% for holding ETH. As in every earlier round, a campaign in this pool is a bet against ETH's rise.
+
+| Rule | Width | Campaigns | Gas, ETH | Decisions scored | Best of the three, a day later | ETH given up against the best |
+| --- | --- | --- | --- | --- | --- | --- |
+| wait | 60 | 3 | 0.006 | 153 | 34% | 2.54 |
+| flip | 60 | 17 | 0.12 | 53 | 47% | 0.87 |
+| close | 60 | 79 | 0.23 | 40 | 50% | 0.27 |
+| adaptive, odds off | 60 | 60 | 0.25 | 139 | 40% | 1.02 |
+| adaptive, distance | 60 | 69 | 0.28 | 141 | 40% | 0.86 |
+| adaptive, distance and time | 60 | 55 | 0.16 | 82 | 40% | 0.78 |
+| wait | 120 | 3 | 0.006 | 133 | 26% | 3.28 |
+| flip | 120 | 9 | 0.09 | 33 | 45% | 1.63 |
+| close | 120 | 95 | 0.28 | 42 | 57% | 0.26 |
+| adaptive, odds off | 120 | 84 | 0.27 | 122 | 37% | 0.87 |
+| adaptive, distance | 120 | 96 | 0.31 | 73 | 68% | 0.30 |
+| adaptive, distance and time | 120 | 93 | 0.28 | 64 | 66% | 0.29 |
+
+"ETH given up" is summed over decisions whose day-long horizons overlap, so it counts some moves more than once. Compare it between rows; do not read it as money lost.
+
+- **A day later, always-wait looks like the worst decision-maker.** Its choice was the best of three only 26% to 34% of the time, and it gave up the most. Closing was the best most often (50%, 57%) and gave up the least. Over the whole window and out of sample the order reverses (below). Closing made 79 to 95 campaigns and paid 40 to 50 times wait's gas. Each close also made an excursion's cost final instead of waiting for price to come back. A day's score sees the move a decision avoided, not the churn the rule repeats. Each score is a one-step deviation (`docs/DESIGN.md`, "Scoring decisions"): it tells a decision from the options beside it, not one rule from another.
+- **Conditioning made the adaptive decision better decision by decision, at 120 ticks.** It was the best option 66% to 68% of the time instead of 37%, and gave up a third as much. At 60 ticks it gave up less (0.78 and 0.86 against 1.02) but was not the best more often (40% in all three).
+
+**Out of sample.** Each window's result in ETH, summed over the 32 windows, in percent:
+
+| Width | Odds counted on | Adaptive | Always wait | Always flip | Always close |
+| --- | --- | --- | --- | --- | --- |
+| 60 | every starting point | −20.0 | **+2.3** | −39.4 | −70.0 |
+| 60 | as far away | −16.6 | **+2.3** | −39.4 | −70.0 |
+| 60 | as far and as long away | −15.8 | **+2.3** | −39.4 | −70.0 |
+| 120 | every starting point | −18.1 | **−5.7** | −30.9 | −41.7 |
+| 120 | as far away | −18.8 | **−5.7** | −30.9 | −41.7 |
+| 120 | as far and as long away | −6.0 | **−5.7** | −30.9 | −41.7 |
+
+The adaptive decision lost to always-wait in all six, so the fixed rule ships in each, as in every calibration on real history so far.
+
+- **Conditioning helped, not enough.** At 60 ticks it lifted the adaptive decision from −20.0 to −16.6 and −15.8. At 120, distance alone did nothing, and distance with time came to −6.0, within 0.35 points of waiting.
+- **Flip and close lost far more than either.**
+- **The fit is unstable.** The fitted settings jump from window to window: a horizon of 6, 24 or 72 hours, a margin of 0.1% to 1%. Many 90-day fit windows themselves ended at the loss limit. Three months of one rising market fit little.
+
+### What follows
+
+- Always-wait stays the rule that ships. Conditioning on distance and time is the one change that came close; carry it in later tests, do not ship it.
+- Rerun both on the store from 1 January 2023 (E3). That adds about fifty score windows, and months when ETH fell as well as rose.
+- Add the long-horizon state, the regime gates' trend, to the conditioning. It is the part of gap 1 not built.
+- Score over the decision's own horizon and to the campaign's end as well as over a day, and feed the scores to the calibrator, so a score can tell one rule from another and not only a decision from its neighbours.
+
 ## 29 November 2026: the next trend wording, on four weeks no wording had run on
 
 **The question.** The five wordings of 28 November left four things unclear: what "slowed" means, how to give up a filled range that price has left, when a resting range is stale, and where a range is while its edges are printed from the moving price. `trend-exit` (`crates/cli/mandates/trend-exit.md`) answers each in figures, and `frame: range` adds a `Range` line to every look: the range's width, the same at every look, and where the price is against its two edges. Is the new text followed, by Haiku and by Opus?
