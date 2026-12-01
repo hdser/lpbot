@@ -42,7 +42,11 @@ prices, news or Grafana access. The coordinator handles review and evaluation
 separately under [AGENT_WORKFLOW.md](AGENT_WORKFLOW.md).
 
 The model returns structured decision fields; the runner validates the look
-and `as_of` and forwards the fields unchanged to `agent decide`. Its model
+and `as_of` and forwards the fields unchanged to `agent decide`. The one
+exception is a peer named in `toward` beside stance `own`: `own` decides
+without regard to the peers, so names none, and the peer is dropped rather
+than the response refused. Refusing it had cost a fresh model call, and it
+happened in about half of `reader`'s responses on 1 December 2026. Its model
 process cannot run arbitrary commands or write a decision directly. The
 runner schedules its separate review process for entries, exits and one
 decision each UTC day. Do not enable automatic approval of commands,

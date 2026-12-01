@@ -378,6 +378,55 @@ fn rejects_a_cadence_shorter_than_fifteen_minutes() {
 
 #[test]
 #[cfg(unix)]
+fn a_peer_named_beside_stance_own_is_dropped_not_refused() {
+    let dir = TestDir::new();
+    let mut value = response();
+    value["stance"] = json!("own");
+    value["toward"] = json!("solo");
+    let fake = dir.fake(&value.to_string(), "");
+    let result = run(
+        &fake,
+        &dir.home(),
+        &dir.work(),
+        "brief",
+        Duration::from_secs(3),
+    )
+    .unwrap();
+    assert_eq!(result.stance.as_deref(), Some("own"));
+    assert_eq!(result.toward, None);
+    // Every other field is kept exactly as returned.
+    assert_eq!(result.next, " 15m ");
+    assert_eq!(result.note, "  exact note\n");
+}
+
+#[test]
+fn only_stance_own_loses_its_peer() {
+    let settled = |stance: Value, toward: Value| {
+        let mut v = response();
+        v["stance"] = stance;
+        v["toward"] = toward;
+        let mut r = serde_json::from_value::<Response>(v).unwrap();
+        r.settle_stance();
+        let ok = r.check().is_ok();
+        (r.toward, ok)
+    };
+    assert_eq!(settled(json!("own"), json!("solo")), (None, true));
+    assert_eq!(settled(json!("own"), Value::Null), (None, true));
+    assert_eq!(
+        settled(json!("adapt"), json!("solo")),
+        (Some("solo".into()), true)
+    );
+    // A stance that needs a peer still needs one, and a peer with no stance
+    // is still refused.
+    assert_eq!(settled(json!("copy"), Value::Null), (None, false));
+    assert_eq!(
+        settled(Value::Null, json!("solo")),
+        (Some("solo".into()), false)
+    );
+}
+
+#[test]
+#[cfg(unix)]
 fn rejects_unknown_or_missing_response_fields() {
     for missing in [false, true] {
         let dir = TestDir::new();

@@ -21,7 +21,9 @@ use sha2::{Digest, Sha256};
 const MIN_CADENCE: u64 = 15 * 60;
 static JOB_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
-/// A decider's response. Strings are retained exactly as the CLI returned them.
+/// A decider's response. Strings are retained exactly as the CLI returned
+/// them; the one change is a peer named beside stance `own`, which is
+/// dropped (`Response::settle_stance`).
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct Response {
@@ -40,6 +42,18 @@ pub struct Response {
 }
 
 impl Response {
+    /// Drops a peer named beside stance `own`, which decides without regard
+    /// to the peers, so it names none: `agent decide` refuses `--toward` with
+    /// `own`. Deciders often fill `toward` anyway, since the schema requires
+    /// the key; refusing them cost a fresh model call each time (22 of 40
+    /// responses on 1 December 2026). Every other field is left exactly as
+    /// returned.
+    fn settle_stance(&mut self) {
+        if self.stance.as_deref() == Some("own") {
+            self.toward = None;
+        }
+    }
+
     fn check(&self) -> Result<()> {
         if !matches!(self.action.as_str(), "stay_out" | "hold" | "exit" | "enter") {
             bail!("Codex response has an invalid action");
@@ -115,8 +129,9 @@ pub fn run(
         timeout,
         &decision_schema(),
     )?;
-    let response: Response =
+    let mut response: Response =
         serde_json::from_value(value).context("invalid Codex decision JSON")?;
+    response.settle_stance();
     response.check()?;
     Ok(response)
 }
