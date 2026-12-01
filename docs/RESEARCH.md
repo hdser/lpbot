@@ -2,6 +2,78 @@
 
 What backtests on real history have shown, newest first. Each entry names the experiment files, so every figure can be rerun: `cargo run --release -p lpbot -- run <file>`, then `lpbot load-results` to see the runs in Grafana. All results here are in-sample unless an entry says otherwise.
 
+## 1 December 2026, last: the patience rules from 2023 (E4, E5), with the E6 diagnostics
+
+**The question.** On 30 November always-wait beat the adaptive patience decision out of sample in all six calibrations, over 32 two-week windows of a rising market. Does that hold on the store from 2023, which adds 56 windows and months when ETH fell? And what do the three fixed rules do in sample over 44 months, read with the E6 diagnostics?
+
+**The test.** WETH/USDT 0.3% (pinned; the ranking chose it in November), the value token ETH, $10,000, gas at each block's price. The window is 6 April 2023 to 30 November 2026, chosen so that the score windows fall on the same days as November's.
+
+- `scored-rules-eth-2023`: the three fixed rules at 60 and 120 ticks, 6 runs, every decision scored over a day. The loss limit is 50% in ETH, not 5%: at 5% these runs would stop in 2023's first weeks and show nothing after.
+- `conditioned-odds-eth-2023`: the adaptive decision with the odds counted on every starting point, on those as far away, and on those also away as long, at 60 and 120 ticks, 6 runs, a 5% loss limit as in November. Then `lpbot calibrate`: fit on 90 days, score on the next 14, 88 windows from 5 July 2023 to 17 November 2026, against the fixed rules over the same windows.
+- The calibration file scores no decisions. Scoring adds only its own columns, and the calibration would replay it for every setting of every window.
+- `lpbot calibrate` calibrates an experiment's runs one after another, and each window replays from the window's start. The six calibrations therefore ran side by side, from one-run copies of the file (same settings and config hashes), each on its own copy-on-write clone of the store, in 35 to 38 minutes.
+
+**Out of sample.** Each window's result in ETH, summed over the windows, in percent:
+
+| Width | Odds counted on | Adaptive | Always wait | Always flip | Always close | Adaptive beat wait in |
+| --- | --- | --- | --- | --- | --- | --- |
+| 60 | every starting point | −195.4 | **−157.7** | −304.9 | −344.8 | 7 of 88 |
+| 60 | as far away | −255.6 | **−157.7** | −304.9 | −344.8 | 10 of 88 |
+| 60 | as far and as long away | −258.8 | **−157.7** | −304.9 | −344.8 | 21 of 88 |
+| 120 | every starting point | −185.2 | **−144.3** | −268.9 | −292.9 | 10 of 88 |
+| 120 | as far away | −230.5 | **−144.3** | −268.9 | −292.9 | 13 of 88 |
+| 120 | as far and as long away | −221.1 | **−144.3** | −268.9 | −292.9 | 23 of 88 |
+
+Always-wait ships in all six, as in every calibration on real history so far.
+
+By period, at 60 ticks (120 is alike):
+
+| Windows | How many | Wait | Flip | Close | Adaptive, the three odds |
+| --- | --- | --- | --- | --- | --- |
+| 5 July 2023 to 29 July 2025 | 54 | −154.4 | −263.3 | −270.5 | −176.5 to −231.7 |
+| November's, 30 July 2025 to 20 October 2026 | 32 | +1.8 | −40.9 | −71.1 | −13.9 to −25.0 |
+| 21 October to 17 November 2026 | 2 | −5.1 | −0.8 | −3.2 | −3.5 to −5.1 |
+
+- **Every rule lost in almost every window of 2023 and 2024.** Always-wait lost 2.9% a window on average, flip and close 4.9% and 5.0%, close to the 5% limit. Each window starts a fresh $10,000, and at that period's gas a fresh entry and its repositioning cost more than two weeks of fees.
+- **Conditioning did not help on the longer history.** Counting the odds on starting points as far and as long away was November's one near miss (−6.0 against −5.7 at 120 ticks). Over 88 windows it came to −221.1 against −144.3, worse than counting on every starting point (−185.2). It beat always-wait in more windows (21 and 23 of 88, against 7 and 10) but lost more when it lost.
+- **The windows in 2023 and 2024 rank the rules as November's did:** wait first, then the adaptive decision, flip and close last. So months when ETH fell did not change the order.
+
+**November's 32 windows did not reproduce exactly.** November's own file reruns to the same figures with today's binary on this store, but a window's result in the calibration depends on how much history the replay saw before it. Here every window replays from April 2023, in November from May 2025.
+- The fixed rules moved by −0.38 to +0.39 points a window, and their sums by −0.3 to −1.5 points (wait at 60 ticks: +2.3 became +1.8).
+- The adaptive decision moved more, because the fit chose other settings in 7 to 10 of the 32 windows. Its sums moved by −8.4 to +6.2 points; at 120 ticks with distance and time, −6.0 became −11.3.
+- No verdict changes. But a fold should not depend on where the experiment's window starts; see "What follows".
+
+**In sample, the whole window.** In ETH, and in dollars against holding ETH, which made −12.6% from $1,910 to $1,668:
+
+| Rule | Width | ETH | Dollars | Fees | Gas | Average gwei | Campaigns | Stopped |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| wait | 60 | −10.1% | −21.5% | +10.1% | −17.6% | 39.6 | 26 | no |
+| flip | 60 | −50.6% | −56.8% | +5.9% | −50.0% | 42.3 | 45 | 28 April 2023 |
+| close | 60 | −50.3% | −56.6% | +3.3% | −49.5% | 40.8 | 75 | 23 April 2023 |
+| wait | 120 | −6.0% | −17.9% | +10.3% | −13.0% | 29.7 | 27 | no |
+| flip | 120 | −51.1% | −57.3% | +5.3% | −50.0% | 56.0 | 34 | 6 May 2023 |
+| close | 120 | −51.0% | −57.2% | +3.4% | −50.0% | 50.3 | 60 | 4 May 2023 |
+
+Fees and gas are in percent of the starting capital.
+
+- **Gas is what happened in 2023.** The runs paid 30 to 56 gwei on average, against 2 to 5 in November's runs. Flip and close spent half the capital on gas in their first four weeks (April and May 2023) and stopped at the 50% limit. Always-wait paid 2.7% of what a campaign put in for each 2023 campaign; flip paid 7.0% and close 4.1%.
+- **Always-wait held two positions for most of the window.** One opened on 12 October 2023 and sat beyond its range through the 2024 rally for 542 days, until ETH fell back in April 2025. It came back with +2.8% (60 ticks) and +5.0% (120). The next opened on 9 April 2025 and was still beyond its range at the window's end, 601 days later, marked at −13.2% and −11.9%. So May 2025 to November 2026 is one campaign for each width, decided at every look.
+- **A day later, always-wait's decision was the best of the three 84% (60 ticks) and 77% (120) of the time in April 2023 to April 2025, against 42% and 31% in May 2025 to October 2026.** The later figures are close to November's 34% and 26%. In a market that mostly went sideways, waiting was usually right a day later; in one that ran away from the range, it was not.
+
+**The E6 reading.** 267 campaigns across the six runs, every one of them in a range of 60 or 120 ticks:
+
+- **Tenor sorts nothing here.** Every campaign's range has a tenor under six hours at the entry volatility.
+- **Fees against price.** Campaigns lost on gas, not price: on average +0.66% fees, −0.51% price and −4.63% gas per campaign. Always-wait's 16 winning campaigns made +3.6% fees at almost no price cost and were held 84 days on average. Its 37 losing campaigns earned 0.77% fees, lost 0.77% to price and 2.78% to gas.
+- **Hedging the direction would have made always-wait worse:** −14.9% and −9.2% hedged against −10.1% and −6.0% as run. Flip and close lose 47% to 50% either way.
+- **Implied against realised volatility at entry sorted campaigns a little, the other way round from the regime family.** Campaigns entered at 2 or more lost 3.2% on average and won 14% of the time. Those entered below 1.2 lost 5.2% to 5.5% and won 0% to 5%. The difference is mostly fees (+1.02% against +0.54% to +0.66%) and gas, and 44 campaigns is few.
+
+### What follows
+
+- Always-wait stays the rule that ships, now on 88 windows. Conditioning the odds does not carry over to the longer history; drop it from the next candidates.
+- The small ranges of this strategy cannot carry 2023's gas at $10,000. Before reading anything else into 2023 and 2024, rerun at a capital where gas is a small share, or with fewer, longer campaigns.
+- A calibration window should replay from a fixed warm-up before its fit window, not from the experiment's start. Today its results depend on where the window starts (up to 0.4 points a window for the fixed rules, other fitted settings in a quarter of the windows for the adaptive decision), and the cost grows with the square of the window's length.
+- The adaptive decision has lost every calibration on real history so far. Its one remaining candidate is the long-horizon state in the conditioning, the part of E4 not built.
+
 ## 1 December 2026, later: the regime family from 2023, read with the E6 diagnostics
 
 **The question.** The regime round (27 November) found one choice that held up out of sample: which long-timeframe gate to put on the family that provides dollars after ETH fell, picked for all four pools at once and scored on twelve months. Does it hold up on the store from 2023, which adds 25 months no regime was chosen on? And with E6's columns, do its campaigns win on fees or on price?
