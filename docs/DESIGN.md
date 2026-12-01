@@ -471,7 +471,7 @@ sweep:
 - what it saw: `seen`, the observation as numbers (every time scale, the fee, gas, the run so far, the position), and `seen_text`, as it was printed;
 - what it decided: `decision` (`action`, `lower_pct` and `upper_pct` for an entry, `next`), the `note` and the `reasoning`;
 - what it expected: `expect`, a band of prices (`low_pct` to `high_pct`, in percent from the price at the look) it expects price to stay within until its next look, how sure it is (`confidence`, 0 to 1), and the expectation in words (`text`). `decide` takes them as `--expect-low`, `--expect-high`, `--expect-confidence` and `--expect`;
-- what it read: `shown`, the peers' records handed to it at this look, and `stance`: `own` (decided without regard to them), `copy`, `adapt` or `depart`, `toward` a peer (`--stance`, `--toward`). A look that handed over peers' records refuses a decision without a stance. The reasoning says why.
+- what it read: `shown`, the peers' records handed to it at this look, and `stance`: `own` (decided without regard to them), `copy`, `adapt` or `depart`, `toward` a peer (`--stance`, `--toward`). A look that handed over peers' records refuses a decision without a stance. The reasoning says why. `agent decide` refuses `--toward` with `own`; the Codex runner drops a peer its decider names beside `own` rather than refusing the response, since the schema makes it fill the field.
 
 Other kinds share the schema and the rule below: `eval`, from the scorer; `ask` and `answer`, on a forward or live panel's board; and once built, `strategy` (the rules an agent says it follows, rewritten when it changes them) and `review`.
 
