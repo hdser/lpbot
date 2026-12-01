@@ -15,7 +15,8 @@ use lpbot_venues::uniswap_v3::tick_math::get_sqrt_ratio_at_tick;
 use crate::agent::{AgentAction, AgentDecision, AgentPlan};
 use crate::engine::{
     after_protocol, diluted_fee_growth, run, share_of, thinnest_liquidity, to_f64, Dollar,
-    FollowSpan, GasModel, MoveDirection, Output, Policy, Regime, Settings, Shape, SimError, Token,
+    FollowSpan, GasModel, MoveDirection, Output, Place, Policy, Regime, Settings, Shape, SimError,
+    Token,
 };
 
 const T0: u64 = 1_800_000_000;
@@ -135,6 +136,7 @@ fn settings(rule: FixedRule) -> Settings {
         after_round_trips: None,
         cooldown: None,
         reposition: true,
+        place: Place::Zone,
         after_move_ticks: None,
         move_window: 4 * HOUR,
         move_direction: MoveDirection::Any,
@@ -449,6 +451,35 @@ fn time_in_range_is_counted_block_by_block() {
     assert_eq!(s.seconds_in_range, 3 * HOUR);
     assert_eq!(s.seconds_out_of_range, 3 * HOUR, "open six hours in all");
     assert_eq!(s.seconds_flat, 2 * HOUR, "before the entry");
+}
+
+#[test]
+fn a_range_next_to_the_price_goes_in_whether_or_not_price_crossed_it() {
+    // Price sits between ticks 5 and 6 for three days: the range below it,
+    // (-20, 0), is never crossed.
+    let targets: Vec<i32> = (0..72).map(|i| 5 + i % 2).collect();
+    let (snapshot, events) = history(&targets);
+    let once = |place| Settings {
+        max_hold: Some(2 * HOUR),
+        cooldown: Some(2 * DAY),
+        place,
+        ..settings(FixedRule::Wait)
+    };
+    // The zone choice goes in at the start, before there is history to
+    // rank on, and then stays out: nothing below the price was crossed.
+    let zone = run(snapshot.clone(), &events, &once(Place::Zone)).unwrap();
+    assert_eq!(zone.campaigns.len(), 1);
+    // Next to the price, it goes in again once the cooldown is over.
+    let nearest = run(snapshot, &events, &once(Place::Nearest)).unwrap();
+    assert_eq!(nearest.campaigns.len(), 2);
+    assert_eq!(
+        (
+            nearest.campaigns[1].tick_lower,
+            nearest.campaigns[1].tick_upper
+        ),
+        (-20, 0)
+    );
+    assert_conserved(&nearest);
 }
 
 #[test]

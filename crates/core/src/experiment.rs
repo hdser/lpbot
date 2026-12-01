@@ -303,6 +303,7 @@ pub const OPTIONAL_SETTINGS: &[(&str, &[&str])] = &[
             "band_max",
         ],
     ),
+    ("entry.place", &[]),
     ("exit.trend_min_pct", &[]),
     ("exit.trend_max_pct", &[]),
     ("agent.mandate", &[]),

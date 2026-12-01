@@ -19,8 +19,8 @@ use lpbot_data::store::EventStore;
 use lpbot_risk::LossLimit;
 use lpbot_sim::agent::{AgentAction, AgentDecision, AgentPlan};
 use lpbot_sim::engine::{
-    self, decision_scores, Dollar, FollowSpan, GasModel, MoveDirection, Output, Policy, Regime,
-    Settings, Shape, Token, DEFAULT_SIGNAL_STEP,
+    self, decision_scores, Dollar, FollowSpan, GasModel, MoveDirection, Output, Place, Policy,
+    Regime, Settings, Shape, Token, DEFAULT_SIGNAL_STEP,
 };
 use lpbot_sim::tables::{write_run, PoolRankRow, RunInfo};
 use lpbot_strategy::adaptive::{AdaptiveParams, Conditioning};
@@ -681,6 +681,23 @@ fn pinned_conditioning(strategy: &StrategyConfig) -> Result<Option<Conditioning>
     }
 }
 
+/// Where a one-sided campaign goes in (`entry.place`): `zone`, the zone
+/// choice (the default when left out or null), or `nearest`, the range next
+/// to the price whether or not price has crossed it lately.
+pub fn place(strategy: &StrategyConfig) -> Result<Place> {
+    match lookup(&strategy.extra, &["entry", "place"]) {
+        None | Some(Value::Null) => Ok(Place::Zone),
+        Some(value) => match value.as_str() {
+            Some("zone") => Ok(Place::Zone),
+            Some("nearest") => Ok(Place::Nearest),
+            _ => bail!(
+                "entry.place must be zone (the range crossed most among those crossed lately, \
+                 the default) or nearest (the range next to the price, crossed or not)"
+            ),
+        },
+    }
+}
+
 /// How long each patience decision is scored against the options not
 /// taken (`patience.score_horizon`): a duration, or left out, null or
 /// `off`, which scores nothing.
@@ -1044,6 +1061,7 @@ fn settings(
         reposition: lookup(&strategy.extra, &["entry", "reposition"])
             .and_then(Value::as_bool)
             .unwrap_or(true),
+        place: place(strategy)?,
         after_move_ticks: number(&strategy.extra, &["entry", "after_move_pct"]).map(pct_to_ticks),
         move_window: duration(&strategy.extra, &["entry", "move_window"], 4 * 3_600)?,
         move_direction: move_direction(strategy)?,
@@ -1756,6 +1774,26 @@ pub(crate) mod tests {
 
     fn day(text: &str) -> Day {
         text.parse().unwrap()
+    }
+
+    #[test]
+    fn an_entry_is_placed_by_the_zone_choice_unless_told_nearest() {
+        assert_eq!(place(&strategy(BASE)).unwrap(), Place::Zone);
+        for (yaml, want) in [
+            ("entry: { place: null }", Place::Zone),
+            ("entry: { place: zone }", Place::Zone),
+            ("entry: { place: nearest }", Place::Nearest),
+        ] {
+            assert_eq!(
+                place(&strategy(&format!("{BASE}{yaml}\n"))).unwrap(),
+                want,
+                "{yaml}"
+            );
+        }
+        let err = place(&strategy(&format!("{BASE}entry: {{ place: wing }}\n")))
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("zone") && err.contains("nearest"), "{err}");
     }
 
     #[test]

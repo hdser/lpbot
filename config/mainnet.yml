@@ -88,6 +88,7 @@ strategies:
     #   band_window: 30d               # how far back the band of lowest and highest price looks
     #   band_min: null                 # where price sits in the band, 0 (its low) to 1 (its high): at least here
     #   band_max: null                 # and at most here
+    # entry.place: (optional)          # where a one-sided entry goes: zone (the range crossed most among those crossed lately; the default) | nearest (next to the price, crossed or not)
     patience:
       mode: adaptive                 # or a fixed rule: wait | flip | close
       decide_every: 1h

@@ -1,0 +1,31 @@
+# E7, the around-the-price arm (docs/PANOPTIC.md), on USDC/WETH 0.3%, April 2023 to
+# November 2026: Panoptic's short straddle, a range centred on the price at a
+# month's tenor (width_vol_multiple 17.5 of the week's volatility, about
+# +32%/-24% at 60% a year), in dollars or in ETH, entered at any look, left
+# where it was placed, and closed after seven or thirty days, the calendar
+# roll, then placed again around the price. Their own year of these had a
+# Sharpe ratio near zero; our ranges around the price, up to about four days'
+# tenor, lost everywhere. Gas at each block's own price. Expands into 4 runs.
+#
+#   cargo run --release -p lpbot -- run experiments/e7-around-usdc-weth-03.yml --results-dir runs/e7
+
+experiment: e7-around-usdc-weth-03
+base: config/mainnet.yml
+mode: backtest
+window: { from: 2023-04-01, to: 2026-11-30 }
+run: { capital_usd: 10000, loss_limit_pct: 50, autonomy: auto }
+strategy: eth-zone-roundtrip
+sweep:
+  pool: ["0x8ad599c3A0ff1De082011EFDDc58f1908eb6e6D8"]   # USDC/WETH 0.3%
+  value_token: [USDC, WETH]
+  capital_share: [1.0]
+  signal_step: [15m]
+  entry.check_every: [15m]
+  entry.min_gas_multiple: [100]
+  patience.mode: [wait]
+  entry.shape: [around_price]
+  entry.width_ticks: [600]
+  entry.width_vol_multiple: [17.5]
+  entry.vol_window: [7d]
+  entry.reposition: [false]
+  exit.max_hold: [7d, 30d]

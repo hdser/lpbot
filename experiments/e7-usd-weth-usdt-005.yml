@@ -1,0 +1,40 @@
+# E7, week-to-month tenors (docs/PANOPTIC.md), on WETH/USDT 0.05%, April 2023 to
+# November 2026: dollars, a range below the price: a short put, paid in fees for buying ETH lower.
+# The range is sized from the week's volatility at a day's, a week's or a
+# month's tenor (width_vol_multiple 3.2, 8.4 and 17.5: about 1,000, 2,650 and
+# 5,500 ticks at 60% a year), placed next to the price whether or not price
+# crossed it lately (`entry.place: nearest`; the zone choice keeps ranges this
+# wide out), and left there;
+# entered at any look or only after ETH fell 3% within four hours (the side
+# that bets the move stalls); out on the first round trip back into the
+# value token, or after seven or thirty days, the calendar roll. Gas at each
+# block's own price. Expands into 12 runs; score with
+# `lpbot select walk-forward --results-dir runs/e7 --experiment e7-usd`.
+#
+#   cargo run --release -p lpbot -- run experiments/e7-usd-weth-usdt-005.yml --results-dir runs/e7
+
+experiment: e7-usd-weth-usdt-005
+base: config/mainnet.yml
+mode: backtest
+window: { from: 2023-04-01, to: 2026-11-30 }
+run: { capital_usd: 10000, loss_limit_pct: 50, autonomy: auto }
+strategy: eth-zone-roundtrip
+sweep:
+  pool: ["0x11b815efB8f581194ae79006d24E0d814B7697F6"]   # WETH/USDT 0.05%
+  value_token: [USDT]
+  capital_share: [1.0]
+  signal_step: [15m]
+  entry.check_every: [15m]
+  entry.min_gas_multiple: [100]
+  patience.mode: [wait]
+  entry.shape: [one_sided]
+  entry.place: [nearest]
+  entry.width_ticks: [600]
+  entry.width_vol_multiple: [3.2, 8.4, 17.5]
+  entry.vol_window: [7d]
+  entry.move_direction: [down]
+  entry.after_move_pct: [null, 3]
+  entry.move_window: [4h]
+  entry.reposition: [false]
+  exit.after_round_trips: [1]
+  exit.max_hold: [7d, 30d]
