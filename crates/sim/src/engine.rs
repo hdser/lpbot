@@ -215,6 +215,21 @@ pub enum Shape {
     AroundPrice,
 }
 
+/// Where a one-sided campaign goes in (`entry.place`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Place {
+    /// The zone choice: among the ranges on the entry side, the one crossed
+    /// most on the long lookback of those crossed on the short one
+    /// (`lpbot_strategy::zone_round_trip::choose_zone`).
+    #[default]
+    Zone,
+    /// The range next to the price on the entry side, whether or not price
+    /// has crossed it lately, the way an option seller places a strike. A
+    /// range a week or a month of volatility wide is seldom crossed in a
+    /// week, so the zone choice keeps such ranges out (`docs/PANOPTIC.md`).
+    Nearest,
+}
+
 impl Shape {
     /// The name used in the config and the result tables.
     pub fn name(self) -> &'static str {
@@ -427,6 +442,9 @@ pub struct Settings {
     /// default). Off, it stays where it was placed until an exit takes it
     /// out.
     pub reposition: bool,
+    /// Where a one-sided campaign goes in: the zone choice, or the range
+    /// next to the price (`entry.place`).
+    pub place: Place,
     /// Entry signal: a campaign starts only once price has moved at least
     /// this many ticks over the last `move_window` seconds, in
     /// `move_direction`. `None`: no signal.
@@ -2211,7 +2229,8 @@ impl<'a> Engine<'a> {
     /// The range to enter now. Around the price there is one, the range
     /// centred on it; with history, it must have been crossed at least
     /// `min_passes_per_day` times a day on the long lookback. One-sided,
-    /// the zone choice among the ranges on the entry side.
+    /// the zone choice among the ranges on the entry side, or with
+    /// `Place::Nearest` the range next to the price.
     fn best_entry(&mut self, now: u64) -> Option<(Tick, Tick)> {
         if self.s.shape == Shape::AroundPrice {
             let width = self.width_now(now);
@@ -2228,6 +2247,9 @@ impl<'a> Engine<'a> {
             self.side(),
             self.s.max_gap,
         );
+        if self.s.place == Place::Nearest {
+            return candidates.first().copied();
+        }
         let scores: Vec<ZoneScore> = candidates
             .iter()
             .map(|&(lower, upper)| self.score(lower, upper, now))

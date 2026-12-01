@@ -161,7 +161,9 @@ No decision reads them. Built on 1 December 2026, as the columns listed in `docs
 
 **Idea.** Panoptic's strategies sit at tenors of a week to a month. Ours stopped at about a day and a half (one-sided) or four days (around the price).
 
-**Build.** None. `width_vol_multiple` already sets a width from the day's volatility, so a tenor is a multiple: 8.4 for a week and 17.5 for a month (the table above).
+**Build.** `width_vol_multiple` already sets a width from the day's volatility, so a tenor is a multiple: 8.4 for a week and 17.5 for a month (the table above).
+
+What was missing is a placement. The zone choice enters only a range price has crossed within the short lookback, and a range that wide is seldom crossed within a week. In a first timing run, a week-wide range on USDC/WETH 0.05% made three campaigns in 3.7 years. `entry.place: nearest` places the range next to the price whether or not it was crossed, which is how an option seller places a strike.
 
 **Test.**
 - One-sided, with `width_vol_multiple` 3.2, 8.4 and 17.5 and `entry.vol_window` 7d. A week's volatility is steadier than a day's for a tenor that long.

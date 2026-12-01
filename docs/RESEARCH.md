@@ -2,6 +2,64 @@
 
 What backtests on real history have shown, newest first. Each entry names the experiment files, so every figure can be rerun: `cargo run --release -p lpbot -- run <file>`, then `lpbot load-results` to see the runs in Grafana. All results here are in-sample unless an entry says otherwise.
 
+## 1 December 2026: week-to-month tenors (E7), out of sample
+
+**The question.** Panoptic reads a range as a short option whose width is its tenor (`docs/PANOPTIC.md`). Every width we had tried was a tenor under about four days, and theirs run a week to a month. Do longer tenors make one-sided liquidity pay?
+
+**The test.** The `e7-*` experiments, 112 runs:
+- **Pools:** USDC/WETH and WETH/USDT at 0.05% and 0.3%, April 2023 to November 2026, on the store from 2023 (44 months).
+- **Money:** $10,000 a run with a 50% loss limit, gas at each block's price.
+- **Ranges:** sized from the week's volatility at a day's, a week's or a month's tenor (`width_vol_multiple` 3.2, 8.4, 17.5).
+- **Placement:** next to the price (`entry.place: nearest`, new: the zone choice keeps ranges this wide out) and left there.
+- **Entry:** at any look, or only after a 3% move in four hours on the side that bets it stalls.
+- **Exit:** on the first round trip, or after 7 or 30 days, the calendar roll.
+- **Arms:**
+  - One-sided in dollars below the price (a short put) and in ETH above it (a short call), 48 runs each.
+  - A month-wide range around the price (Panoptic's short straddle) in both, 16 runs.
+
+ETH ended the window about 9% below where it began, by way of $4,000 and back.
+
+**In sample, dollars below the price** (result over the window in dollars; any look / after a 3% fall):
+
+| Tenor, roll | USDC/WETH 0.05% | USDC/WETH 0.3% | WETH/USDT 0.05% | WETH/USDT 0.3% | Average |
+| --- | --- | --- | --- | --- | --- |
+| Day, 7 days | −53.9 / −33.6 | −53.5 / −19.4 | −52.6 / −37.7 | −51.7 / −13.2 | −52.9 / −26.0 |
+| Day, 30 days | −18.4 / −14.6 | −28.0 / +2.0 | +8.4 / −29.0 | −34.1 / +22.6 | −18.0 / −4.8 |
+| Week, 7 days | −27.5 / −20.0 | −52.1 / −6.8 | −25.2 / −29.8 | −30.3 / −0.4 | −33.8 / −14.3 |
+| Week, 30 days | −20.8 / −26.1 | −30.4 / +17.6 | −39.2 / −25.7 | −25.7 / −3.3 | −29.0 / −9.4 |
+| Month, 7 days | −21.8 / −20.0 | −36.3 / −12.0 | −28.0 / −21.9 | −25.2 / −16.8 | −27.8 / −17.7 |
+| Month, 30 days | −3.2 / −4.7 | +13.2 / +44.1 | −11.1 / −6.3 | −16.2 / +8.7 | −4.3 / +10.5 |
+
+- **Longer tenors and the 30-day roll lost less.** The month tenor with the 30-day roll was the least bad, and its +10.5% after a fall rests on one pool: USDC/WETH 0.3% made +44.1% with a 9% drawdown, where the same rule on the 0.05% pool of the same pair lost 4.7%.
+- **Fees against price.** Over the window:
+  - Day-tenor ranges rolled monthly earned 1.4 to 2.1 times their capital in fees and gave about as much back to price.
+  - Month-tenor ranges earned about 40% of it and lost about 36% to price.
+
+  This is the short option of `docs/PANOPTIC.md`: a small net between two large numbers, smaller as the range widens.
+- **7-day rolls paid 23% to 39% of capital in gas** over about 100 to 190 campaigns.
+- **ETH above the price lost in every one of its 48 runs.** The month tenor with the 30-day roll was the least bad, at −6% to −21% in ETH.
+- **Around the price, at a month's tenor, lost 29% to 53% in dollars and 16% to 51% in ETH.** Fees over the window ran to 0.9 to 1.3 times the capital, and price took more. Panoptic's own year of short straddles had a Sharpe ratio near zero. Here, over 44 months with gas, it lost.
+
+**Out of sample** (`lpbot select walk-forward --results-dir runs/e7`, months of 30 days, scored on the last 38, the first six only fitted on):
+
+- **Choosing the tenor for all four pools at once** (`--by entry.width_vol_multiple --across-pools`, dollars): no way of choosing held up.
+  - The best of the last three months lost 22.7%, the best of the last six 15.0%, and the best so far 24.1%.
+  - The average tenor lost 13.0%.
+  - The month tenor was best with hindsight, and it still lost 6.8%.
+- **Choosing the roll or the entry** the same way: nothing held up either, at −3.8% to −12.6%.
+- **Choosing among single runs pool by pool:** 7 of 12 ways held up, but not on the same pool or the same settings.
+  - On USDC/WETH 0.3%, where the best run with hindsight made +42.9%, every way of choosing lost 16% to 33%.
+  - On WETH/USDT 0.3% the best of the last three months made +77%. That is more than any single run made, because a pick switches runs at no cost.
+
+  As in the regime round, choosing among single runs is noise.
+- **ETH above the price:** the average tenor lost 35% in ETH, and the best with hindsight lost 21%. **Around the price:** nothing to choose and nothing above zero.
+
+**What follows.**
+
+- **Nothing from E7 goes forward.** Longer tenors make the loss smaller, not a gain. The one strong result (USDC/WETH 0.3%, month, after a fall) cannot be chosen in advance.
+- **E8 (wings by delta) would mostly place these same ranges further from the price.** On this evidence, cut it to a small check of the month tenor at 10 and 20 delta on the 0.3% pools, or drop it.
+- **With the E6 diagnostics merged**, rerun the regime family, the one choice that held up out of sample (27 November). Then read whether its campaigns win on fees or on price.
+
 ## 30 November 2026: conditioned odds and scored decisions (E4, E5), the patience decision out of sample
 
 **The question.** Two gaps of Phase 2 had been built and run only on simulated data. Does counting the odds of a return only from starting points like the present one, as far from the range and away as long (`patience.conditioning`), make the adaptive patience decision beat always waiting out of sample (E4)? And a day after each decision, how often was the option taken the best of the three (E5)?
