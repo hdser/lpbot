@@ -374,7 +374,7 @@ How a run works:
 
 All of these are the fixed starting point the calibrator has to beat, not tuned choices.
 
-**Outputs per run.** Per campaign and in total, counted in the value token: amount in, amount out, fees, days held, passes completed, time spent beyond the range, gas and swap cost. Each run is compared with simply holding the value token. Every run is also counted in dollars, with the pool's dollar stable at one dollar: its capital at the pool price when trading starts and when it ends, the result in dollars, and what simply holding the value token did in dollars (the price change for ETH, nothing for a stable); the series carries the value and the hold line in dollars hour by hour. An arbitrage-loss figure is available as an optional diagnostic.
+**Outputs per run.** Per campaign and in total, counted in the value token: amount in, amount out, fees, days held, passes completed, time spent beyond the range, gas and swap cost. Each run is compared with simply holding the value token. Every run is also counted in dollars, with the pool's dollar stable at one dollar: its capital at the pool price when trading starts and when it ends, the result in dollars, and what simply holding the value token did in dollars (the price change for ETH, nothing for a stable); the series carries the value and the hold line in dollars hour by hour. Each campaign's result is split into fees and what price did, with the volatilities, the range's tenor and a delta-hedged counterfactual beside it ("The campaign diagnostics", below). What price took from the hedged position, `price_result + delta_hedge_pnl`, is the arbitrage-loss figure (with the swaps' costs in it), as a diagnostic only.
 
 **Calibration, not hand-tuning.** A calibrator reruns the simulator on a schedule across the search space of settings: zone ranking weights, width, fee tier, entry shape and patience margins. It fits on one window and scores on the next. A setting is promoted to simulation mode only if it beats both the one currently running and the fixed-rule baselines on the scoring window. The first version calibrates the patience decision only: 18 combinations of horizon, margin and credit per fold, the adaptive decision shipping only if its out-of-sample results, summed over the folds, beat every fixed rule. Width and fee tier are compared by sweeping them in the experiment file. Running it on a schedule and promoting into simulation mode come with paper mode. Simulation mode (`paper` in the config) then runs it on live data before any capital follows.
 
@@ -1022,13 +1022,27 @@ A sweep may only set a setting the strategy already has in the base config; a mi
 | Table | One row per | Holds |
 | --- | --- | --- |
 | `runs` | Run | Config hash, code version, mode, window, run inputs, entry shape, headline results in the value token and in dollars, start and end price |
-| `campaigns` | Campaign | Pool, zone, width, fee tier, entry shape, entry and exit, amount in and out, fees, days held, passes, flips, moves around the price, time beyond the range |
+| `campaigns` | Campaign | Pool, zone, width, fee tier, entry shape, entry and exit, amount in and out, fees, days held, passes, flips, moves around the price, time beyond the range and in it; and the diagnostics that read it as a short option (below) |
 | `decisions` | Patience decision | The three options with their expected results, the choice, the odds of a return waiting was counted with (`wait_odds`, `odds_samples`, `odds_basis`), and, with `patience.score_horizon`, what each option did over it (`score_horizon`, `result_wait`, `result_flip`, `result_close`) |
 | `series` | Run and time step | Price, the range as prices, position value and value if held in the value token and in dollars, cumulative fees, in or out of range |
 | `pool_rank` | Pool and refresh | Fee, volume, in-range liquidity, implied volatility |
 | `zone_map` | Pool, zone and lookback | Passes per day, time in range, return odds |
 
-Tables are written as Parquet per run, as `<results>/<table>/<run id>.parquet` with a `run_id` column in every table, and loaded into Postgres for viewing, with the time series thinned for display. Full resolution stays in Parquet.
+**The campaign diagnostics.** Each campaign also carries how Panoptic would read it, as a short option (`docs/PANOPTIC.md`, E6 in `docs/PLAN.md`). They are figures for the results only: no strategy, gate or decision reads them, in any mode. Amounts are in whole value tokens; volatilities are standard deviations of the log price (a volatility per day times √365 is one a year).
+
+| Column | What it holds |
+| --- | --- |
+| `price_result` | `result - fees + gas`: what price and swaps did to the campaign against holding the value token, so `price_result + fees - gas = result` |
+| `theta_share` | Theta dominance, `fees / (fees + abs(price_result))`; empty when both are zero |
+| `entry_vol_per_day` | The realized volatility per day when it opened, the one `entry.width_vol_multiple` sizes ranges by: the same function, over `entry.vol_window` in steps of `signal_step`; empty without the history to measure it |
+| `campaign_vol_per_day` | The realized volatility per day of the pool price from open to close, in steps of `signal_step`; empty with fewer than two changes from one step to the next |
+| `entry_zone_iv` | The fee-implied volatility, a year, of the range it opened in, when it opened: the zone map's per-zone figure over the longest zone lookback; empty when price was never inside the range then |
+| `tenor_days` | The tenor of the option its first range matches, `T = (2π / σ²) · ((√r − 1) / (√r + 1))²` with `r = 1.0001^(width / 2)` and `σ = entry_vol_per_day` (`lpbot_core::metrics::tenor_days`); empty without `σ` |
+| `delta_hedge_pnl` | The delta-hedged counterfactual: what a short of the other token as large as the position holds of it made, sized from the position's liquidity at the pool price (exact v3 amounts) when it opens and again at each `signal_step`, with no borrowing or swap cost; `result + delta_hedge_pnl` is what a perfectly hedged campaign would have made. With a dollar value token it is a short of ETH (it gains when ETH falls); with ETH as the value token, a short of the dollars the position holds (it gains when ETH rises). Uncollected fees and the few units held outside the range are not hedged |
+
+The cost of hedging a range's delta is the arbitrage loss in other units, and the fee-implied against the realized volatility is the same break-even: both stay out of decision logic (`CLAUDE.md`) and appear here as diagnostics. The time a campaign spent in its range is `seconds_in_range`.
+
+Tables are written as Parquet per run, as `<results>/<table>/<run id>.parquet` with a `run_id` column in every table, and loaded into Postgres for viewing, with the time series thinned for display. Full resolution stays in Parquet. A load adds any column a table has gained (`ALTER TABLE ... ADD COLUMN IF NOT EXISTS`) before it copies the rows, so a database holding runs from before a column existed takes the new runs, its older rows empty there; `deploy/postgres/schema.sql` does the same for a database without runs.
 
 **What every pool writes.** Two more tables describe the pools themselves rather than a run: `lpbot pool-stats` replays each pool's stored history through the replica and samples it on a fixed clock. They are keyed by pool, written as `<results>/<table>/<pool address>.parquet`, and loaded with the run tables; loading a pool again replaces its rows.
 

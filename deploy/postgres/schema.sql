@@ -73,6 +73,13 @@ ALTER TABLE campaigns ADD COLUMN IF NOT EXISTS recentres bigint;
 ALTER TABLE campaigns ADD COLUMN IF NOT EXISTS seconds_held bigint;
 ALTER TABLE campaigns ADD COLUMN IF NOT EXISTS seconds_beyond bigint;
 ALTER TABLE campaigns ADD COLUMN IF NOT EXISTS seconds_in_range bigint;
+ALTER TABLE campaigns ADD COLUMN IF NOT EXISTS price_result double precision;
+ALTER TABLE campaigns ADD COLUMN IF NOT EXISTS theta_share double precision;
+ALTER TABLE campaigns ADD COLUMN IF NOT EXISTS entry_vol_per_day double precision;
+ALTER TABLE campaigns ADD COLUMN IF NOT EXISTS campaign_vol_per_day double precision;
+ALTER TABLE campaigns ADD COLUMN IF NOT EXISTS entry_zone_iv double precision;
+ALTER TABLE campaigns ADD COLUMN IF NOT EXISTS tenor_days double precision;
+ALTER TABLE campaigns ADD COLUMN IF NOT EXISTS delta_hedge_pnl double precision;
 CREATE INDEX IF NOT EXISTS campaigns_run_id ON campaigns (run_id);
 
 CREATE TABLE IF NOT EXISTS decisions (run_id text NOT NULL);

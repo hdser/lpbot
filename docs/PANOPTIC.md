@@ -51,13 +51,13 @@ Read on 1 December 2026:
 | "LP = −put" | A range below the price funded in the quote token is a short put. A range above the price funded in the asset is a short call (covered). Both buy the volatile token as price falls and sell it as it rises | `entry.shape: one_sided`. With `value_token` a dollar, entries below the price are short puts. With `value_token: WETH`, entries above it are short calls |
 | Streamia | The premium a buyer of a Panoptic option pays: the fees the range would have earned while price is inside it. Sellers get it times a spread multiplier (1 to 3.25 in V1, rising with the share of the range bought) | The campaign's fees, exact from the replica's fee growth |
 | Strike and width | The strike is √(lower·upper), the range's middle in log price. `r` is √(upper/lower), so the range is strike/r to strike·r | `entry.width_ticks`, or `entry.width_vol_multiple` times the day's volatility |
-| Timescale | The tenor of the European option the range matches: T = (2π/σ²)·((√r − 1)/(√r + 1))² ([LPing vs selling options](https://panoptic.xyz/research/uniswap_vs_panoptic)). Shown as a table at 50% volatility: an hour is about ±1%, a day ±4%, a week ±13%, a month ±27% ([timescales](https://panoptic.xyz/research/timescales-in-panoptic)) | Not computed. The section below converts our widths |
+| Timescale | The tenor of the European option the range matches: T = (2π/σ²)·((√r − 1)/(√r + 1))² ([LPing vs selling options](https://panoptic.xyz/research/uniswap_vs_panoptic)). Shown as a table at 50% volatility: an hour is about ±1%, a day ±4%, a week ±13%, a month ±27% ([timescales](https://panoptic.xyz/research/timescales-in-panoptic)) | Each campaign's `tenor_days`, at the volatility at entry (E6). The section below converts our widths |
 | Fee-implied volatility | 2·fee·√(volume / liquidity within one tick spacing) ([new formulation](https://panoptic.xyz/research/new-formulation-implied-volatility)) | The ranking metric, at the price and per zone. The same formula |
-| Implied against realised | "LPs are paid when IV exceeds RV". Good pools sit below the IV = RV line and bad ones above it ([good and bad pools](https://panoptic.xyz/research/uniswap-options-lp-analysis)) | Not used: see "Constraints" |
-| Theta dominance | fees / (fees + \|price P&L\|) per day. ENS made 466% in fees against −371% from price, UNI 309% against −332% | Not computed. Campaigns record fees and result, not this split |
+| Implied against realised | "LPs are paid when IV exceeds RV". Good pools sit below the IV = RV line and bad ones above it ([good and bad pools](https://panoptic.xyz/research/uniswap-options-lp-analysis)) | Recorded, not used: each campaign's `entry_zone_iv` beside `entry_vol_per_day` and `campaign_vol_per_day` (E6). See "Constraints" |
+| Theta dominance | fees / (fees + \|price P&L\|) per day. ENS made 466% in fees against −371% from price, UNI 309% against −332% | Each campaign's `theta_share`, over its life, beside `price_result` (E6) |
 | Rolls | Close and reopen around the price daily, weekly or monthly | No calendar roll. The patience rule decides about a range price has left, and always-wait ships |
 | Hedges | A loan (borrow the asset and sell it), a put spread (buy a lower put), a calendar (buy a same-strike put of another width), a short straddle (sell the call too) ([hedge](https://panoptic.xyz/docs/product/uniswap-lps/hedge)) | `Intent::Hedge` and the "hedged variant" are designed (`docs/DESIGN.md`, "Strategy framework"), not built |
-| Delta | An option's delta. Sellers are told to sell near the money, and the research sells 10, 15 and 30 delta wings | Not computed. A campaign's token split carries the same information |
+| Delta | An option's delta. Sellers are told to sell near the money, and the research sells 10, 15 and 30 delta wings | Not computed as an option's delta. A campaign's token split carries the same information, and `delta_hedge_pnl` scores a short of it (E6) |
 
 ### Our widths as tenors
 
@@ -151,7 +151,7 @@ Each item names the experiment it becomes (`docs/PLAN.md`, "The evidence track")
 - the time it spent in range;
 - the cost of hedging its delta at a set interval: a replay of the campaign's own token amounts, diagnostic only.
 
-No decision reads them.
+No decision reads them. Built on 1 December 2026, as the columns listed in `docs/DESIGN.md`, "The campaign diagnostics".
 
 **Test.** Rerun the round-4 families and the fixed rules on the store from 2023. Read whether winners and losers differ by tenor or by implied against realised volatility.
 
