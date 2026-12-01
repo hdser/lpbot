@@ -404,7 +404,12 @@ shared process locks, released before waiting for a future look. Old CLI jobs
 must drain naturally before those locks can protect a deployment. The
 coordinator itself exits once a rebuild replaces the binary it started from,
 and the service starts it again on the new one; a process left on the old
-binary cannot start jobs.
+binary cannot start jobs. A resource gate that is not met (load, disk, CPU
+temperature, the store's lock, an old job still running) puts work off and is
+never an error: at start the coordinator waits it out holding its lock,
+instead of exiting and leaving its agents without a scheduler, and at a due
+look it records why it puts the look off (`deferred` in its state), which the
+supervisor shows beside `due` or `late`.
 
 The coordinator records unchanged structured fields through `agent decide`,
 checking the exact pending look, its information boundary and freshness under

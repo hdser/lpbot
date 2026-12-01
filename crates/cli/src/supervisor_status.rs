@@ -136,6 +136,9 @@ pub struct Facts {
     /// The runner's phase, when the runner has stopped the agent.
     pub stopped: Option<String>,
     pub runner_error: Option<String>,
+    /// Why the runner puts the agent's due look off, while it does: a
+    /// resource gate, never an error.
+    pub runner_deferred: Option<String>,
     /// Whether a runner's ownership fence is beside the decisions.
     pub owned: bool,
     pub scheduler: Scheduler,
@@ -251,6 +254,12 @@ pub fn classify(f: &Facts) -> (State, String) {
         );
     }
     let shown = f.first_shown.map(|t| format!(", first shown {}", clock(t)));
+    let put_off = match (&f.scheduler, &f.runner_deferred) {
+        (Scheduler::Runner { process: true }, Some(reason)) => {
+            format!("; the runner puts it off ({reason})")
+        }
+        _ => String::new(),
+    };
     if over <= f.grace {
         return if shown.is_some() || f.busy {
             (
@@ -263,7 +272,10 @@ pub fn classify(f: &Facts) -> (State, String) {
         } else {
             (
                 State::Due,
-                format!("look {look} is due since {due} ({} ago)", span(over)),
+                format!(
+                    "look {look} is due since {due} ({} ago){put_off}",
+                    span(over)
+                ),
             )
         };
     }
@@ -279,7 +291,7 @@ pub fn classify(f: &Facts) -> (State, String) {
     (
         State::Late,
         format!(
-            "late by {}: look {look} was due at {due}{how}{wake}",
+            "late by {}: look {look} was due at {due}{how}{wake}{put_off}",
             span(over)
         ),
     )
@@ -613,6 +625,7 @@ fn row(
     // The runner's own view of the agent.
     let mut stopped = None;
     let mut runner_error = None;
+    let mut runner_deferred = None;
     let state_file = found.listed.as_ref().and_then(|l| l.runner_state.clone());
     if let Some(state) = state_file
         .as_ref()
@@ -630,6 +643,7 @@ fn row(
         }
         runner_error = agent["error"].as_str().map(str::to_string);
         row.last_error = runner_error.clone();
+        runner_deferred = agent["deferred"].as_str().map(str::to_string);
     }
 
     // Its processes.
@@ -712,6 +726,7 @@ fn row(
         read_error,
         stopped,
         runner_error,
+        runner_deferred,
         owned,
         scheduler,
         due,

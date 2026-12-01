@@ -780,3 +780,100 @@ fn a_binary_a_rebuild_replaced_is_noticed_and_an_untouched_one_is_not() {
     // A runner that could not tell its binary when it started never exits for it.
     assert!(!replaced(&binary, None));
 }
+
+#[test]
+fn a_deferral_is_told_apart_from_an_error_by_its_type_not_its_words() {
+    let error = deferred("server load 4.19 exceeds resource gate");
+    assert_eq!(
+        format!("{error:#}"),
+        "deferred: server load 4.19 exceeds resource gate"
+    );
+    assert_eq!(
+        deferral(&error).as_deref(),
+        Some("server load 4.19 exceeds resource gate")
+    );
+    let wrapped = deferred("the store's lock is busy").context("cycle for solo");
+    assert_eq!(
+        deferral(&wrapped).as_deref(),
+        Some("the store's lock is busy")
+    );
+    assert!(deferral(&anyhow!("deferred: only in its words")).is_none());
+}
+
+#[test]
+fn a_look_put_off_is_recorded_as_put_off_and_leaves_the_last_error() {
+    let mut state = AgentState::default();
+    record_cycle_result(
+        &mut state,
+        &Err(deferred("server load 5.00 exceeds resource gate")),
+    );
+    assert_eq!(
+        state.deferred.as_deref(),
+        Some("server load 5.00 exceeds resource gate")
+    );
+    assert_eq!(state.error, None);
+    assert_eq!(state.phase, "deferred");
+    record_cycle_result(&mut state, &Err(anyhow!("agent next failed")));
+    assert_eq!(state.error.as_deref(), Some("agent next failed"));
+    assert_eq!(state.deferred, None);
+    // Put off again: nothing was tried, so the error stays.
+    record_cycle_result(&mut state, &Err(deferred("the store's lock is busy")));
+    assert_eq!(state.error.as_deref(), Some("agent next failed"));
+    assert_eq!(state.deferred.as_deref(), Some("the store's lock is busy"));
+    record_cycle_result(&mut state, &Ok(()));
+    assert_eq!(state.error, None);
+    assert_eq!(state.deferred, None);
+}
+
+#[test]
+fn the_start_waits_out_deferrals_and_stops_for_an_error_or_a_rebuild() {
+    // Put off twice for one reason and once for another, then the gates clear.
+    let mut checks = vec![
+        Err(deferred("a")),
+        Err(deferred("a")),
+        Err(deferred("b")),
+        Ok(()),
+    ]
+    .into_iter();
+    let mut said = Vec::new();
+    let mut pauses = 0;
+    wait_out_deferrals(
+        || checks.next().unwrap(),
+        || false,
+        |reason| {
+            said.push(reason.to_string());
+            Ok(())
+        },
+        || pauses += 1,
+    )
+    .unwrap();
+    assert_eq!(said, ["a", "b"]);
+    assert_eq!(pauses, 3);
+
+    // Any other error ends the wait at once.
+    let mut paused = false;
+    let error = wait_out_deferrals(
+        || Err(anyhow!("cannot measure available disk")),
+        || false,
+        |_| Ok(()),
+        || paused = true,
+    )
+    .unwrap_err();
+    assert_eq!(error.to_string(), "cannot measure available disk");
+    assert!(!paused);
+
+    // A rebuild while it waits ends the wait, so the service starts the new binary.
+    let mut rounds = 0;
+    let error = wait_out_deferrals(
+        || Err(deferred("a")),
+        || {
+            rounds += 1;
+            rounds > 2
+        },
+        |_| Ok(()),
+        || {},
+    )
+    .unwrap_err();
+    assert!(error.to_string().contains("rebuilt"), "{error}");
+    assert_eq!(rounds, 3);
+}

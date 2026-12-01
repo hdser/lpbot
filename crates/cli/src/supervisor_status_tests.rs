@@ -19,6 +19,7 @@ fn facts() -> Facts {
         read_error: None,
         stopped: None,
         runner_error: None,
+        runner_deferred: None,
         owned: false,
         scheduler: Scheduler::Session { here: true },
         due: NOW + HOUR,
@@ -613,4 +614,43 @@ fn without_a_list_only_open_panels_with_decisions_show() {
     // Nothing says it runs here, and no process was seen.
     assert_eq!(a.state, "unverified", "{}", a.detail);
     assert_eq!(a.listening, None);
+}
+
+#[test]
+fn a_look_the_runner_puts_off_is_due_then_late_with_the_reason() {
+    let up = Facts {
+        owned: true,
+        scheduler: Scheduler::Runner { process: true },
+        runner_deferred: Some("an older lpbot history/agent job is still running".into()),
+        next_until: None,
+        due: NOW - 300,
+        ..facts()
+    };
+    let (s, detail) = classify(&up);
+    assert_eq!(s, State::Due);
+    assert!(
+        detail.ends_with(
+            "; the runner puts it off (an older lpbot history/agent job is still running)"
+        ),
+        "{detail}"
+    );
+    let later = Facts {
+        due: NOW - HOUR,
+        ..up.clone()
+    };
+    let (s, detail) = classify(&later);
+    assert_eq!(s, State::Late);
+    assert!(detail.contains("; the runner puts it off ("), "{detail}");
+    // Not due yet: waiting, whatever the runner puts off.
+    let ahead = Facts {
+        due: NOW + HOUR,
+        ..up.clone()
+    };
+    assert_eq!(state(&ahead), State::Waiting);
+    // With no runner process, nothing is there to put it off.
+    let down = Facts {
+        scheduler: Scheduler::Runner { process: false },
+        ..up
+    };
+    assert_eq!(state(&down), State::SchedulerDown);
 }

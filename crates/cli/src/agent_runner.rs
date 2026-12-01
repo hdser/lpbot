@@ -91,6 +91,9 @@ struct AgentState {
     phase: String,
     last_job: String,
     error: Option<String>,
+    /// Why the runner puts the agent's due look off, while it does. Not an
+    /// error: the look runs once the gate clears.
+    deferred: Option<String>,
     reviewed_day: Option<String>,
     /// Persisted before decide: reconcile canonical decisions after uncertain success.
     attempt: Option<Attempt>,
@@ -488,6 +491,62 @@ fn prerequisites(config: &Config) -> Result<()> {
     Ok(())
 }
 
+/// A resource gate the machine does not meet yet. The runner puts its work
+/// off and tries again: a deferral is never an agent's error.
+#[derive(Debug)]
+struct Deferred(String);
+
+impl std::fmt::Display for Deferred {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "deferred: {}", self.0)
+    }
+}
+
+impl std::error::Error for Deferred {}
+
+fn deferred(reason: impl Into<String>) -> anyhow::Error {
+    anyhow::Error::new(Deferred(reason.into()))
+}
+
+/// Why the error puts the runner's work off, when it is a deferral.
+fn deferral(error: &anyhow::Error) -> Option<String> {
+    error
+        .chain()
+        .find_map(|e| e.downcast_ref::<Deferred>())
+        .map(|d| d.0.clone())
+}
+
+/// Waits while a resource gate puts the runner's start off, instead of
+/// exiting: the service would only start it again 30 s later, and while no
+/// runner process is up the supervisor reports its agents' scheduler as
+/// down. `say` hears each new reason once. Any other error ends the wait,
+/// and so does a rebuild of the binary meanwhile.
+fn wait_out_deferrals(
+    mut check: impl FnMut() -> Result<()>,
+    mut rebuilt: impl FnMut() -> bool,
+    mut say: impl FnMut(&str) -> Result<()>,
+    mut pause: impl FnMut(),
+) -> Result<()> {
+    let mut last: Option<String> = None;
+    loop {
+        if rebuilt() {
+            bail!("the binary was rebuilt while this runner waited to start; exiting so the service starts the new one");
+        }
+        let error = match check() {
+            Ok(()) => return Ok(()),
+            Err(error) => error,
+        };
+        let Some(reason) = deferral(&error) else {
+            return Err(error);
+        };
+        if last.as_deref() != Some(reason.as_str()) {
+            say(&reason)?;
+            last = Some(reason);
+        }
+        pause();
+    }
+}
+
 /// Fail closed on missing Linux measurements; never use alarm flags as temperatures.
 fn resources(config: &Config, root: &Path) -> Result<()> {
     legacy_jobs()?;
@@ -497,7 +556,9 @@ fn resources(config: &Config, root: &Path) -> Result<()> {
         .ok_or_else(|| anyhow!("missing load measurement"))?
         .parse()?;
     if load > config.max_load {
-        bail!("deferred: server load {load:.2} exceeds resource gate");
+        return Err(deferred(format!(
+            "server load {load:.2} exceeds resource gate"
+        )));
     }
     let disk = Command::new("df").args(["-Pk"]).arg(root).output()?;
     if !disk.status.success() {
@@ -511,7 +572,7 @@ fn resources(config: &Config, root: &Path) -> Result<()> {
         .ok_or_else(|| anyhow!("missing disk measurement"))?
         .parse()?;
     if free / 1_048_576 < config.min_disk_gb {
-        bail!("deferred: available disk is below runner gate");
+        return Err(deferred("available disk is below runner gate"));
     }
     let mut temperatures = Vec::new();
     for entry in std::fs::read_dir("/sys/class/hwmon")? {
@@ -541,10 +602,13 @@ fn resources(config: &Config, root: &Path) -> Result<()> {
             .iter()
             .any(|t| !t.is_finite() || *t >= config.max_cpu_c)
     {
-        bail!("deferred: CPU temperature unavailable or above runner gate");
+        return Err(deferred("CPU temperature unavailable or above runner gate"));
     }
-    let _idle = agent_lock::exclusive(&root.join(".lpbot-operations.lock"), true)
-        .context("deferred: another catch-up or heavy history job is running")?;
+    let _idle = agent_lock::exclusive(&root.join(".lpbot-operations.lock"), true).map_err(|e| {
+        deferred(format!(
+            "another catch-up or heavy history job is running: {e:#}"
+        ))
+    })?;
     Ok(())
 }
 
@@ -619,7 +683,7 @@ fn legacy_jobs() -> Result<()> {
             continue;
         };
         if (exe.dev(), exe.ino()) != (current.dev(), current.ino()) {
-            bail!("deferred: an older lpbot history/agent job is still running; allow existing sessions to drain naturally before shared-lock operation");
+            return Err(deferred("an older lpbot history/agent job is still running; allow existing sessions to drain naturally before shared-lock operation"));
         }
     }
     Ok(())
@@ -1106,10 +1170,22 @@ fn reconcile(
 
 fn record_cycle_result(state: &mut AgentState, result: &Result<()>) {
     match result {
-        Ok(()) if !state.stopped => state.error = None,
-        Ok(()) => {}
+        Ok(()) => {
+            if !state.stopped {
+                state.error = None;
+            }
+            state.deferred = None;
+        }
         Err(error) => {
-            state.error = Some(format!("{error:#}"));
+            // A gate that is not met yet leaves the last error as it was:
+            // nothing was tried.
+            match deferral(error) {
+                Some(reason) => state.deferred = Some(reason),
+                None => {
+                    state.error = Some(format!("{error:#}"));
+                    state.deferred = None;
+                }
+            }
             if state.phase.is_empty() {
                 state.phase = "deferred".into();
             }
@@ -1556,14 +1632,16 @@ pub fn run(args: &Args) -> Result<()> {
         return Ok(());
     }
     prerequisites(&config)?;
-    resources(&config, &crate::backfill_cmd::data_dir(None))?;
+    let root = crate::backfill_cmd::data_dir(None);
     if args.check {
+        resources(&config, &root)?;
         println!("Configuration, immutable identities, Codex authentication and resource gates verified. No inference, synchronization or decision ran.");
         return Ok(());
     }
     std::fs::create_dir_all(&config.state_dir)?;
     let _coordinator = agent_lock::exclusive(&config.state_dir.join("coordinator.lock"), true)?;
-    let mut state: State = if state_path.exists() {
+    let saved = state_path.exists();
+    let mut state: State = if saved {
         serde_json::from_slice(&std::fs::read(&state_path)?)?
     } else {
         State { schema:"lpbot.codex-runner/1".into(),experiment_sha256:config.experiment_sha256.clone(),activated_unix:now(),context:"Fresh isolated Codex CLI contexts. Runtime/context cutover recorded; codex-inherited experiment metadata retained.".into(),resolved_config_hashes:resolved_hashes(&config,&runs)?,evaluation_day:day(),evaluation:Some(json!({"status":"activation_day_skipped","reason":"Avoid repeating an earlier coordinator evaluation on the cutover day; first automatic evaluation is next UTC day."})),agents:BTreeMap::new() }
@@ -1571,6 +1649,29 @@ pub fn run(args: &Args) -> Result<()> {
     if state.experiment_sha256 != config.experiment_sha256 {
         bail!("coordinator state belongs to another immutable experiment");
     }
+    let binary = std::env::current_exe()?;
+    let started = file_id(&binary);
+    // Hold the coordinator lock while waiting, so a release or a second
+    // runner is refused as it is while this one runs. One cycle by hand
+    // (`--once`) does not wait.
+    if args.once {
+        resources(&config, &root)?;
+    }
+    wait_out_deferrals(
+        || resources(&config, &root),
+        || replaced(&binary, started),
+        |reason| {
+            eprintln!("waiting to start: deferred: {reason}");
+            if !saved {
+                return Ok(());
+            }
+            for agent in state.agents.values_mut() {
+                agent.deferred = Some(reason.to_string());
+            }
+            save(&state_path, &state)
+        },
+        || std::thread::sleep(Duration::from_secs(config.poll_seconds)),
+    )?;
     verify_resolved(&config, &state)?;
     let mut leases = Vec::new();
     let mut tokens = BTreeMap::new();
@@ -1618,8 +1719,6 @@ pub fn run(args: &Args) -> Result<()> {
         config.experiment_sha256.as_bytes(),
     )?;
     save(&state_path, &state)?;
-    let binary = std::env::current_exe()?;
-    let started = file_id(&binary);
     loop {
         if replaced(&binary, started) {
             bail!(
@@ -1639,9 +1738,13 @@ pub fn run(args: &Args) -> Result<()> {
                 &state_path,
                 &mut state,
             );
+            let put_off = current.deferred.clone();
             record_cycle_result(&mut current, &result);
             if let Err(error) = result {
-                eprintln!("{}: {error:#}", agent.name);
+                // A deferral is said once, not at every poll while it lasts.
+                if deferral(&error).is_none() || current.deferred != put_off {
+                    eprintln!("{}: {error:#}", agent.name);
+                }
             }
             let last = Slot::Commands(&agent.name).last(&config.state_dir);
             if last.exists() {
