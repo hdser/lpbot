@@ -2,6 +2,58 @@
 
 What backtests on real history have shown, newest first. Each entry names the experiment files, so every figure can be rerun: `cargo run --release -p lpbot -- run <file>`, then `lpbot load-results` to see the runs in Grafana. All results here are in-sample unless an entry says otherwise.
 
+## 1 December 2026, night: band farming (R18) at the owner's size
+
+**The question.** In the week to 1 December ETH chopped between $1,580 and $1,750, and a range of $1,620 to $1,680 placed with hindsight would have earned about 7% in fees and ended back in dollars (an estimate from the live minute bars, not a run). As a rule: once ETH has gone sideways, provide dollars below the price where it crossed most lately, and get out when the band breaks. Does that hold over 44 months, at the owner's $2,000 and today's gas (`docs/PIPELINE.md`, R18)?
+
+**The test.** `r18-band-*` and `r18-band-today-gas-*`, 640 runs: USDC/WETH and WETH/USDT at 0.05% and 0.3%, April 2023 to November 2026, $2,000 each with a 50% loss limit.
+- **Entry:** a look every hour; a one-sided dollar range below the price where price crossed most over the last day and week (`entry.place: zone`, `zone.lookbacks: [1d, 7d]`), 300 or 600 ticks wide; no entry for less than 100 times its gas (`entry.min_gas_multiple`); a day's wait after each campaign.
+- **Exit:** a 3% or 6% loss (`exit.max_loss_pct`), or after 3 or 14 days; the range left in place or moved to a busier one (`entry.reposition`).
+- **Gates:** none; sideways over three days (straightness at most 0.2); sideways over a week (at most 0.2, or 0.3); and a sideways week with price in the lower half of the month's band, the owner's "a little above the bottom".
+- **Gas:** each block's price, and, in the `today-gas` files, 0.9 gwei throughout (the 90th percentile since September 2025).
+
+**In sample.** The average of 64 runs a gate (16 a pool), in dollars against holding them:
+
+| Gate | Gas as it was | Runs above zero | Today's gas | Runs above zero |
+| --- | --- | --- | --- | --- |
+| No gate | −41.9% | 1 | −35.7% | 3 |
+| Sideways three days | −23.1% | 13 | −14.8% | 15 |
+| Sideways week (0.2) | −32.9% | 3 | −30.3% | 2 |
+| Sideways week (0.3) | −37.9% | 1 | −32.7% | 0 |
+| Sideways week, low in the month's band | −26.3% | 4 | −14.3% | 19 |
+
+- **The family loses at either gas.** One gate on one pool ended above zero on average. The 0.3% pools lost least: the owner's gate came to +3.6% on WETH/USDT 0.3% and −4.2% on USDC/WETH 0.3% at today's gas, against −28% on both 0.05% pools.
+- **By period, at today's gas,** the owner's gate made −2.5% from April 2023 to April 2025, −0.7% from May to August 2025, and −11.1% from September 2025 to November 2026; sideways three days −9.8%, +2.3% and −7.3%. The cheap-gas months were not the good ones.
+- **Settings, at today's gas:** 600 ticks −13.2% against 300 ticks −37.9%; ranges left in place −22.2% against moved −28.9%; a 6% stop −23.4% against 3% −27.7%; 14 days −24.5% against 3 days −26.6%. Wider, slower and left alone was better throughout.
+
+**Fees against price** (E6; each run's campaigns summed in percent of capital, averaged over the gate's runs, today's gas):
+
+| Gate | Fees | Direction | Rest of price | Gas | Result | Hedged |
+| --- | --- | --- | --- | --- | --- | --- |
+| No gate | 144.1 | −30.3 | −135.2 | 14.3 | −35.7 | −5.5 |
+| Sideways three days | 108.6 | −13.2 | −100.8 | 9.4 | −14.8 | −1.6 |
+| Sideways week, low in the band | 79.1 | −12.3 | −75.2 | 5.9 | −14.3 | −2.0 |
+
+- **The ranges earned a great deal and gave nearly all of it back.** Over 44 months the ungated runs collected fees worth 1.4 times their capital; price moving through the ranges took 1.35 times, and the fall of ETH through them a further 0.3.
+- **The sideways gates halve the loss to direction**, as meant, but not the rest: a sideways week breaks often enough.
+- **Campaign by campaign** (today's gas): the winners earned about 2.0% in fees, lost 0.2% to price, were held five days and in range 37% of the time; the losers earned 0.8%, lost 2.7% to price, were held under three days and in range 25%. The stops, a fifth of all campaigns, lost 4.3% each; a round trip made about 3%.
+
+**Out of sample** (`lpbot select walk-forward`, months of 30 days, the last 38 scored):
+- **Choosing the gate for all four pools at once:** no way of choosing held up, at either gas. At today's gas the best of the last three months made −19.8%, of the last six −12.2%, the best so far −10.3%, against −26.6% for the average gate; even the best gate with hindsight lost 16.5%.
+- **Choosing the width** the same way: nothing held up.
+- **Choosing single runs pool by pool:** 1 of 12 ways held up at today's gas (+2.4%, USDC/WETH 0.05%), 2 of 12 at the gas as it was (+13.1% and +15.4%, USDC/WETH 0.3%). As in every round, choosing among single runs is mostly noise.
+
+**One corner of the grid.** Sideways three days, 600 ticks, a 6% stop and 14 days:
+- At today's gas it made +41.3% on average over 44 months, about 10% a year: 7 of its 8 runs above zero (+26% to +65%, and −15.7% on WETH/USDT 0.05% with the range left in place), worst drawdowns 13% to 31%, 25 to 55 campaigns. It was above zero in each period (+15.5%, +18.1%, +7.7%), and 6 of its 8 runs in the last fifteen months. At the gas as it was, +15.3%, 5 of 8 above zero.
+- **It is a peak, not a plateau:** the same shape under the other four gates lost 13% to 18% at today's gas (8% to 30% at the gas as it was), and its neighbours (a 3% stop, or 3 days) lost 2% to 16%. It sits at the corner of the grid (widest, slowest, loosest stop), so the next settings out are untested. And it is the best of 80 settings, which no way of choosing found in time.
+
+**The week the owner saw.** Campaigns opened from 20 November 2026 mostly won: under the sideways-week gate 37 of 58 at +1.16% each on average, under sideways three days 52 of 84 at +0.41% (today's gas). The rule caught the chop the owner saw. Over 44 months, the weeks like it paid less than the weeks that broke took.
+
+**What follows.**
+- **Band farming as a family does not go forward.**
+- **The corner goes to S3** (`docs/PIPELINE.md`): a grid around and beyond it (stops of 5% to 10%, holds of 7 to 30 days, widths of 450 to 1,200 ticks, sideways windows of two to five days and straightness 0.15 to 0.25), and a random-entry twin when B2 lands. If the neighbourhood holds up, it is frozen and runs forward on paper; if it does not, it was the best of 80 by chance.
+- **Wider, slower and left alone** won in every comparison here, as in E7 and the regime family.
+
 ## 1 December 2026, last: the patience rules from 2023 (E4, E5), with the E6 diagnostics
 
 **The question.** On 30 November always-wait beat the adaptive patience decision out of sample in all six calibrations, over 32 two-week windows of a rising market. Does that hold on the store from 2023, which adds 56 windows and months when ETH fell? And what do the three fixed rules do in sample over 44 months, read with the E6 diagnostics?

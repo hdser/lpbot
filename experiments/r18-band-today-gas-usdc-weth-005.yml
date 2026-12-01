@@ -1,0 +1,42 @@
+# R18, band farming (docs/PIPELINE.md): once ETH has gone sideways, a
+# one-sided dollar range below the price, where price crossed most over the
+# last day and week (entry.place: zone, zone.lookbacks [1d, 7d]), held while
+# it fills and empties, out at a loss limit or after a time limit. Five gates:
+# none (the baseline), a sideways three days or week (straightness at most
+# 0.2 or 0.3), and a sideways week low in the month's band ("a little above
+# the bottom"). The range is left where it was placed or moved to a busier
+# one. At the owner's smallest capital, $2,000, with gas fixed at 0.9 gwei,
+# the 90th percentile since September 2025.
+# USDC/WETH 0.05%, April 2023 to November 2026. Expands into 80 runs.
+#
+#   cargo run --release -p lpbot -- run experiments/r18-band-today-gas-usdc-weth-005.yml --results-dir runs/r18-today-gas
+
+experiment: r18-band-today-gas-usdc-weth-005
+base: config/mainnet.yml
+mode: backtest
+window: { from: 2023-04-01, to: 2026-11-30 }
+run: { capital_usd: 2000, loss_limit_pct: 50, autonomy: auto }
+strategy: eth-zone-roundtrip
+set:
+  costs.gas: fixed
+  costs.gas_price_gwei: 0.9
+sweep:
+  pool: ["0x88e6A0c2dDD26FEEb64F039a2c41296FcB3f5640"]   # USDC/WETH 0.05%
+  value_token: [USDC]
+  capital_share: [1.0]
+  entry.check_every: [1h]
+  entry.min_gas_multiple: [100]
+  patience.mode: [wait]
+  entry.place: [zone]
+  zone.lookbacks: [[1d, 7d]]
+  entry.width_ticks: [300, 600]
+  exit.max_loss_pct: [3, 6]
+  exit.max_hold: [3d, 14d]
+  entry.cooldown: [1d]
+  entry.reposition: [true, false]
+  regime:
+    - {}                                                      # no gate: the baseline
+    - { chop_window: 3d, max_efficiency: 0.2 }                # three days going sideways
+    - { chop_window: 7d, max_efficiency: 0.2 }                # a week going sideways
+    - { chop_window: 7d, max_efficiency: 0.3 }                # a week mostly sideways
+    - { chop_window: 7d, max_efficiency: 0.3, band_window: 30d, band_max: 0.5 }   # sideways, low in the month's band
