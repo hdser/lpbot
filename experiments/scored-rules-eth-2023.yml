@@ -1,0 +1,25 @@
+# E5 (scored-rules-eth, 30 November 2026) rerun on the store from 2023: the
+# three fixed patience rules at the pool's two smallest widths, every decision
+# scored over a day against the two options not taken, and the campaigns table
+# carrying the E6 diagnostics (fees against price, theta share, implied
+# against realised volatility at entry, tenor, the delta-hedge diagnostic).
+# The pool is pinned to WETH/USDT 0.3%, the one the ranking chose for the
+# November runs. The loss limit is 50% in ETH instead of 5%: at 5% the
+# November runs stopped within the window, and from 2023 they would stop in
+# its first months, so nothing after them would be read. The window starts on
+# 6 April 2023 so that `conditioned-odds-eth-2023`'s score windows fall on the
+# same days as November's. Expands into 6 backtest runs.
+#
+#   cargo run --release -p lpbot -- run experiments/scored-rules-eth-2023.yml --results-dir runs/rules-2023
+
+experiment: scored-rules-eth-2023
+base: config/mainnet.yml
+mode: backtest
+window: { from: 2023-04-06, to: 2026-11-30 }
+run: { capital_usd: 10000, loss_limit_pct: 50, autonomy: auto }
+strategy: eth-zone-roundtrip
+sweep:
+  pool: ["0x4e68Ccd3E89f51C3074ca5072bbAC773960dFa36"]   # WETH/USDT 0.3%
+  entry.width_ticks: [60, 120]
+  patience.mode: [wait, flip, close]
+  patience.score_horizon: [1d]
