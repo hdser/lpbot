@@ -15,5 +15,6 @@
 | Date | Experiment | Settings tried | Stage reached |
 | --- | --- | --- | --- |
 | 1 December 2026 | `r18-band-*`, `r18-band-today-gas-*` (four pools, April 2023 to November 2026, $2,000) | 80 a pool, at two gas prices | S1 failed for the family (every gate lost on average); S2 failed (no way of choosing held up). One corner, sideways three days with 600 ticks, a 6% stop and 14 days, made +41.3% at today's gas, above zero in every period; it goes to S3 on its own (`docs/RESEARCH.md`, 1 December 2026, night) |
+| 1 December 2026 | `r18s3-*` (S3: 48 shapes and 9 gates around the setting on the four ETH pools, 5 gwei, three blocks of latency, four pools it was not chosen on) | 57 more | S3, two of three tests passed: a plateau at holds of 7 and 14 days (38 of 48 shapes and all 9 gates above zero; 14 of the 16 shapes at 14 days above zero in every period), and a bootstrap 10th percentile of +6.7%. All 8 runs on the pools it was not chosen on ended above zero. It fails on WETH/USDT 0.05% (`docs/RESEARCH.md`, 1 December 2026, late) |
 
-**Stage.** S3 for the corner only: a grid around and beyond it, then a random-entry twin.
+**Stage.** S3, waiting for its random-entry twin (B2). Proposed for S4: the setting frozen and run on paper at the head on all eight pools tested, which is the owner's call.

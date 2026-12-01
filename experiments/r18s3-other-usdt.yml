@@ -1,0 +1,35 @@
+# R18 at S3 (docs/PIPELINE.md): band farming's best setting on 1 December 2026
+# was sideways over three days (straightness at most 0.2), 600 ticks, a 6%
+# stop and 14 days (strategies/r18-band-farming.md). This file tests the
+# setting itself on pools it was not chosen on, WETH/USDT 1% and WBTC/USDT
+# 0.3%, gas fixed at 0.9 gwei. Expands into 4 runs. $2,000 a run, April 2023
+# to November 2026.
+#
+#   cargo run --release -p lpbot -- run experiments/r18s3-other-usdt.yml --results-dir runs/r18s3
+
+experiment: r18s3-other-usdt
+base: config/mainnet.yml
+mode: backtest
+window: { from: 2023-04-01, to: 2026-11-30 }
+run: { capital_usd: 2000, loss_limit_pct: 50, autonomy: auto }
+strategy: eth-zone-roundtrip
+set:
+  costs.gas: fixed
+  costs.gas_price_gwei: 0.9
+  costs.eth_price_usd: 2500       # prices the gas on the WBTC pools, which hold no WETH; the window's rough average
+sweep:
+  pool: ["0xC5aF84701f98Fa483eCe78aF83F11b6C38ACA71D", "0x9Db9e0e53058C89e5B94e29621a205198648425B"]   # WETH/USDT 1%, WBTC/USDT 0.3%
+  value_token: [USDT]
+  capital_share: [1.0]
+  entry.check_every: [1h]
+  entry.min_gas_multiple: [100]
+  patience.mode: [wait]
+  entry.place: [zone]
+  zone.lookbacks: [[1d, 7d]]
+  entry.cooldown: [1d]
+  entry.reposition: [true, false]
+  entry.width_ticks: [600]
+  exit.max_loss_pct: [6]
+  exit.max_hold: [14d]
+  regime:
+    - { chop_window: 3d, max_efficiency: 0.2 }
