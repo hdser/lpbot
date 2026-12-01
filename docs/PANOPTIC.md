@@ -155,6 +155,12 @@ No decision reads them. Built on 1 December 2026, as the columns listed in `docs
 
 **Test.** Rerun the round-4 families and the fixed rules on the store from 2023. Read whether winners and losers differ by tenor or by implied against realised volatility.
 
+**Result** (the regime family from 2023, 1 December 2026, `docs/RESEARCH.md`):
+- Fees beat what a hedged range loses before gas in all thirteen regimes, by 2% to 7% over 44 months. Gas took all of it.
+- What made the best gates win was direction: ETH came back after the dips they bought.
+- Implied against realised volatility at entry sorted nothing, and the best regimes entered where it was low. Volatility falling after entry sorted campaigns, but that is not known at entry.
+- Tenor hardly varied at 600 ticks (about five hours), so it sorted nothing. The fixed patience rules from 2023 are still to run.
+
 **Why first.** It is cheap, it decides nothing, and it answers the owner's question about the IV/RV rule with our data instead of Panoptic's.
 
 ### 2. Week-to-month tenors (E7)

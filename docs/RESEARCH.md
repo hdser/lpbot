@@ -2,6 +2,112 @@
 
 What backtests on real history have shown, newest first. Each entry names the experiment files, so every figure can be rerun: `cargo run --release -p lpbot -- run <file>`, then `lpbot load-results` to see the runs in Grafana. All results here are in-sample unless an entry says otherwise.
 
+## 1 December 2026, later: the regime family from 2023, read with the E6 diagnostics
+
+**The question.** The regime round (27 November) found one choice that held up out of sample: which long-timeframe gate to put on the family that provides dollars after ETH fell, picked for all four pools at once and scored on twelve months. Does it hold up on the store from 2023, which adds 25 months no regime was chosen on? And with E6's columns, do its campaigns win on fees or on price?
+
+**The test.** `e6-regime-usd-*`, 312 runs. Each pool's 78 runs of `regime-usd-*` are unchanged:
+- 600 ticks next to the price, left in place, entered on a five-minute look after a 3% or 5% fall within four hours;
+- out after one, three or seven days, at a 5% loss or on the first round trip, with a day's wait after each campaign;
+- thirteen regimes.
+
+They ran on USDC/WETH and WETH/USDT at 0.05% and 0.3%, April 2023 to November 2026, with gas at each block's price. ETH ended the window about 9% below where it began. A backtest holds the store's lock for its whole length, so files run on one store wait for each other. Each file ran on its own copy-on-write clone of the store (`cp -cR`, no extra disk), and all four finished in 15 minutes.
+
+**In sample, the whole window.** The average of six runs a pool, in dollars against holding them; in brackets the campaigns a run made.
+
+| Regime | USDC/WETH 0.05% | USDC/WETH 0.3% | WETH/USDT 0.05% | WETH/USDT 0.3% | All | Runs above zero |
+| --- | --- | --- | --- | --- | --- | --- |
+| Upper half of the month's band | +3.6% (22) | +9.0% (19) | −3.2% (32) | +11.9% (18) | +5.3% | 13 of 24 |
+| Up on the quarter | +5.4% (19) | +8.6% (15) | −5.8% (25) | +9.0% (16) | +4.3% | 14 of 24 |
+| Up at least 10% on the month | +2.6% (12) | +6.5% (9) | −0.2% (14) | +7.6% (11) | +4.2% | 14 of 24 |
+| A month going sideways | +2.8% (17) | +7.8% (15) | −7.6% (22) | +8.2% (15) | +2.8% | 13 of 24 |
+| Up on the week | −0.2% (23) | +5.1% (18) | −0.8% (25) | +3.5% (18) | +1.9% | 11 of 24 |
+| Up on the month | −0.9% (16) | +4.6% (12) | −2.6% (19) | +5.5% (13) | +1.7% | 11 of 24 |
+| No worse than −10% on the month | +0.3% (22) | +8.7% (18) | −10.2% (27) | +7.7% (18) | +1.6% | 11 of 24 |
+| No gate | −3.9% (43) | +9.5% (37) | −12.1% (56) | +12.3% (37) | +1.4% | 12 of 24 |
+| A pullback in a rising quarter | +2.0% (7) | +3.5% (6) | −3.7% (11) | +3.2% (7) | +1.2% | 13 of 24 |
+| A week going sideways | +2.9% (19) | +2.2% (16) | −5.7% (26) | +2.8% (17) | +0.5% | 13 of 24 |
+| A rising month, a sideways week | −0.5% (11) | +0.6% (7) | −3.8% (14) | +3.8% (8) | +0.1% | 10 of 24 |
+| Down on the month (the check) | −3.2% (27) | +4.6% (25) | −11.6% (37) | +6.3% (24) | −1.0% | 10 of 24 |
+| Lower half of the month's band | −6.9% (24) | +3.3% (21) | −14.9% (29) | +5.8% (23) | −3.2% | 11 of 24 |
+
+Over 44 months every regime ended within a few percent of holding dollars. The order is the thesis's, with the trend at the top and against it at the bottom. WETH/USDT 0.05% lost under every gate.
+
+**The 25 months no regime was chosen on.** Each run's campaigns that opened from April 2023 to April 2025, summed over its capital and averaged over the regime's 24 runs, beside the regime round's own months:
+
+| Regime | April 2023 to April 2025 | Runs above zero | May 2025 to October 2026 |
+| --- | --- | --- | --- |
+| Up on the quarter | +2.2% | 13 of 24 | +2.1% |
+| Up on the week | +1.8% | 13 of 24 | −0.3% |
+| Upper half of the month's band | +1.4% | 13 of 24 | +4.0% |
+| A month going sideways | +1.3% | 14 of 24 | +1.5% |
+| Up on the month | +0.7% | 11 of 24 | +0.9% |
+| A pullback in a rising quarter | +0.6% | 13 of 24 | +0.6% |
+| Up at least 10% on the month | +0.1% | 11 of 24 | +4.1% |
+| No worse than −10% on the month | −0.6% | 11 of 24 | +2.3% |
+| A rising month, a sideways week | −1.6% | 2 of 24 | +1.6% |
+| A week going sideways | −2.6% | 10 of 24 | +0.8% |
+| No gate | −2.8% | 10 of 24 | +1.7% |
+| Down on the month (the check) | −3.7% | 8 of 24 | +0.3% |
+| Lower half of the month's band | −4.6% | 8 of 24 | −0.9% |
+
+- **On months it was not chosen on, the order held.** Every gate that asks for a rising or high market beat no gate, and the two that ask for the opposite came last.
+- **The size is small:** the best made 2.2% over 25 months.
+- **The regime that did best out of sample on 27 November did not repeat.** Up at least 10% on the month made 0.1% here: it needs a strong month, and there were few.
+- **Gas was dearer then.** It cost the ungated family 8.3% of capital in those 25 months, against 1.2% from May 2025. Part of what the gates did early is trade less.
+
+**Out of sample, 38 months.** `lpbot select walk-forward --results-dir runs/e6-regime --experiment e6-regime-usd`, months of 30 days, the first six only fitted on.
+
+- **Picking a regime for all four pools at once** (`--by regime --across-pools`): no way of picking held up.
+  - The best of the last three months made +0.1%, the best of the last six −2.6%, and the best so far −0.1%.
+  - The average regime made +1.2%, and the best with hindsight (the upper half of the band) +5.5%.
+  - The choice that held up over twelve months on 27 November does not hold up over 38.
+- **Picking a regime pool by pool:** 2 of 12 ways held up, both on USDC/WETH 0.05%.
+- **Picking single runs pool by pool:** 8 of 12 ways held up, none of them on WETH/USDT 0.05%. Two of those picks beat the best single run chosen with hindsight: +34.3% against +26.7% on USDC/WETH 0.3%. Only switching between runs at no cost can do that, so as in E7 and the regime round, it is not evidence.
+
+**Fees against price (E6).** Each run's campaigns are summed in percent of capital and averaged over the regime's 24 runs.
+- `Direction` is what the position's delta made: the negative of the delta hedge's result (`-delta_hedge_pnl`).
+- `Rest of price` is the price result without it, which is what a hedged range loses, swap costs included.
+- `Hedged` is the result with the hedge. The hedge is free: no borrowing or swap cost, rebalanced every five minutes.
+
+| Regime | Fees | Direction | Rest of price | Before gas | Gas | Result | Hedged |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| Upper half of the month's band | 24.2 | +5.6 | −19.1 | +5.1 | 5.4 | +5.3 | −0.3 |
+| Up on the quarter | 23.6 | +5.0 | −18.1 | +5.6 | 6.4 | +4.2 | −0.8 |
+| Up at least 10% on the month | 11.5 | +5.1 | −8.9 | +2.6 | 3.8 | +3.9 | −1.2 |
+| A month going sideways | 20.7 | +2.7 | −16.7 | +4.0 | 4.0 | +2.7 | 0.0 |
+| No gate | 45.7 | +3.9 | −38.5 | +7.2 | 9.5 | +1.5 | −2.3 |
+| Down on the month (the check) | 32.6 | +0.6 | −28.8 | +3.7 | 5.0 | −0.6 | −1.2 |
+| Lower half of the month's band | 26.7 | −1.8 | −23.1 | +3.6 | 5.1 | −3.4 | −1.6 |
+
+What the columns say:
+- **Fees beat what a hedged range loses, before gas, in all thirteen regimes,** by 2.0% to 7.2% over the window.
+- **Gas takes all of it.** Hedged and after gas, every regime ends between −2.3% and 0.0%.
+- **Direction is what separates the regimes.**
+  - The three gates that did best made +5.0 to +5.6 from the position's delta: ETH came back after the dips they bought.
+  - The check made +0.6 and the lower half −1.8: dips in a falling market kept falling.
+  - Fees and the hedged loss both grow with how often a regime trades. Their difference before gas does not rank the regimes the way the result does.
+  - So the long-timeframe gate works as a filter on direction, as its thesis says, not by choosing dips that pay more fee for the risk.
+- **Winners against losers, campaign by campaign** (the ungated runs, 1,036 campaigns):
+  - The 498 that won earned 1.76% in fees and lost 0.17% to price. They were in range 37% of the time.
+  - The 538 that lost earned 0.41% and lost 1.39% to price. They were in range 16% of the time: the fall went on through the range.
+  - The 88 stops, at −5.8% each, made 78% of the ungated losses. Under "up at least 10% on the month" there were 2 stops, making 16% of its losses.
+- **Implied against realised volatility at entry does not sort campaigns.**
+  - In the ungated runs, campaigns entered with the zone's fee-implied volatility at least 1.2 times the week's realised made 0.13 points more than those under 0.8 times, with a standard error of 0.16.
+  - The best gates entered at lower ratios (medians 0.78 to 0.87) than the check and the lower half (1.07 and 1.18): a falling market's ranges are busy.
+  - On this family, a gate on implied over realised volatility would point the wrong way.
+- **Volatility after entry does sort them, but it cannot be known at entry.**
+  - Campaigns where volatility over the campaign fell below 0.7 times that at entry made 1.08 points more than those where it rose above 1.3 times (standard error 0.34).
+  - Volatility usually fell after a fast move (median ratio 0.85), which is part of why entering after one works at all.
+- **Tenor:** 600 ticks at the week's volatility is a tenor of about five hours (median 0.22 days). It hardly varied, so it sorts nothing.
+
+**What follows.**
+
+- **Nothing new goes forward.** The regime thesis kept its order on 25 months no regime was chosen on, and the gates work through direction. But they made one to two points a year over holding dollars, and picking among regimes month by month did not hold up over 38 months. The frozen forward runs (`forward-regime-*`) stay as they are.
+- **Gas is the line between a small gain and a small loss.** Fewer, longer campaigns are the lever, not more gates.
+- **For the open owner decision on gating entries by implied against realised volatility:** on this family it sorts nothing, and the best regimes enter where it is low.
+- **E9 (a delta hedge in simulation) would remove what pays here.** This family's edge is the bounce. Even a free hedge leaves every regime at or below zero after gas.
+
 ## 1 December 2026: week-to-month tenors (E7), out of sample
 
 **The question.** Panoptic reads a range as a short option whose width is its tenor (`docs/PANOPTIC.md`). Every width we had tried was a tenor under about four days, and theirs run a week to a month. Do longer tenors make one-sided liquidity pay?
