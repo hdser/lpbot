@@ -6,7 +6,7 @@
 
 **Rule.** `zone_round_trip` on WBTC/WETH 0.05% and 0.3%, WETH or WBTC as the value token, one-sided or around the price, 100 to 1,200 ticks wide, out at a 5% loss or after 7 or 30 days, a day's wait; always, or only after the ratio went sideways over three days (R18's gate).
 
-**Benchmark.** Holding the value token; holding the other one.
+**Benchmark.** Holding the value token; holding the other one. Counted in BTC or ETH; dollars, if shown, are secondary.
 
 **Kill.** If no width and holding time beats holding the value token on either pool.
 

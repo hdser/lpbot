@@ -162,7 +162,7 @@ In order. Each is a pull request with its tests; none changes a stored result un
 | B8 | The agent runner for every model, one fresh call a look, with its cost recorded; post-cutoff weeks as a bench | Medium to large | A1, A7 |
 | B9 | The agent's veto over a rule's entries | Medium | A3 |
 | B10 | A signal from the stored mints and burns: liquidity added or pulled near the price, by all providers and by a list of them | Medium | C4 |
-| B11 | Capital in dollars on a pool with no dollar coin: the value token priced through the deepest dollar pool of that token | Small to medium | R4 |
+| B11 | Pools with no dollar coin (WBTC/WETH): the run is counted in its value token, BTC or ETH, as every run's result, loss limit and benchmarks already are. Capital is given in the value token (`run.capital` in WETH or WBTC), or in dollars converted once at the start through the deepest dollar pool of that token, for sizing only. Dollar figures are reported beside the result when a dollar price is stored, and decide nothing (the owner, 2 December 2026) | Small to medium | R4 |
 | B12 | Entry and exit swaps through the deepest pool of the pair, not only the pool traded, as a router would | Medium | R3, R15, and fairer exits on every thin pool |
 
 ## How it runs
