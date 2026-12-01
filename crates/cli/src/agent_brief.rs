@@ -228,7 +228,9 @@ pub fn brief(
              - `{lpbot} agent inbox {exp} --agent {name}` lists the questions to you. Between \
              your looks, run `{lpbot} agent inbox {exp} --agent {name} --wait <duration>` in \
              the background: it returns as soon as a question arrives, so you can answer in \
-             time, and otherwise when the time is up. Look at it at each of your looks too.\n\
+             time, as soon as your own next look is due, so a wait never holds a look up, and \
+             otherwise when the time is up. When it says your look is due, run `agent next` \
+             before anything else. Look at it at each of your looks too.\n\
              - `{lpbot} agent answer {exp} --agent {name} --ask <id> --answer \"...\" [--would \
              stay_out|hold|exit|enter [--lower <pct> --upper <pct>]] [--confidence <0-1>]` \
              answers. Your answers are counted, on time or late, and read by the asker and \

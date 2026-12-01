@@ -27,7 +27,7 @@ use serde_json::{json, Value};
 
 use crate::agent_cmd::{clock, identity_of, read_pending, span, write_pending};
 use crate::agent_log::{now_unix, read_records, records_path, Identity, SCHEMA};
-use crate::run_cmd::run_window;
+use crate::run_cmd::{next_look_due, parse_decisions, run_window};
 
 /// The board of the panel an agent decides in: `board.jsonl` beside its
 /// decisions file, shared by every agent of the folder.
@@ -568,33 +568,115 @@ fn asks_at<'a>(board: &'a [Value], me: &str, look: u64) -> Vec<&'a Value> {
         .collect()
 }
 
+/// Why an inbox wait ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InboxEnd {
+    /// The agent's own next look is due: a look waits for no question, so
+    /// the agent decides it first.
+    LookDue,
+    /// A question to the agent is open.
+    Question,
+    /// The wait ran out, or there was none.
+    TimeUp,
+}
+
+/// What `inbox` found: how many questions are open, and why it returned.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Inbox {
+    pub open: usize,
+    pub ended: InboxEnd,
+}
+
+/// Whether an inbox wait that runs `until` ends `now`, and why: at the
+/// agent's own look once it is `due`, before anything else; at an open
+/// question; or when the time is up.
+pub fn inbox_ends(open: usize, now: u64, until: u64, due: Option<u64>) -> Option<InboxEnd> {
+    if due.is_some_and(|due| due <= now) {
+        Some(InboxEnd::LookDue)
+    } else if open > 0 {
+        Some(InboxEnd::Question)
+    } else if now >= until {
+        Some(InboxEnd::TimeUp)
+    } else {
+        None
+    }
+}
+
+/// The agent's next look in a forward or live run: its number and its
+/// canonical due time (`next_look_due`), from the agent's own decisions
+/// only. `None` in a backtest, whose looks are not on the wall clock. A
+/// last line still being written is left out, as `agent decide` appends it.
+pub fn own_look_due(run: &ResolvedRun, who: &Identity) -> Result<Option<(usize, u64)>> {
+    let Some(window) = run.config.window.as_ref() else {
+        return Ok(None);
+    };
+    if !window.is_open() {
+        return Ok(None);
+    }
+    let (from, _) = run_window(&run.config)?;
+    let text = crate::agent_lock::read_optional(&who.decisions)?;
+    let complete = text.rfind('\n').map_or("", |end| &text[..=end]);
+    let decisions = parse_decisions(complete)
+        .with_context(|| format!("reading {}", who.decisions.display()))?;
+    Ok(Some((
+        decisions.len() + 1,
+        next_look_due(&decisions, from.start()),
+    )))
+}
+
+/// What `inbox` adds when the agent's own look is due.
+pub fn look_due_text(name: &str, number: usize, due: u64, now: u64) -> String {
+    format!(
+        "Your look {number} is due since {} ({} ago). Decide it before you wait for questions \
+         again: run `lpbot agent next <experiment> --agent {name}` now (with `--wait <duration>` \
+         if it is not shown yet).\n",
+        clock(due),
+        span(now.saturating_sub(due))
+    )
+}
+
 /// Lists the open questions to the agent; with `wait`, waits up to that
-/// long for one to arrive, asking the board every `poll`. Returns how many
-/// are open.
-pub fn inbox(run: &ResolvedRun, wait: u64, poll: Duration) -> Result<usize> {
+/// long for one to arrive, asking the board every `poll`. In a forward or
+/// live run the wait also ends once the agent's own next look is due, so a
+/// session waiting here never sits on a look it should decide.
+pub fn inbox(run: &ResolvedRun, wait: u64, poll: Duration) -> Result<Inbox> {
     let who = identity_of(run)?;
     let path = board_path(&who.decisions);
     let started = now_unix();
+    let until = started.saturating_add(wait);
     let mut said_waiting = false;
     loop {
         let board = read_board(&path)?;
+        let look = own_look_due(run, &who)?;
         let now = now_unix();
         let open = open_questions(&board, &who.name, now);
-        let until = started.saturating_add(wait);
-        if !open.is_empty() || now >= until {
+        if let Some(ended) = inbox_ends(open.len(), now, until, look.map(|(_, due)| due)) {
             print!("{}", inbox_text(&board, &who.name, now));
+            if let (InboxEnd::LookDue, Some((number, due))) = (ended, look) {
+                print!("{}", look_due_text(&who.name, number, due, now));
+            }
             note_read(&who, &open)?;
-            return Ok(open.len());
+            return Ok(Inbox {
+                open: open.len(),
+                ended,
+            });
         }
         if !said_waiting {
+            let also = match look {
+                Some((number, due)) if due < until => {
+                    format!(", or until your look {number} is due at {}", clock(due))
+                }
+                _ => String::new(),
+            };
             println!(
-                "No open question to {} yet; waiting up to {} for one.",
+                "No open question to {} yet; waiting up to {} for one{also}.",
                 who.name,
                 span(wait)
             );
             said_waiting = true;
         }
-        let left = Duration::from_secs(until - now);
+        let next = look.map_or(until, |(_, due)| due.min(until));
+        let left = Duration::from_secs(next.saturating_sub(now));
         std::thread::sleep(poll.min(left).max(Duration::from_millis(10)));
     }
 }
