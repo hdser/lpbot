@@ -304,6 +304,7 @@ pub const OPTIONAL_SETTINGS: &[(&str, &[&str])] = &[
         ],
     ),
     ("entry.place", &[]),
+    ("entry.random", &["seed", "rate"]),
     ("exit.trend_min_pct", &[]),
     ("exit.trend_max_pct", &[]),
     ("agent.mandate", &[]),

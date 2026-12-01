@@ -2,6 +2,30 @@
 
 What backtests on real history have shown, newest first. Each entry names the experiment files, so every figure can be rerun: `cargo run --release -p lpbot -- run <file>`, then `lpbot load-results` to see the runs in Grafana. All results here are in-sample unless an entry says otherwise.
 
+## 1 December 2026, at the end: band farming against its random-entry twins (B2)
+
+**The question.** Does band farming's sideways check pick better moments to enter, or would the same ranges and exits, entered as often at random, do as well? This was S3's third test, waiting for B2.
+
+**What was built.** `entry.random: { seed, rate }` (`crates/sim/src/engine.rs`, `RandomEntry`). At each look where a flat run has a range to enter and its other gates are open, a draw fixed by the seed and the look's slot (its time over `entry.check_every`) lets it start with the chance `rate`. Set with `regime` off, it is a strategy's twin: the same placement, width and exits, entered at random moments among those where it could have entered. The draws do not depend on where a replay starts, and a test feeds a twin block by block as paper mode does and gets the replay's result. The first version drew at every look, most of which have no range to enter; its twins made 1 to 6 campaigns in 44 months, against the setting's 25 to 55, and were discarded.
+
+**The test.** `r18twin-*`, 240 runs: the setting's placement, 600 ticks, 6% stop, 14 days and a day's wait, with no sideways check and `entry.random` at ten seeds and three rates (0.02, 0.05 and 0.1 of the looks with a range to enter), on the four ETH pools, placed or moved, $2,000 a run, gas fixed at 0.9 gwei, April 2023 to November 2026. The rates were chosen on one pool and one seed so the twins' campaigns bracket the setting's.
+
+| | Campaigns a run | Average result | Runs above zero |
+| --- | --- | --- | --- |
+| The setting (8 runs) | 34 | +41.3% | 7 of 8 |
+| Twins at 0.02 (80 runs) | 25 | −5.7% | 28 of 80 |
+| Twins at 0.05 (80 runs) | 42 | −6.8% | 26 of 80 |
+| Twins at 0.1 (80 runs) | 53 | −7.5% | 33 of 80 |
+
+- **Pool by pool, placement by placement**, 12 of the 240 twins (5%) did at least as well as the setting on the same pool and placement; of the 97 twins within 30% of its number of campaigns, 5 did. On WETH/USDT 0.05% with the range left in place, where the setting lost 15.7%, 7 of 30 twins did better; on the other seven pairs 0 to 2 of 30.
+- **Averaged over the eight pairs**, no one of the 30 random sets (a seed and a rate) came near the setting: the best made +30.9%, the average −6.7%, against +41.3%. Ranked first of 31, it is about a one-in-thirty chance that the order is luck.
+- **The best single twin beat the setting on 4 of the 8 pairs**: USDC/WETH 0.3% with both placements (by 7 and 16 points), USDC/WETH 0.05% left in place (by 14) and WETH/USDT 0.05% left in place (by 29, where the setting lost). Random luck on one pool can match it; on all of them at once it did not.
+- **So the sideways check adds about 48 points over 44 months** to ranges that, entered at random, lose about 7%.
+
+**What it does not settle.** The setting is the best of about 137 settings this family tried (`strategies/r18-band-farming.md`, the ledger). The pipeline's strict bar asks it to beat the best of that many twins, and it was set against 30. The forward runs are the test that does not depend on any of this.
+
+**What follows.** S3 is passed on its three tests as written in `docs/PIPELINE.md`, with the strict ledger bar not met. The forward runs (`forward-band-usdc`, `forward-band-usdt`) stay as they are. Random-entry twins are now part of every screen (S1) and robustness test (S3).
+
 ## 1 December 2026, late: band farming's best setting at S3
 
 **The question.** In the band-farming grid (below), one setting made +41% at today's gas: sideways over three days (straightness at most 0.2), 600 ticks, a 6% stop, 14 days. Its neighbours in that grid lost, and it was the best of 80. Is it a peak found by chance, or the middle of a region that earns (`docs/PIPELINE.md`, S3)?
@@ -47,7 +71,7 @@ What backtests on real history have shown, newest first. Each entry names the ex
 
 **What it does not show yet.**
 - **The region was found on these same 44 months.** The pools it was not chosen on are the only part out of sample, and they share ETH's path with the rest; the WBTC pools do not.
-- **No random-entry twin.** No gate at the same shape lost, but it entered twice as often, which is not the same test. B2 is still to build.
+- **No random-entry twin yet.** No gate at the same shape lost, but it entered twice as often, which is not the same test. (Done later that night, above: no random set of twins came near it.)
 - **Drawdowns of 13% to 31%** on the ETH pools at the setting itself. At $2,000 that is $260 to $620 at the worst point.
 
 **What follows.**

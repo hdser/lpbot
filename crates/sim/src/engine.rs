@@ -346,6 +346,38 @@ impl Regime {
     }
 }
 
+/// The random-entry twin (`entry.random`): a gate that opens by chance at
+/// a look where the strategy has a range to enter, whatever the market does,
+/// so a strategy's entry signal can be told from simply being in the pool as
+/// often with the same placement and exits. The draw at a look is fixed by
+/// the seed and the look's slot (its time over `entry.check_every`), so a run
+/// gives the same entries every time it is replayed, from any start and in
+/// paper mode.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct RandomEntry {
+    pub seed: u64,
+    /// The chance that the gate opens at one look with a range to enter,
+    /// above 0 and at most 1.
+    pub rate: f64,
+}
+
+impl RandomEntry {
+    /// Whether the gate opens at the look in `slot`.
+    pub fn allows(&self, slot: u64) -> bool {
+        let draw = splitmix64(self.seed ^ splitmix64(slot));
+        // The top 53 bits as a number in [0, 1).
+        ((draw >> 11) as f64 / (1u64 << 53) as f64) < self.rate
+    }
+}
+
+/// SplitMix64's output function: a well-mixed 64 bits from any 64 bits.
+fn splitmix64(x: u64) -> u64 {
+    let mut z = x.wrapping_add(0x9E37_79B9_7F4A_7C15);
+    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    z ^ (z >> 31)
+}
+
 /// Everything that defines one run.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Settings {
@@ -453,6 +485,9 @@ pub struct Settings {
     pub move_direction: MoveDirection,
     /// The long-timeframe gates and the trend exit.
     pub regime: Regime,
+    /// The random-entry twin: a campaign also starts only when this gate
+    /// opens by chance at the look. `None`: no such gate.
+    pub random_entry: Option<RandomEntry>,
     /// A new range is this many times the day's volatility wide, in
     /// ticks, rounded up to the tick spacing; `width` while there is not
     /// enough history to measure it. `None`: always `width`.
@@ -1226,6 +1261,14 @@ impl<'a> Engine<'a> {
     fn trend_ticks(&self, now: u64) -> Option<f64> {
         let moved = self.buckets.move_ticks(now, self.s.regime.trend_window)?;
         Some(f64::from(self.rise_sign() * moved))
+    }
+
+    /// Whether the random-entry twin's gate opens at the look at `now`; open
+    /// when the run has none.
+    fn random_allows(&self, now: u64) -> bool {
+        self.s
+            .random_entry
+            .is_none_or(|random| random.allows(now / self.s.check_every.max(1)))
     }
 
     /// Whether the long-timeframe gates let a campaign start now. A gate
@@ -3166,7 +3209,12 @@ impl<'a> Engine<'a> {
             if time >= self.next_check && !cooling {
                 self.next_check = time + self.s.check_every.max(1);
                 if self.calm_enough(time) && self.moved_enough(time) && self.regime_allows(time) {
-                    if let Some((lower, upper)) = self.best_entry(time) {
+                    // The random-entry twin draws only at a look with a
+                    // range to enter, so its rate is a share of the looks at
+                    // which the strategy could have started.
+                    if let Some((lower, upper)) =
+                        self.best_entry(time).filter(|_| self.random_allows(time))
+                    {
                         self.schedule(
                             block,
                             Action::Open {
@@ -3503,6 +3551,15 @@ impl<'a> Stream<'a> {
                 "entry.after_move_pct needs a move above 0 and entry.move_window a duration above 0"
                     .into(),
             ));
+        }
+        if let Some(random) = settings.random_entry {
+            if !(random.rate.is_finite() && random.rate > 0.0 && random.rate <= 1.0) {
+                return Err(SimError::Settings(format!(
+                    "entry.random.rate is {}; set it above 0 and at most 1, such as 0.01 for one \
+                     look in a hundred",
+                    random.rate
+                )));
+            }
         }
         let regime = &settings.regime;
         if regime.windows_in_use().any(|window| window == 0) {
