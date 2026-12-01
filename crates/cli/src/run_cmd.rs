@@ -25,6 +25,7 @@ use lpbot_sim::engine::{
 use lpbot_sim::tables::{write_run, PoolRankRow, RunInfo};
 use lpbot_strategy::adaptive::{AdaptiveParams, Conditioning};
 use lpbot_strategy::FixedRule;
+use lpbot_venues::uniswap_v3::pool::{Pool, Replay};
 use serde_yaml::Value;
 
 use crate::chain_cmd::{chain_addresses, checked_address, Tokens};
@@ -1504,6 +1505,244 @@ pub fn verdict(folds: &[Fold]) -> Verdict {
     }
 }
 
+/// Days of history every calibration window replays before it starts, on
+/// top of the run's own (`history_days`): the same fixed warm-up for every
+/// window, so a fold's result depends on its own days and not on where the
+/// experiment's window begins. It covers the longest stretch the engine
+/// reads back from a block: the zone lookbacks and regime windows, the
+/// volatility and move windows, and the patience odds' lookback with the
+/// half lookback before it that their conditioning compares against. One
+/// day more lets each of those find the price standing as it opens.
+pub fn warmup_days(strategy: &StrategyConfig) -> Result<u32> {
+    let mut longest = (u64::from(history_days(strategy)?) * DAY)
+        .max(duration(&strategy.extra, &["entry", "vol_window"], DAY)?)
+        .max(duration(
+            &strategy.extra,
+            &["entry", "move_window"],
+            4 * 3_600,
+        )?);
+    if let Policy::Adaptive(params) = policy(strategy)? {
+        let lookback = u64::from(params.lookback_days) * DAY;
+        longest = longest.max(lookback + lookback / 2);
+    }
+    Ok((longest.div_ceil(DAY) + WARMUP_MARGIN_DAYS) as u32)
+}
+
+/// The day of margin [`warmup_days`] adds.
+const WARMUP_MARGIN_DAYS: u64 = 1;
+
+/// The pool rolled forward through a loaded history, to hand each
+/// calibration window the history it replays: from the pool as it stood
+/// when the window's warm-up begins. Windows are asked for in order; the
+/// history is replayed once over all of them.
+struct FoldCursor<'h> {
+    history: &'h History,
+    pool: Pool,
+    /// The first event not applied yet, and the block of the last applied.
+    next: usize,
+    block: u64,
+}
+
+impl<'h> FoldCursor<'h> {
+    fn new(history: &'h History) -> Self {
+        Self {
+            history,
+            pool: Pool::from_snapshot(history.snapshot.state.clone()),
+            next: 0,
+            block: history.snapshot.block,
+        }
+    }
+
+    /// The history from the start of `start` (or the history's own start,
+    /// when that is later) to the end of `last`: the pool as it stood before
+    /// the first block of the day, and the events after it.
+    fn fold(&mut self, start: Day, last: Day) -> Result<History> {
+        let events = &self.history.events;
+        let begins = start.start();
+        while let Some(event) = events.get(self.next).filter(|e| e.time < begins) {
+            self.pool
+                .apply_event(&event.event, Replay::Strict, &mut ())
+                .map_err(|e| {
+                    anyhow!(
+                        "the replay to the warm-up failed at block {}, log {}: {e}",
+                        event.block,
+                        event.log_index
+                    )
+                })?;
+            self.block = event.block;
+            self.next += 1;
+        }
+        let end = events.partition_point(|e| e.time < last.end());
+        let snapshot = StoredSnapshot {
+            block: self.block,
+            day: start.max(self.history.snapshot.day),
+            state: self.pool.snapshot(),
+            ..self.history.snapshot.clone()
+        };
+        Ok(History {
+            snapshot,
+            events: events[self.next..end.max(self.next)].to_vec(),
+        })
+    }
+}
+
+/// A walk-forward calibration of one run: its pool, width and folds.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Calibration {
+    pub pool_name: String,
+    pub width: Tick,
+    pub folds: Vec<Fold>,
+}
+
+/// Fits and scores every fold of one adaptive run, printing each as it
+/// goes. Each window of a fold, fit and score, is a run of its own: it
+/// replays from a fixed warm-up before its first day ([`warmup_days`]),
+/// from the pool as it stood then, with a fresh capital at that day's
+/// price.
+pub fn calibrate_run(
+    run: &ResolvedRun,
+    root: &Path,
+    chain: &str,
+    fit_days: u32,
+    score_days: u32,
+) -> Result<Option<Calibration>> {
+    let config = &run.config;
+    let strategy = config
+        .strategies
+        .first()
+        .ok_or_else(|| anyhow!("the run has no strategy"))?;
+    let Policy::Adaptive(base) = policy(strategy)? else {
+        return Ok(None);
+    };
+    let pinned = pinned_conditioning(strategy)?;
+
+    let (from, to) = window(config)?;
+    let windows = fold_windows(from, to, fit_days, score_days);
+    if windows.is_empty() {
+        bail!(
+            "the window {from} to {to} is shorter than one fit window of {fit_days} days plus \
+             one score window of {score_days} days; widen it or pass --fit and --score"
+        );
+    }
+    let (_, tokens) = chain_addresses(config, chain)?;
+    let (pool, _) = choose_pool(root, chain, &tokens, config, strategy, from)?;
+    let warmup = warmup_days(strategy)?;
+    let history = load_history(root, chain, pool, from, to, warmup)?;
+    // Fit windows and score windows each move forward fold by fold.
+    let (mut fits, mut scores) = (FoldCursor::new(&history), FoldCursor::new(&history));
+    let (whole, pool_name) = settings(
+        run,
+        strategy,
+        Policy::Adaptive(base),
+        &history,
+        &tokens,
+        from,
+        to,
+    )?;
+    // Each block's gas price does not depend on where a window starts:
+    // read once for the whole window.
+    let fees = block_fees(
+        config,
+        root,
+        chain,
+        &history.events,
+        &whole,
+        from,
+        &mut FeeCache::new(),
+    )?;
+
+    println!(
+        "{}: {pool_name}, width {} ticks, fit {fit_days} days, score {score_days} days, \
+         {warmup} days of warm-up",
+        run.run_id, whole.width
+    );
+    println!(
+        "  {:<24} {:>8} {:>8} {:>7} {:>13} {:>9} {:>9} {:>8} {:>8} {:>8}",
+        "score window",
+        "horizon",
+        "margin",
+        "credit",
+        "odds on",
+        "fit %",
+        "adaptive",
+        "wait",
+        "flip",
+        "close"
+    );
+    let mut folds = Vec::new();
+    for (fit_from, score_from, score_to) in windows {
+        let fit_to = Day(score_from.0 - 1);
+        let window = |cursor: &mut FoldCursor, first: Day, last: Day| -> Result<_> {
+            let history = cursor.fold(first.minus(warmup), last)?;
+            let (mut settings, _) = settings(
+                run,
+                strategy,
+                Policy::Adaptive(base),
+                &history,
+                &tokens,
+                first,
+                last,
+            )?;
+            settings.block_fees = fees.clone();
+            Ok((history, settings))
+        };
+        let fit_window = window(&mut fits, fit_from, fit_to)?;
+        let score_window = window(&mut scores, score_from, score_to)?;
+        let result = |(history, window): &(History, Settings), policy: Policy| -> Result<f64> {
+            let settings = Settings {
+                policy,
+                ..window.clone()
+            };
+            Ok(
+                engine::run(history.snapshot.state.clone(), &history.events, &settings)?
+                    .summary
+                    .result_pct,
+            )
+        };
+
+        let mut best: Option<(AdaptiveParams, f64)> = None;
+        for params in calibration_grid(&base, pinned) {
+            let fitted = result(&fit_window, Policy::Adaptive(params))?;
+            if best.is_none_or(|(_, top)| fitted > top) {
+                best = Some((params, fitted));
+            }
+        }
+        let (chosen, fit_result) = best.expect("the grid is not empty");
+        let mut fixed = [0.0; 3];
+        for (slot, (rule, _)) in fixed.iter_mut().zip(FIXED) {
+            *slot = result(&score_window, Policy::Fixed(rule))?;
+        }
+        let fold = Fold {
+            fit_from,
+            score_from,
+            score_to,
+            chosen,
+            fit_result,
+            adaptive: result(&score_window, Policy::Adaptive(chosen))?,
+            fixed,
+        };
+        println!(
+            "  {:<24} {:>7}h {:>7.1}% {:>7.2} {:>13} {:>9.3} {:>9.3} {:>8.3} {:>8.3} {:>8.3}",
+            format!("{score_from} to {score_to}"),
+            chosen.horizon / 3_600,
+            chosen.switch_margin * 100.0,
+            chosen.reinvest_credit,
+            chosen.conditioning.name(),
+            fold.fit_result,
+            fold.adaptive,
+            fold.fixed[0],
+            fold.fixed[1],
+            fold.fixed[2]
+        );
+        folds.push(fold);
+    }
+    Ok(Some(Calibration {
+        pool_name,
+        width: whole.width,
+        folds,
+    }))
+}
+
 /// Walk-forward calibration of the adaptive decision for every adaptive
 /// run of an experiment: fit its settings on one window, score them on
 /// the next against the three fixed rules, and say which one ships.
@@ -1519,14 +1758,6 @@ pub fn calibrate(
     let mut calibrated = Vec::new();
     for run in runs {
         let config = &run.config;
-        let strategy = config
-            .strategies
-            .first()
-            .ok_or_else(|| anyhow!("the run has no strategy"))?;
-        let Policy::Adaptive(base) = policy(strategy)? else {
-            continue;
-        };
-        let pinned = pinned_conditioning(strategy)?;
         let window_days = |key: &str, default: u64| -> Result<u32> {
             Ok(
                 (duration(&config.extra, &["calibration", key], default * DAY)? / DAY).max(1)
@@ -1541,107 +1772,14 @@ pub fn calibrate(
             Some(days) => days,
             None => window_days("score_window", 14)?,
         };
-
-        let (from, to) = window(config)?;
-        let windows = fold_windows(from, to, fit_days, score_days);
-        if windows.is_empty() {
-            bail!(
-                "the window {from} to {to} is shorter than one fit window of {fit_days} days plus \
-                 one score window of {score_days} days; widen it or pass --fit and --score"
-            );
-        }
-        let (_, tokens) = chain_addresses(config, chain)?;
-        let (pool, _) = choose_pool(root, chain, &tokens, config, strategy, from)?;
-        let longest = history_days(strategy)?;
-        let history = load_history(root, chain, pool, from, to, longest)?;
-        let (mut base_settings, pool_name) = settings(
-            run,
-            strategy,
-            Policy::Adaptive(base),
-            &history,
-            &tokens,
-            from,
-            to,
-        )?;
-        base_settings.block_fees = block_fees(
-            config,
-            root,
-            chain,
-            &history.events,
-            &base_settings,
-            from,
-            &mut FeeCache::new(),
-        )?;
-        let result = |policy: Policy, first: Day, last: Day| -> Result<f64> {
-            let settings = Settings {
-                policy,
-                trade_from: first.start(),
-                trade_to: last.end(),
-                ..base_settings.clone()
-            };
-            Ok(
-                engine::run(history.snapshot.state.clone(), &history.events, &settings)?
-                    .summary
-                    .result_pct,
-            )
+        let Some(Calibration {
+            pool_name,
+            width,
+            folds,
+        }) = calibrate_run(run, root, chain, fit_days, score_days)?
+        else {
+            continue;
         };
-
-        println!(
-            "{}: {pool_name}, width {} ticks, fit {fit_days} days, score {score_days} days",
-            run.run_id, base_settings.width
-        );
-        println!(
-            "  {:<24} {:>8} {:>8} {:>7} {:>13} {:>9} {:>9} {:>8} {:>8} {:>8}",
-            "score window",
-            "horizon",
-            "margin",
-            "credit",
-            "odds on",
-            "fit %",
-            "adaptive",
-            "wait",
-            "flip",
-            "close"
-        );
-        let mut folds = Vec::new();
-        for (fit_from, score_from, score_to) in windows {
-            let fit_to = Day(score_from.0 - 1);
-            let mut best: Option<(AdaptiveParams, f64)> = None;
-            for params in calibration_grid(&base, pinned) {
-                let fitted = result(Policy::Adaptive(params), fit_from, fit_to)?;
-                if best.is_none_or(|(_, top)| fitted > top) {
-                    best = Some((params, fitted));
-                }
-            }
-            let (chosen, fit_result) = best.expect("the grid is not empty");
-            let mut fixed = [0.0; 3];
-            for (slot, (rule, _)) in fixed.iter_mut().zip(FIXED) {
-                *slot = result(Policy::Fixed(rule), score_from, score_to)?;
-            }
-            let fold = Fold {
-                fit_from,
-                score_from,
-                score_to,
-                chosen,
-                fit_result,
-                adaptive: result(Policy::Adaptive(chosen), score_from, score_to)?,
-                fixed,
-            };
-            println!(
-                "  {:<24} {:>7}h {:>7.1}% {:>7.2} {:>13} {:>9.3} {:>9.3} {:>8.3} {:>8.3} {:>8.3}",
-                format!("{score_from} to {score_to}"),
-                chosen.horizon / 3_600,
-                chosen.switch_margin * 100.0,
-                chosen.reinvest_credit,
-                chosen.conditioning.name(),
-                fold.fit_result,
-                fold.adaptive,
-                fold.fixed[0],
-                fold.fixed[1],
-                fold.fixed[2]
-            );
-            folds.push(fold);
-        }
 
         let verdict = verdict(&folds);
         println!(
@@ -1663,7 +1801,7 @@ pub fn calibrate(
         let mut report = format!(
             "# Walk-forward calibration of the adaptive patience decision.\nrun: {}\npool: {pool_name}\nwidth_ticks: {}\nfit_days: {fit_days}\nscore_days: {score_days}\nships: {}\nout_of_sample_pct: {{ adaptive: {:.4}, wait: {:.4}, flip: {:.4}, close: {:.4} }}\n",
             run.run_id,
-            base_settings.width,
+            width,
             verdict.ships,
             verdict.adaptive_total,
             verdict.fixed_totals[0],
@@ -2198,6 +2336,113 @@ pub(crate) mod tests {
             day("2026-01-03")
         );
         assert!(stored_end(&root.join("lake"), "ethereum", OTHER_POOL).is_err());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// One adaptive run of the demo pool with short lookbacks, its window
+    /// from `from` to 17 January 2026, written as an experiment file in
+    /// `root`.
+    fn short_lookback_run(root: &Path, from: &str) -> ResolvedRun {
+        let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let base = repo.join("config/mainnet.yml").canonicalize().unwrap();
+        let path = root.join(format!("calibrate-{from}.yml"));
+        std::fs::write(
+            &path,
+            format!(
+                "experiment: calibrate-{from}\nbase: {}\nmode: backtest\n\
+                 window: {{ from: {from}, to: 2026-01-17 }}\n\
+                 run: {{ capital_usd: 10000, loss_limit_pct: 10, autonomy: auto }}\n\
+                 strategy: eth-zone-roundtrip\nsweep:\n  \
+                 entry.width_ticks: [40]\n  patience.mode: [adaptive]\n  \
+                 patience.conditioning: [off]\n  \
+                 zone.lookbacks: [[1d, 2d]]\n",
+                base.display()
+            ),
+        )
+        .unwrap();
+        let mut runs = resolve_experiment(&path, &RunOverrides::default()).unwrap();
+        assert_eq!(runs.len(), 1);
+        let mut run = runs.remove(0);
+        // The odds over a day, which the base config leaves at its default.
+        run.config.strategies[0]
+            .patience
+            .extra
+            .insert("lookback".into(), Value::from("1d"));
+        run
+    }
+
+    #[test]
+    fn a_fold_replays_from_its_own_warm_up_whatever_the_window_starts_on() {
+        let root = std::env::temp_dir().join(format!("lpbot-calibrate-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let early = short_lookback_run(&root, "2026-01-07");
+        let late = short_lookback_run(&root, "2026-01-09");
+        let lake = root.join("lake");
+        let (_, tokens) = chain_addresses(&early.config, "ethereum").unwrap();
+        crate::demo_cmd::run(&lake, "ethereum", &tokens, 30, 1).unwrap();
+
+        // Two days of lookback, a day and a half for the odds, one of margin.
+        let strategy = early.config.strategies.first().unwrap();
+        assert_eq!(warmup_days(strategy).unwrap(), 3);
+
+        // A fold starts from the pool as the stored history replays it to
+        // the first block of its warm-up, with the events after it up to
+        // the end of its score window.
+        let history = load_history(
+            &lake,
+            "ethereum",
+            DEMO_POOL,
+            day("2026-01-07"),
+            day("2026-01-17"),
+            3,
+        )
+        .unwrap();
+        assert_eq!(
+            history.snapshot.day,
+            day("2026-01-01"),
+            "the demo's only one"
+        );
+        let mut cursor = FoldCursor::new(&history);
+        let first = cursor.fold(day("2025-12-30"), day("2026-01-10")).unwrap();
+        let fold = cursor.fold(day("2026-01-08"), day("2026-01-16")).unwrap();
+        let (replayed, _) = lpbot_data::lake::replay_from_snapshot(
+            &lake,
+            "ethereum",
+            history.snapshot.clone(),
+            day("2026-01-07"),
+        )
+        .unwrap();
+        assert_eq!(fold.snapshot.state, replayed.snapshot());
+        assert_eq!(fold.snapshot.day, day("2026-01-08"));
+        let stored = read_events(
+            &lake,
+            "ethereum",
+            DEMO_POOL,
+            day("2026-01-08"),
+            day("2026-01-16"),
+        )
+        .unwrap();
+        assert_eq!(fold.events, stored);
+        assert!(fold.snapshot.block < stored[0].block);
+        assert_eq!(
+            first.snapshot.state, history.snapshot.state,
+            "nothing before 2 January"
+        );
+        assert!(first.snapshot.block < fold.snapshot.block);
+
+        // The folds both windows share come out the same, to the last bit:
+        // the prices, the capital and the settings fitted.
+        let calibrated = |run: &ResolvedRun| {
+            calibrate_run(run, &lake, "ethereum", 3, 2)
+                .unwrap()
+                .unwrap()
+                .folds
+        };
+        let (from_early, from_late) = (calibrated(&early), calibrated(&late));
+        assert_eq!(from_early.len(), 4);
+        assert_eq!(from_late.len(), 3);
+        assert_eq!(from_early[1..], from_late[..]);
         let _ = std::fs::remove_dir_all(&root);
     }
 

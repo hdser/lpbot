@@ -135,7 +135,7 @@ Known gaps: a position that held liquidity before the stored history began and t
 A first adaptive patience decision and a walk-forward calibrator exist and run on simulated history.
 
 - The comparison is in `lpbot_strategy::adaptive`; the figures it compares are worked out in `lpbot_sim::engine` (`adaptive_decision`); the odds come from `lpbot_data::odds` (how often price made a move of that size within the horizon, counted over the lookback).
-- `lpbot calibrate` fits horizon, margin and reinvest credit on one window and scores on the next against the three fixed rules. The adaptive decision ships only if it wins out of sample, summed over the folds; a tie ships the fixed rule.
+- `lpbot calibrate` fits horizon, margin and reinvest credit on one window and scores on the next against the three fixed rules. The adaptive decision ships only if it wins out of sample, summed over the folds; a tie ships the fixed rule. Each window of a fold replays from a fixed warm-up before it (`warmup_days`) and starts with a fresh capital priced on its own first day, so a fold does not depend on where the experiment begins (1 December 2026).
 
 Known gaps, in the order they matter:
 
