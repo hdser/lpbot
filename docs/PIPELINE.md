@@ -1,0 +1,202 @@
+# Strategy pipeline: many candidates, scored one way, out of sample and forward
+
+Written on 1 December 2026 at the owner's request. `docs/PLAN.md` builds the road to real positions (milestones M1 to M9) and its evidence track (E1 to E10) tests ideas one at a time. This file turns the evidence track into a pipeline: a steady flow of strategy and agent candidates, each taken through the same stages, scored the same way, on history it was not chosen on and then forward, until a few earn a sleeve. `docs/DESIGN.md` stays the source of truth for what the bot does; `docs/RESEARCH.md` keeps what each run showed.
+
+## Why
+
+After several thousand runs on up to 44 months of real history, nothing has earned a reliable result out of sample (`docs/RESEARCH.md`). What is known:
+
+- A one-sided range is a bet on direction that earns fees on the way. The trend moved results by 15 to 20 points, fees by a few.
+- Before gas, fees beat what a range loses to price, by 2% to 7% over 44 months on the regime family: the edge exists and it is thin.
+- At $10,000 and 2023's gas, trading often lost everything the fees made. The one family that held up (dollars below the price after ETH fell, only while the long trend is up) makes one to two points a year, from ETH's bounce, not fees.
+- Agents follow written mandates, but six days forward and single-run screens say nothing yet about skill.
+
+So far the work has tested one idea at a time, mostly on ETH against dollars, at $10,000. The owner's capital is $2,000 to $6,000, several strategies should run at once, and ideas should come from outside sources and from what the chain shows, not only from our own guesses. That needs a pipeline.
+
+## What changes with the owner's capital and today's gas
+
+The owner will put $2,000 to $6,000 in, across all strategies. Gas, from the stored fee history (base fee plus the median tip of each block):
+
+| Period | Median block | 90th percentile | 99th percentile |
+| --- | --- | --- | --- |
+| 2023 to mid-2024 | 22 to 26 gwei | 40 to 57 | 85 to 136 |
+| mid-2024 to mid-2025 | 6 to 8 | 21 to 25 | 50 to 54 |
+| Since about September 2025 | 0.12 to 0.15 | 0.9 | 5 |
+
+A campaign that opens, closes and swaps once uses about 930,000 gas. At ETH at $1,690:
+
+| Gas | Cost of a campaign | Share of $2,000 | Of $4,000 | Of $6,000 |
+| --- | --- | --- | --- | --- |
+| 0.15 gwei (median now) | $0.24 | 0.01% | 0.01% | 0.00% |
+| 0.9 gwei (90th percentile now) | $1.41 | 0.07% | 0.04% | 0.02% |
+| 5 gwei (99th percentile now) | $7.86 | 0.39% | 0.20% | 0.13% |
+| 25 gwei (median in 2023) | $39.29 | 1.97% | 0.98% | 0.66% |
+
+What follows from it:
+
+- **Today, on mainnet, $2,000 is enough** for a strategy that trades a few times a week, as long as it does not trade into the spikes. Gas killed 2023's runs; it does not kill today's.
+- **History from before September 2025 carries a gas regime that is gone.** It still shows how prices moved. So every candidate is scored twice: with each block's gas as it was, and with the gas of today (below).
+- **Strategies act when everyone else does.** The fast-move entries paid 7 to 62 gwei on average in 2025. The live trader already refuses entries above `risk.max_gas_gwei`; the backtest does not, and must (B4).
+- **With several sleeves in $2,000 to $6,000**, each holds $500 to $2,000. That is fine at today's gas and makes size irrelevant to the pools: no candidate moves a price or fills a range alone.
+
+## The pipeline
+
+Every candidate, rule or agent, goes through the same stages. A stage's gate decides whether it goes on; most should stop at S1.
+
+| Stage | What happens | Where | Gate to go on (proposed; the owner sets the numbers) |
+| --- | --- | --- | --- |
+| S0 Card | One card per idea: what it bets on, why it should earn (fees, direction, or a mispricing), its rule in figures, its source, its benchmark, and what would kill it. Written before any run | `strategies/<family>.md` | The rule can be written as settings of an existing strategy, or the code it needs is listed |
+| S1 Screen | The family's grid, in sample, on every pool of its kind, at $2,000 and $6,000, gas at each block's price, May 2025 to November 2026. Read with the E6 columns (fees against price against gas) | Laptop, copy-on-write clones of the store | Beats its benchmark on at least half its pools; beats its random-entry twin (B2) on the median pool; at least 15 campaigns; worst drawdown under 10% |
+| S2 Out of sample | `lpbot select walk-forward` from April 2023: each month trades the setting chosen on the months before it, three ways of choosing, chosen across pools. Twice: gas as it was, and today's gas (`costs.gas: fixed` at 0.9 gwei) | Laptop | Two of the three ways of choosing beat cash and the family's average setting, with today's gas, over at least 24 scored months |
+| S3 Robustness | The chosen setting's neighbours (one step each way on every swept setting), three blocks of latency instead of one, the 99th percentile of today's gas, the same rule on pools it was not chosen on, and a bootstrap of its campaigns | Laptop | The neighbours keep the sign (a plateau, not a peak); the bootstrap's 10th percentile of the mean campaign is above zero; it still beats the best of its random-entry twins |
+| S4 Forward | The file is frozen and runs as a paper run at the chain's head (`lpbot paper`, M2), with the same scoring | Node | The ladder's gates (`selection/ladder.yml`): days, campaigns, result over its benchmark, drawdown; for agents, also edge over cash a decision |
+| S5 Real | The ladder proposes a share, the owner approves the plan, a sleeve trades it live and its forward twin keeps running beside it | Node, the owner's Safe | `docs/PLAN.md`, M7 to M9 |
+
+Agents take a cheaper road to S2: a replay of weeks after the model's training cutoff is clean history for that model (`docs/DESIGN.md`, "Clean or not"), so an agent setup is screened on post-cutoff weeks first (A1) and only then given forward time, which takes months and costs a model call a look as well.
+
+## How every candidate is scored
+
+The same scorecard for all, so candidates can be ranked against each other and not only against zero (B1).
+
+- **Benchmarks.** Holding the value token; holding the other token; holding half of each; and the candidate's random-entry twin: the same exits and the same number of entries, at random looks (B2). The twin answers whether the entry signal adds anything beyond being in the pool as often.
+- **Where it came from.** Fees, price (direction and the rest, from `delta_hedge_pnl`), gas and swaps, per campaign and in total: the E6 split. A candidate that wins on direction is a bet on ETH and is labelled so.
+- **Periods.** April 2023 to April 2025 (expensive gas, ETH from $1,800 to $4,000 and back), May 2025 to August 2025, September 2025 to November 2026 (today's gas), and forward. A result that appears in one period only is reported as that.
+- **Capital.** $2,000 and $6,000. A candidate that needs more to beat its gas is out of range for this owner.
+- **Out of sample only counts once.** Each family's card records every grid it ran and every setting it tried (the ledger). The more settings a family tried, the higher its bar: it must beat the best of as many random-entry twins as it tried settings, not the average one.
+- **What "promising" means.** Passed S2 and S3 with today's gas, at $2,000, on more than one pool, with the E6 split saying where it earns.
+
+## The candidates
+
+### Rules that run on what the engine already does (experiment files only)
+
+| | Family | What it bets on | Why try it | First test |
+| --- | --- | --- | --- | --- |
+| R1 | The dip buyer at the owner's size: dollars below the price after a 3% to 5% fall, only while the long trend is up | ETH's bounce in a rising market | The one family that held up; at $2,000 and today's gas it can trade more often than at 2023's | S1 to S3 at $2,000 and $6,000, on the 0.3% and 1% pools as well as 0.05%, with more move sizes and a cooldown down to six hours |
+| R2 | Its trend exit (`exit.trend_min_pct`), built and never swept | The same, with a way out when the trend turns | In the regime family's runs without a gate, the 5% stops made 78% of the losses | A sweep on R1 |
+| R3 | Stable pair: USDC/USDT 0.01% and 0.05%, a narrow range around the price, held; out beyond a band around the peg | Fees with almost no price risk | The pair barely moves, so the loss that sank every range around an ETH price is small here; never tested | S1 on both tiers, against holding USDC (and, for reference, what lending it would have paid) |
+| R4 | Correlated pair: WBTC/WETH 0.05% and 0.3%, one-sided and around the price, in either token | The ratio moves less than either price | Never tested; the ratio's volatility against its fee is the question | S1 on both tiers, wide ranges held long as well as narrow ones |
+| R5 | The 1% pools (USDC/WETH, WETH/USDT, WBTC pairs) after large moves | High fee per pass where few provide | Never tested | S1 with the fast-move entry |
+| R6 | Levels: after the move, the range where price turned most often (`entry.place: zone`) instead of next to the price | Support and resistance from the zone map's passes | Round 4's "what a person does that the rule does not" | S1 on R1's settings |
+| R7 | The long-trend gate on the wide one-sided ETH ranges of round 2 | Selling ETH into rises, only when the trend allows | Round 2's best ETH runs were a timing bet that went right | S1, ETH as the value token |
+| R8 | Gas-aware entries (B4): no entry above a gas price | Avoiding the spikes the fast-move entries paid | 7 to 62 gwei paid in 2025 | A sweep on R1 and R5 |
+| R15 | Depeg ladder on USDC/USDT: one-sided ranges at about 0.97 to 0.995, left in place | A depeg that comes back, bought below the peg | Our store holds March 2023, when USDC traded far below USDT | S1 on 2023 alone, one range first (several need B5) |
+| R16 | Wide one-sided ranges, 50% to 200%, held a week or more, while the long trend allows | A slow scaled buy of ETH that earns fees | The widths and holding times that did best in the year of closed positions Bitquery counted | S1 against buying ETH in equal parts over the same weeks |
+
+### Rules that need code first
+
+| | Family | Needs | Why |
+| --- | --- | --- | --- |
+| R9 | A grid: several one-sided ranges at once below (or above) the price, at levels, each a limit order | Several positions in one campaign (B5) | Range orders as a grid; a person places several, the engine one |
+| R10 | A base range around the price plus a one-sided range for the excess token (the vault pattern) | B5, and runs that hold both tokens (B6) | How the public vault managers run, according to their own documentation; to be scored with gas at our size |
+| R11 | Copying a provider who keeps both tokens between positions (the intraday providers of 20 November) | B6 | The copy lost only because it swapped into each range from one token; their way it would not |
+| R12 | Wings (E8) | `entry.place: wing`, as planned | Scores the put-wing premium net of gas |
+| R13 | A delta hedge (E9), in simulation | `Intent::Hedge`, as planned | Takes the bet on ETH out; needs a venue the owner approves before it can trade. The source review found fees short of the hedge's cost on ETH against dollars, and the hedge removes R1's bounce: low priority |
+| R14 | R1's range placed ahead of the fall: 3% to 5% below the price while the market is calm and gas cheap, left there | A placement at a distance from the price (E8's `entry.place: wing`, or a gap in percent) | Earns on the way down, and does not enter when everyone else does and gas spikes |
+| R17 | Ranges skewed toward the expected drift | A skew setting on around-price entries | The part of Cartea, Drissi and Monga that does not rest on arbitrage-loss theory |
+
+### Strategies learned from the chain
+
+| | Study | Needs | What it gives |
+| --- | --- | --- | --- |
+| C1 | Every position closed in the stored history since 2023, on all 24 pools: what it put in, what it took out and collected, priced at the block, against holding its deposit; with its width, placement against the price, holding time, pool, and the regime at entry | Positions rebuilt from the stored Mint, Burn and Collect events (B7); the position book does it already from 2025 | Which kinds of position won, on which pools, in which markets, counted over every position instead of a handful of providers or our guesses. Each cluster of winners becomes an S0 card, and its rule is tested like any other (the winners are known after the fact, so the cluster is a hypothesis, not a result) |
+| C2 | The owner's own past positions (`lpbot lp-positions --account`), priced at the block | The owner's addresses, kept in `data/`, never committed | What a person who makes money by hand actually does, turned into rules (round 4's open question) |
+| C3 | The public vaults' own rebalances on our pools, followed (`strategy.follow`) | B6 to copy them faithfully | Whether their published rules earn on these pools after gas at $2,000 |
+| C4 | Informed flow as an entry filter: skip an entry while the providers who won most in C1 are pulling liquidity on that side of the price | C1's list of providers, and a signal from the stored mints and burns (B10) | Klein and others found such mints and burns predict returns; the watcher already follows every position |
+
+### Agent setups
+
+| | Setup | What it tests | Needs |
+| --- | --- | --- | --- |
+| A1 | The post-cutoff bench: every agent setup replayed on the same set of weeks after the model's training cutoff, many at once, scored like the rules | A cheap, clean screen before any forward time | A runner that drives Claude models as the Codex runner does, one fresh call a look (B8; `CLAUDE.md` says it comes next) |
+| A2 | The mandates never run: `range`, `fade`, `patient`; and a `dip` mandate written from R1's rule | Whether a model trading R1's thesis does better or worse than R1 itself | Mandate files only |
+| A3 | The agent as a filter: a rule proposes each entry, the agent takes or refuses it | Whether judgment adds to a rule that already has a small edge, the use most likely to help | A veto mode (B9) |
+| A4 | The agent as a chooser among templates (E10): it picks a shape from a menu, it does not draw one | Whether models choose better than they draw | E10 |
+| A5 | Ensembles: three cheap agents vote, or one decides after reading the other two (the board exists) | Whether disagreement is information | Panels and the board exist |
+| A6 | Memory: before each look the agent reads its own scored decisions as of that look | Whether a model learns within a run | Its scores are already handed over by the time rule (`agent_peers.rs`) |
+| A7 | Models and cost: Haiku, Opus, Sonnet, Codex, on the same setups; cost per look recorded | Which model is worth its price at this capital | B8 records the cost |
+| A8 | Forecasts before decisions: score the expected bands agents already give (`--expect-low`, `--expect-high`, `--expect-confidence`) for calibration, alone and as an ensemble, before trusting their entries | Whether a model knows where the price goes at all; the forecasting literature finds ensembles with calibration help | The Brier score is already in `agent_scores` |
+
+Every agent setup is scored with the same scorecard, plus its decision scores (edge over cash at the next look and over a day), and against a random-entry twin with its own number of entries. A3 and A4 also against the rule alone, and a panel against its strongest single agent. A3's gate is written before it runs, as in the QuantConnect case under "Sources of inspiration": a veto that raises the mean campaign but deepens the drawdown fails.
+
+## Sources of inspiration
+
+A web review on 1 December 2026, for S0 cards. The claims are the sources' own, not yet checked against our data: checking them is what S1 is for. Evidence: **strong** (large-scale or out of sample), **medium** (backtest or in-sample), **weak** (documentation, claims, one run). Nothing below has out-of-sample results after gas on mainnet.
+
+**Who makes money as a provider.**
+- [Bitquery](https://bitquery.io/investigations/uniswap-v3-lp-returns), 71,166 positions closed on eight mainnet pools, October 2025 to October 2026 (strong, descriptive). 34% beat holding after gas; $1,000 to $10,000 deposits 36%, under $1,000 18%. USDC/USDT 0.01% was the only pool of our universe where providers together came out ahead; on USDC/WETH 0.05% 27% beat holding. Ranges 50% to 200% wide did best and full range worst; positions held a week or more earned 71% of the fees. ETH fell from about $3,960 to $1,690 in that year, so the figures carry the trend.
+- [Adams and Liao, Uniswap Labs](https://blog.uniswap.org/fee-returns) (medium, fees only), [Lehar, Parlour and Zoican](https://arxiv.org/abs/2307.13772) (strong), [Sadeghi, Moallemi, Wan and others](https://arxiv.org/abs/2609.37963) (strong, gas left out) and [Falkenstein](https://efalken.substack.com/p/updated-lp-profitability-data) (medium to strong) all point the same way: small and passive providers do better on the higher fee tiers, and ETH against dollars at 0.05% is the hardest pool.
+- [BIS working paper 1227](https://www.bis.org/publ/work1227.pdf) (strong) and [Klein and others](https://www.snb.ch/dam/jcr:a60e3838-c2db-4ea3-bcb3-96e87c9ebdc0/sem_2026_05_22_klein.n.pdf) (medium): sophisticated providers earn more, and their mints and burns near the price predict returns.
+- [Drossos and others](https://arxiv.org/abs/2501.07828) and [Heimbach and others](https://arxiv.org/abs/2205.08904) (medium): stable pairs are modest and positive; correlated pairs better than volatile against stable.
+- Just-in-time liquidity is about 0.3% of the demand and needs a block builder: out of reach.
+
+**Published rules.**
+- Vaults ([Charm](https://medium.com/charmfinance/introducing-alpha-vaults-an-lp-strategy-for-uniswap-v3-ebf500b67796): a base range around the price plus a one-sided range for the leftover token; [Revert auto-range](https://docs.revert.finance/revert/auto-range.md): re-centre once out by a set distance; [Maverick's modes](https://docs.mav.xyz/guides/liquidity-providers/understanding-modes); [Steer](https://docs.steer.finance/concentrated-liquidity/official-apps/bollinger-bands): ranges from Bollinger bands; [Kamino](https://kamino.com/docs/products/liquidity/features): tight on pegged pairs, wide on volatile ones). All weak: none publishes results after gas against holding. Charm says its own backtests favour rebalancing rarely.
+- [Cartea, Drissi and Monga](https://arxiv.org/abs/2309.08431) (medium): range width from the fee rate, gas and predictable loss, skewed toward the expected drift. Predictable loss is arbitrage-loss theory, which the design keeps out of decisions; only the skew carries over.
+- Re-centring rules ([Fan and others](https://arxiv.org/abs/2106.12033)) and a reinforcement-learning rebalancer ([RAmmStein](https://arxiv.org/abs/2602.19419)), weak: the part that survives is to rebalance rarely, which our runs found too.
+- Hedged ranges ([Block Scholes and Panoptic](https://blockscholesresearch.substack.com/p/block-scholes-x-panoptic-bridging), medium): on ETH against dollars at 0.3%, fees fell short of the hedge's cost by up to 18%, before gas.
+- Stablecoin depegs ([Kaiko on March 2023](https://research.kaiko.com/insights/usdc-depeg-bots)): USDC traded at $0.62 against USDT on Uniswap v3. Our store starts on 1 January 2023, so it holds that event.
+
+**LLM traders.**
+- Forward and live: [LiveTradeBench](https://arxiv.org/abs/2511.03628) (50 days, 21 models: a model's general rank does not predict its trading), [Agent Market Arena](https://arxiv.org/abs/2510.11695) (the setup around the model matters more than the model), [StockBench](https://arxiv.org/abs/2510.02209) (after the cutoffs, most models did not beat buy and hold, with smaller drawdowns), the Alpha Arena seasons (weak: four of six models lost in the first).
+- Look-ahead: [FINSABER](https://arxiv.org/abs/2505.07078) (strong: reported edges vanish over longer horizons and more assets; too timid in rises, too bold in falls), [Profit Mirage](https://arxiv.org/abs/2510.07920) and [Lopez-Lira and others](https://arxiv.org/abs/2504.14765) (returns collapse after the cutoff; hiding names and dates does not stop recall). Forward or post-cutoff only, as the design already says.
+- Designs: a [survey](https://arxiv.org/abs/2603.27539) (compare a debate with the strongest single agent; costs and regimes flip signs); an LLM veto over a fixed rule with a gate set in advance ([a QuantConnect case](https://www.quantconnect.com/forum/discussion/21370/a-frozen-llm-veto-failed-its-added-value-gate-then-the-mechanical-control-failed-locked-final/), weak, a protocol worth copying); ensembles with calibration for forecasts ([ForecastBench](https://arxiv.org/abs/2409.19839), [AIA Forecaster](https://arxiv.org/abs/2511.07678), medium).
+
+**To keep mining.** Bitquery's investigation, the [YummyBait Dune dashboards](https://dune.com/yummybait_fin_team) (result against holding, v3 and v4), Falkenstein's updates, Revert's [playbooks](https://docs.revert.finance/revert/playbooks.md), and our own position book (C1), which covers more pools and years than any of them.
+
+**What it changes here.** The candidates R1, R3, R4 and R5 move to the front; R14 to R17, C4 and A8 come from this review.
+
+## What to build
+
+In order. Each is a pull request with its tests; none changes a stored result unless it says so.
+
+| | What | Size | Unlocks |
+| --- | --- | --- | --- |
+| B1 | The family card format, the ledger, and `lpbot select scorecard <family>`: the benchmarks, the E6 split, the periods, both capitals and both gas regimes, in one table, from the stored result tables | Medium | Every stage |
+| B2 | Random-entry twins: `entry.random` (a seed and a rate), entering at random looks with the strategy's own exits | Small | S1, S3 |
+| B3 | Capital and gas as sweepable run settings, so one file covers $2,000 and $6,000, with and without today's gas | Small | S1, S2 |
+| B4 | The live gas cap in the engine: an entry over `risk.max_gas_gwei` waits, in backtests as live | Small | R8, and the same code in every mode |
+| B5 | Several positions in one campaign | Large | R9, R10 |
+| B6 | Runs that hold both tokens between positions and are measured against holding the mix | Medium | R10, R11, C3 |
+| B7 | Position outcomes from the stored events, from 2023, all pools, priced at the block | Medium | C1 |
+| B8 | The agent runner for every model, one fresh call a look, with its cost recorded; post-cutoff weeks as a bench | Medium to large | A1, A7 |
+| B9 | The agent's veto over a rule's entries | Medium | A3 |
+| B10 | A signal from the stored mints and burns: liquidity added or pulled near the price, by all providers and by a list of them | Medium | C4 |
+
+## How it runs
+
+- **History on the laptop.** Each file runs on its own copy-on-write clone of the store, side by side (`CLAUDE.md`); a family's grid takes minutes, a walk-forward calibration under an hour, and calibrations are now independent of the window's start (pull request 59).
+- **Forward on the node.** Frozen files as paper runs. The NUC throttles under two or three busy cores, so forward candidates are batched into a few processes, not one each, and the agents' runner keeps its lock discipline.
+- **A weekly batch, a monthly review.** Each week: new cards to S1, survivors to S2 and S3, the research log updated. Each month: the scorecard of every live family, what moved stage, what was dropped, and the owner's calls.
+- **What is kept.** Cards and experiment files are committed; results stay local and on the node, as now.
+
+## The first eight weeks
+
+| Weeks | Rules | Agents | Build |
+| --- | --- | --- | --- |
+| 1 to 2 | R1 to R8, R15 and R16 through S1 at $2,000 and $6,000; R1, R3, R4 and R5 first | A2's mandates on one model, post-cutoff weeks, by hand as the wording tests were | B1 to B4 |
+| 3 to 4 | Survivors through S2 and S3; C1's study | A1 bench; A8 on the bands already recorded | B7, B8 |
+| 5 to 6 | C1's clusters as cards through S1; R9 and R10 once B5 lands; R14 | A3, A5, A6 on the bench | B5, B9 |
+| 7 to 8 | Whatever passed S3 goes forward; the first monthly review | The best two setups forward on two models | B6 |
+
+## What the owner decides
+
+| Decision | When | Note |
+| --- | --- | --- |
+| How the $2,000 to $6,000 is split: how many sleeves, and the least a sleeve holds | Before S5 | Today's gas allows $500 a sleeve for a strategy that trades a few times a week |
+| The numbers of the gates S1 to S4 | Week 1 | The ones above are proposals |
+| A monthly budget for model calls | Before A1 | The bench and forward panels cost a call a look per agent |
+| Layer-2 chains (Base, Arbitrum) as a second venue, or mainnet only | Any time | Gas there is near nothing, but each needs its own node and data, and the settled design is mainnet first with a local node |
+| The universe: WETH, WBTC, USDC, USDT only, or more pairs (a staked-ETH pair, for one) | Any time | Settled as four tokens; a correlated pair of staked ETH is a classic low-risk provision |
+| A venue to hedge on (E9) | After R13 | Settled as no custom contract; a lending market or Panoptic would enter the roles policy |
+| The owner's own positions as a source (C2) | Week 3 | Addresses stay local |
+
+## Risks of this pipeline
+
+| Risk | What limits it |
+| --- | --- |
+| Many candidates find a winner by chance | The ledger raises the bar with every setting tried; random-entry twins; walk-forward before belief; forward before money |
+| Fitting to one market | Three periods reported apart; a result from one period is labelled so |
+| The chain's winners are winners after the fact | C1's clusters are hypotheses that go through S1 to S4 like any idea |
+| Agents that know the history | Only weeks after a model's cutoff, then forward |
+| Cost: model calls, the laptop's disk, the node's heat | A budget per month; clones cost no disk; forward runs batched |
+| A pipeline that runs and teaches nothing | Each card says what would kill it; the monthly review drops families, not only adds them |
