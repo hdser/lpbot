@@ -234,7 +234,7 @@
           "rawQuery": true,
           "editorMode": "code",
           "format": "table",
-          "rawSql": "select pool_name as \"pool\", price, price_unit as \"price in\", tvl_usd as \"value held\", volume_usd_24h as \"volume 24h\", fees_usd_24h as \"fees 24h\", swaps_1h as \"swaps 1h\", positions_open as \"open positions\", positions_in_range as \"in range\", known_share as \"liquidity attributed\", block, head_block - block as \"behind\", extract(epoch from now())::bigint - updated as \"written\", pool\nfrom live_pools order by tvl_usd desc nulls last"
+          "rawSql": "select pool_name as \"pool\", price, price_unit as \"price in\", tvl_usd as \"value held\", volume_usd_24h as \"volume 24h\", fees_usd_24h as \"fees 24h\", swaps_1h as \"swaps 1h\", positions_open as \"open positions\", positions_in_range as \"in range\", known_share as \"liquidity attributed\", block, head_block - block as \"behind\", extract(epoch from now())::bigint - updated as \"written\", pool as \"address\"\nfrom live_pools order by tvl_usd desc nulls last"
         }
       ],
       "fieldConfig": {
@@ -256,7 +256,7 @@
                 "value": [
                   {
                     "title": "Show this pool",
-                    "url": "/d/lpbot-live/lpbot-live?var-pool=${__value.raw}&${__url_time_range}",
+                    "url": "/d/lpbot-live/lpbot-live?var-pool=${__data.fields.address}&${__url_time_range}",
                     "targetBlank": false
                   }
                 ]
@@ -264,6 +264,18 @@
               {
                 "id": "custom.width",
                 "value": 110
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "address"
+            },
+            "properties": [
+              {
+                "id": "custom.hidden",
+                "value": true
               }
             ]
           },
