@@ -2,6 +2,38 @@
 
 What backtests on real history have shown, newest first. Each entry names the experiment files, so every figure can be rerun: `cargo run --release -p lpbot -- run <file>`, then `lpbot load-results` to see the runs in Grafana. All results here are in-sample unless an entry says otherwise.
 
+## 2 December 2026: the pipeline's first screens (R1, R3, R4, R5)
+
+**The question.** Which of the candidates the outside sources put first (`docs/PIPELINE.md`, "Sources of inspiration") pass the screen (S1) at the owner's capital and today's gas: the dip buyer at $2,000 on the 0.3% and 1% pools (R1), the stable pair (R3), WBTC/WETH (R4), and the 1% pools after a large move (R5)?
+
+**The test.** `s1-*`, at $2,000 a run with a 50% loss limit, gas fixed at 0.9 gwei, April 2023 to November 2026, so the same runs serve the screen and the walk-forward. The laptop's store now holds 22 of the 24 pools (all but the two 0.01% ETH pools), copied from the node to 30 November.
+
+**R1, the dip buyer at $2,000** (`s1-r1-dip-*`, 180 runs): dollars in a 600-tick range next to the price after ETH fell 3% or 5% within four hours, left in place, out on the first round trip, after one, three or seven days or at a 5% loss, a day's wait; no gate or one of the four long-timeframe gates that did best from 2023.
+
+| Pool | Runs | Average | Above zero | Campaigns a run | Worst drawdown, average | Fees | Gas |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| WETH/USDT 0.3% | 30 | +10.4% | 26 | 22 | 6.9% | 28.9% | 2.8% |
+| USDC/WETH 0.3% | 30 | +7.4% | 26 | 22 | 7.9% | 27.1% | 2.7% |
+| USDC/WETH 1% | 60 | 0.0% | 16 | 7 | 2.9% | 3.6% | 0.7% |
+| WETH/USDT 1% | 60 | −0.2% | 28 | 4 | 1.1% | 1.6% | 0.5% |
+
+- **On the 0.3% pools every gate made money:** +5.2% to +8.4% on USDC/WETH, +7.3% to +15.6% on WETH/USDT, where no gate did best. The 1% pools give a fast fall too few trades to tell anything.
+- **By period** (0.3% pools): +3.9% and +5.2% from April 2023 to April 2025, +3.3% and +4.5% in the summer of 2025, +0.2% and +0.7% from September 2025 to November 2026. Positive throughout, small lately.
+- **Out of sample**, choosing a gate month by month did not beat the family's average (the best of the last three months +1.5%, of six +1.3%, so far +0.2%, against +2.9% for the average over the four pools); choosing single runs held up in 4 of 12 ways, which is noise as before. The family works without a choice; a choice does not add to it.
+- **Against random-entry twins** (`s1-r1twin-*`, 300 runs: the same placement, width and exits entered at random five-minute looks, ten seeds at five rates). At R1's own number of campaigns (rates 0.0003 and 0.0005, 17 to 38 campaigns) the twins averaged −3.1% over the two pools and three holds, against R1's +8.9%; 2 of the 20 random sets did as well (the best +17.1%), and 13 of the 120 twins beat R1's average for their pool and hold. More random entries lost more: at rates of 0.001 to 0.004 (42 to 170 campaigns) they lost 4% to 28%. The fast fall adds about 12 points over 44 months, with about a one-in-ten chance that random entries match it: weaker evidence than band farming's.
+- Two calibrations of the twins' rate went wrong before this one (a pattern macOS `sed` does not read left the fast-fall trigger in a calibration file; the next rates gave five times R1's campaigns). Their runs are discarded.
+
+**R3, the stable pair** (`s1-r3-stable-*`): **no verdict; the engine cannot score it yet.** The engine routes entry and exit swaps through the pool it trades. On USDC/USDT 0.05% (about $3 million a day) a price spike on 29 October 2026 (the pool's price reached 1.0141) crossed a USDC range, and the 3% stop swapped back through the same thin pool at that moment: the simulation lost 51% of the capital on a pair whose price stayed between 0.99 and 1.014 for 44 months. A trader would swap through the deep pool. On the 0.01% pool, an hourly move back around the price paid gas every time (2,494 moves in the stopped campaigns of the first grid). Campaigns that were left alone for 30 days earned about 0.4% in fees each; the best runs, which moved their range at most once, made +10% to +13% over 44 months (their drawdowns come from the same spikes). It needs swaps through the deepest pool of the pair (B12).
+
+**R4, WBTC/WETH** (`s1-r4-btceth-*`): **not run.** Capital is given in dollars and the pool holds no dollar coin, which the engine refuses ("pools without one are not supported yet"). It needs the value token priced through another pool (B11).
+
+**R5, the 1% pools after a large move** (`s1-r5-onepct-*`, 48 runs): **fails the screen on too few trades.** Four to seven campaigns a run in 44 months on USDC/WETH, WETH/USDT, WBTC/USDC and WBTC/USDT at 1%, averaging −0.4% to 0.0%.
+
+**What follows.**
+- **R1 goes to S3** at $2,000 on the two 0.3% pools: the neighbourhood of its settings (moves of 2% to 6%, holds of 3 to 14 days, widths of 300 to 1,200 ticks, stops of 3% to 8%), 5 gwei, three blocks of latency. Its family is already forward at $10,000 (`forward-regime-*`, since 1 November).
+- **Build B11 and B12** before R3, R4 and the depeg ladder (R15) can be screened.
+- **R5 is dropped.** The 1% pools are too quiet for a fast-move entry.
+
 ## 1 December 2026, at the end: band farming against its random-entry twins (B2)
 
 **The question.** Does band farming's sideways check pick better moments to enter, or would the same ranges and exits, entered as often at random, do as well? This was S3's third test, waiting for B2.

@@ -71,11 +71,11 @@ The same scorecard for all, so candidates can be ranked against each other and n
 
 | | Family | What it bets on | Why try it | First test |
 | --- | --- | --- | --- | --- |
-| R1 | The dip buyer at the owner's size: dollars below the price after a 3% to 5% fall, only while the long trend is up | ETH's bounce in a rising market | The one family that held up; at $2,000 and today's gas it can trade more often than at 2023's | S1 to S3 at $2,000 and $6,000, on the 0.3% and 1% pools as well as 0.05%, with more move sizes and a cooldown down to six hours |
+| R1 | The dip buyer at the owner's size: dollars below the price after a 3% to 5% fall, only while the long trend is up | ETH's bounce in a rising market | The one family that held up; at $2,000 and today's gas it can trade more often than at 2023's | Screened on 2 December 2026 (`s1-r1-dip-*`, `docs/RESEARCH.md`): on the 0.3% pools every gate made money (+7.4% and +10.4% on average, 26 of 30 runs above zero each), choosing a gate did not beat the average, and the fast fall beat its random-entry twins by about 12 points (2 of 20 random sets matched it). The 1% pools trade too rarely. Next, S3 on the 0.3% pools |
 | R2 | Its trend exit (`exit.trend_min_pct`), built and never swept | The same, with a way out when the trend turns | In the regime family's runs without a gate, the 5% stops made 78% of the losses | A sweep on R1 |
-| R3 | Stable pair: USDC/USDT 0.01% and 0.05%, a narrow range around the price, held; out beyond a band around the peg | Fees with almost no price risk | The pair barely moves, so the loss that sank every range around an ETH price is small here; never tested | S1 on both tiers, against holding USDC (and, for reference, what lending it would have paid) |
-| R4 | Correlated pair: WBTC/WETH 0.05% and 0.3%, one-sided and around the price, in either token | The ratio moves less than either price | Never tested; the ratio's volatility against its fee is the question | S1 on both tiers, wide ranges held long as well as narrow ones |
-| R5 | The 1% pools (USDC/WETH, WETH/USDT, WBTC pairs) after large moves | High fee per pass where few provide | Never tested | S1 with the fast-move entry |
+| R3 | Stable pair: USDC/USDT 0.01% and 0.05%, a narrow range around the price, held; out beyond a band around the peg | Fees with almost no price risk | The pair barely moves, so the loss that sank every range around an ETH price is small here; never tested | Screened on 2 December 2026 with no verdict: the engine swaps through the pool it trades, and on the thin 0.05% pool one price spike turned a 3% stop into a 51% loss (`docs/RESEARCH.md`). Needs B12 |
+| R4 | Correlated pair: WBTC/WETH 0.05% and 0.3%, one-sided and around the price, in either token | The ratio moves less than either price | Never tested; the ratio's volatility against its fee is the question | Not run on 2 December 2026: capital in dollars needs a dollar coin in the pool. Needs B11 |
+| R5 | The 1% pools (USDC/WETH, WETH/USDT, WBTC pairs) after large moves | High fee per pass where few provide | Never tested | Dropped on 2 December 2026: four to seven campaigns a run in 44 months (`s1-r5-onepct-*`) |
 | R6 | Levels: after the move, the range where price turned most often (`entry.place: zone`) instead of next to the price | Support and resistance from the zone map's passes | Round 4's "what a person does that the rule does not" | S1 on R1's settings |
 | R7 | The long-trend gate on the wide one-sided ETH ranges of round 2 | Selling ETH into rises, only when the trend allows | Round 2's best ETH runs were a timing bet that went right | S1, ETH as the value token |
 | R8 | Gas-aware entries (B4): no entry above a gas price | Avoiding the spikes the fast-move entries paid | 7 to 62 gwei paid in 2025 | A sweep on R1 and R5 |
@@ -162,6 +162,8 @@ In order. Each is a pull request with its tests; none changes a stored result un
 | B8 | The agent runner for every model, one fresh call a look, with its cost recorded; post-cutoff weeks as a bench | Medium to large | A1, A7 |
 | B9 | The agent's veto over a rule's entries | Medium | A3 |
 | B10 | A signal from the stored mints and burns: liquidity added or pulled near the price, by all providers and by a list of them | Medium | C4 |
+| B11 | Capital in dollars on a pool with no dollar coin: the value token priced through the deepest dollar pool of that token | Small to medium | R4 |
+| B12 | Entry and exit swaps through the deepest pool of the pair, not only the pool traded, as a router would | Medium | R3, R15, and fairer exits on every thin pool |
 
 ## How it runs
 

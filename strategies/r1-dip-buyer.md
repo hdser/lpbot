@@ -17,5 +17,6 @@
 | 27 November 2026 | `regime-usd-*` (May 2025 to October 2026, $10,000) | 78 a pool, 4 pools | S2: the choice of regime held up over 12 months |
 | 1 December 2026 | `e6-regime-usd-*` (April 2023 to November 2026, $10,000) | 78 a pool, 4 pools | S2 failed over 38 months: picking a regime month by month did not hold up |
 | 1 November 2026 | Frozen forward: `forward-regime-usdc`, `forward-regime-usdt`, settings fixed on history to 31 October | 28 | S4: forward since 1 November, as paper runs at the head since 30 November |
+| 2 December 2026 | `s1-r1-dip-*` ($2,000, gas 0.9 gwei, 0.3% and 1% ETH pools, five gates) and `s1-r1twin-*` (300 random-entry twins) | 30 a 0.3% pool, 60 a 1% pool | S1 passed on the 0.3% pools: every gate above zero (+7.4% and +10.4% on average), the fast fall about 12 points over its twins, 2 of 20 random sets matching it; S2: choosing a gate did not beat the family's average. The 1% pools trade too rarely (`docs/RESEARCH.md`, 2 December 2026) |
 
-**Stage.** S1 again, at the owner's size and today's gas.
+**Stage.** S3 next on the 0.3% pools at $2,000: the neighbourhood of its settings, 5 gwei and three blocks of latency. Its family is forward at $10,000 since 1 November.

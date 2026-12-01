@@ -1,0 +1,35 @@
+# R4, the correlated pair: WBTC/WETH 0.3%, WETH or WBTC as the value token, a
+# range one-sided or around the price, 100 to 1,200 ticks wide, out at a 5%
+# loss or after 7 or 30 days, a day's wait after each campaign; always, or
+# only after the ratio went sideways over three days (band farming's gate).
+# The screen of the pipeline (docs/PIPELINE.md, S1), at the owner's smallest
+# capital, $2,000 a run, with gas fixed at 0.9 gwei (today's 90th percentile),
+# April 2023 to November 2026, so the same runs serve the screen and the walk-
+# forward. Expands into 64 runs.
+#
+#   cargo run --release -p lpbot -- run experiments/s1-r4-btceth-wbtc-weth-03.yml --results-dir runs/s1
+
+experiment: s1-r4-btceth-wbtc-weth-03
+base: config/mainnet.yml
+mode: backtest
+window: { from: 2023-04-01, to: 2026-11-30 }
+run: { capital_usd: 2000, loss_limit_pct: 50, autonomy: auto }
+strategy: eth-zone-roundtrip
+set:
+  costs.gas: fixed
+  costs.gas_price_gwei: 0.9
+sweep:
+  pool: ["0xCBCdF9626bC03E24f779434178A73a0B4bad62eD"]   # WBTC/WETH 0.3%
+  value_token: [WETH, WBTC]
+  capital_share: [1.0]
+  entry.check_every: [1h]
+  entry.min_gas_multiple: [100]
+  patience.mode: [wait]
+  entry.shape: [one_sided, around_price]
+  entry.width_ticks: [120, 300, 600, 1200]
+  exit.max_loss_pct: [5]
+  exit.max_hold: [7d, 30d]
+  entry.cooldown: [1d]
+  regime:
+    - {}                                          # no gate
+    - { chop_window: 3d, max_efficiency: 0.2 }    # band farming's gate (R18)
