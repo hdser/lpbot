@@ -8,6 +8,10 @@
 //! - the same menu comes first on every dashboard;
 //! - every `/d/<uid>` a dashboard links to exists, and every `var-<name>` the
 //!   link passes is a variable of that dashboard;
+//! - a link that picks a pool passes its address, which the pool variables
+//!   hold, not its name, which they only show;
+//! - no query returns two columns of one name, which Grafana would number
+//!   and a field override or a link would then read from the wrong one;
 //! - every panel reads a provisioned data source, and every table a query
 //!   names is one of the tables the viewer knows;
 //! - Grafana opens on the Overview;
@@ -358,6 +362,169 @@ fn every_link_reaches_a_dashboard_and_passes_its_variables() {
         checked > 30,
         "only {checked} links found: is the parser broken?"
     );
+}
+
+/// The values a text passes as `var-<name>=`, up to the next `&`, quote or
+/// space.
+fn passed(text: &str, name: &str) -> Vec<String> {
+    let key = format!("var-{name}=");
+    text.match_indices(&key)
+        .map(|(at, _)| {
+            let value = &text[at + key.len()..];
+            let end = value
+                .find(|c: char| c == '&' || c == '"' || c.is_whitespace())
+                .unwrap_or(value.len());
+            value[..end].to_string()
+        })
+        .collect()
+}
+
+/// Whether a query returns the `pool` column, the pool's address, under
+/// the name `column`: `pool` itself, or `pool as <column>`.
+fn returns_pool_as(sql: &str, column: &str) -> bool {
+    let sql = sql.to_lowercase().replace('"', "");
+    let column = column.to_lowercase();
+    sql.split(',').any(|item| {
+        // One select item: its words, without a leading `select` and from
+        // a `from` on.
+        let words: Vec<&str> = item
+            .split_whitespace()
+            .skip_while(|w| *w == "select")
+            .take_while(|w| *w != "from")
+            .collect();
+        match words.as_slice() {
+            ["pool"] => column == "pool",
+            ["pool", "as", alias] => *alias == column,
+            _ => false,
+        }
+    })
+}
+
+/// The query of a dashboard variable, as text.
+fn variable_query<'a>(d: &'a Dashboard, name: &str) -> Option<&'a str> {
+    d.json["templating"]["list"]
+        .as_array()?
+        .iter()
+        .find(|v| v["name"] == name)
+        .and_then(|v| {
+            v["query"]
+                .as_str()
+                .or_else(|| v["query"]["rawSql"].as_str())
+                .or_else(|| v["query"]["query"].as_str())
+        })
+}
+
+#[test]
+fn a_link_to_a_pool_passes_its_address() {
+    let all = dashboards();
+    // The pool variables hold the address and show the name.
+    for uid in ["lpbot-live", "lpbot-pool"] {
+        let d = all.iter().find(|d| d.uid() == uid).unwrap();
+        let query = variable_query(d, "pool").unwrap_or_default();
+        assert!(
+            query.contains("pool as __value"),
+            "{}: the pool variable must hold the address: {query}",
+            d.file
+        );
+    }
+    let mut checked = 0;
+    for d in &all {
+        // Links on a panel may read its own columns; the others only the
+        // dashboard's variables.
+        let mut on_panels = Vec::new();
+        for panel in d.panels() {
+            let mut texts = Vec::new();
+            strings(&panel["fieldConfig"], &mut texts);
+            strings(&panel["links"], &mut texts);
+            strings(&panel["options"], &mut texts);
+            let sql: Vec<&str> = panel["targets"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|t| t["rawSql"].as_str())
+                .collect();
+            for text in texts {
+                for value in passed(&text, "pool") {
+                    on_panels.push((value, sql.clone()));
+                }
+            }
+        }
+        let mut texts = Vec::new();
+        strings(&d.json, &mut texts);
+        let everywhere: Vec<String> = texts.iter().flat_map(|t| passed(t, "pool")).collect();
+        for value in &everywhere {
+            let from_panel = on_panels.iter().find(|(v, _)| v == value);
+            let ok = if let Some(field) = value
+                .strip_prefix("${__data.fields.")
+                .and_then(|v| v.strip_suffix('}'))
+            {
+                from_panel.is_some_and(|(_, sql)| sql.iter().any(|s| returns_pool_as(s, field)))
+            } else if let Some(var) = value.strip_prefix("${").and_then(|v| v.strip_suffix('}')) {
+                variable_query(d, var)
+                    .is_some_and(|q| q.contains("pool as __value") || returns_pool_as(q, "pool"))
+            } else {
+                false
+            };
+            assert!(
+                ok,
+                "{}: a link passes var-pool={value}, which is not the pool's address: pass a \
+                 variable that holds it, or a column of the panel's query that is `pool`",
+                d.file
+            );
+            checked += 1;
+        }
+    }
+    assert!(checked >= 5, "only {checked} pool links found");
+}
+
+#[test]
+fn the_pool_link_check_reads_what_a_query_returns() {
+    assert!(returns_pool_as(
+        "select pool_name as \"pool\", price, pool as \"address\"\nfrom live_pools",
+        "address"
+    ));
+    assert!(!returns_pool_as(
+        "select pool_name as \"pool\", price, pool\nfrom live_pools",
+        "address"
+    ));
+    assert!(returns_pool_as(
+        "select pool from pool_series where x = 1",
+        "pool"
+    ));
+    assert!(!returns_pool_as(
+        "select pool_name as pool from live_pools",
+        "pool"
+    ));
+    assert_eq!(
+        passed("/d/lpbot-live?var-pool=${pool}&var-run=x", "pool"),
+        ["${pool}"]
+    );
+}
+
+#[test]
+fn no_query_returns_two_columns_of_one_name() {
+    let mut checked = 0;
+    for d in ours() {
+        for panel in d.panels() {
+            for target in panel["targets"].as_array().into_iter().flatten() {
+                let Some(sql) = target["rawSql"].as_str() else {
+                    continue;
+                };
+                let mut seen = BTreeSet::new();
+                for column in columns(sql) {
+                    assert!(
+                        seen.insert(column.to_lowercase()),
+                        "{}: panel {:?} returns two columns named {column:?}; Grafana numbers \
+                         them and a link or override then reads the wrong one",
+                        d.file,
+                        panel["title"]
+                    );
+                }
+                checked += 1;
+            }
+        }
+    }
+    assert!(checked > 50, "only {checked} queries read");
 }
 
 #[test]
