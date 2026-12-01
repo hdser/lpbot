@@ -15,6 +15,10 @@
 
 use lpbot_core::Tick;
 
+/// Changes from one bucket to the next the entry signals' volatility needs
+/// ([`TickBuckets::daily_vol_ticks`]).
+pub const MIN_VOL_CHANGES: usize = 6;
+
 /// The price path in fixed steps: last, highest and lowest tick of each.
 #[derive(Debug, Clone, PartialEq)]
 pub struct TickBuckets {
@@ -129,12 +133,21 @@ impl TickBuckets {
     /// that ended before `now` count. `None` with fewer than six changes
     /// to measure.
     pub fn daily_vol_ticks(&self, now: u64, window: u64) -> Option<f64> {
+        self.realized_vol_ticks(now, window, MIN_VOL_CHANGES)
+    }
+
+    /// [`daily_vol_ticks`](Self::daily_vol_ticks) measured on as few as
+    /// `min_changes` changes from one bucket to the next (at least two, the
+    /// fewest a standard deviation can be taken of). The entry signals ask
+    /// for six; a diagnostic over a short stretch, such as a campaign's
+    /// life, may ask for fewer. `None` with fewer.
+    pub fn realized_vol_ticks(&self, now: u64, window: u64, min_changes: usize) -> Option<f64> {
         let start = self.start?;
         let end = (now.checked_sub(start)? / self.step) as usize;
         let end = end.min(self.close.len());
         let wanted = (window / self.step) as usize + 1;
         let closes = &self.close[end.saturating_sub(wanted)..end];
-        if closes.len() < 7 {
+        if closes.len() < min_changes.max(2) + 1 {
             return None;
         }
         let changes: Vec<f64> = closes.windows(2).map(|w| f64::from(w[1] - w[0])).collect();
@@ -693,5 +706,36 @@ mod tests {
         // Too little history, or a time before it, gives nothing.
         assert_eq!(flat.daily_vol_ticks(5 * 600, 86_400), None);
         assert_eq!(TickBuckets::new(600).daily_vol_ticks(1_000, 86_400), None);
+    }
+
+    #[test]
+    fn realized_volatility_can_be_measured_on_fewer_changes() {
+        let mut buckets = TickBuckets::new(600);
+        for i in 0..4u64 {
+            buckets.push(i * 600, if i % 2 == 0 { 0 } else { 10 });
+        }
+        // Four buckets ended by 2,400 s: three changes of +10, -10, +10.
+        let now = 4 * 600;
+        assert_eq!(buckets.daily_vol_ticks(now, 86_400), None);
+        let vol = buckets.realized_vol_ticks(now, 86_400, 2).unwrap();
+        // Their sample variance is (44.4 + 177.8 + 44.4) / 2 = 400 / 3, so
+        // a standard deviation of 11.55, times √144 buckets a day.
+        let expected = (400.0f64 / 3.0).sqrt() * 12.0;
+        assert!((vol - expected).abs() < 1e-9, "{vol} vs {expected}");
+        // Two changes are the fewest; fewer asked for still need two.
+        assert!(buckets.realized_vol_ticks(3 * 600, 86_400, 2).is_some());
+        assert_eq!(buckets.realized_vol_ticks(2 * 600, 86_400, 2), None);
+        assert_eq!(buckets.realized_vol_ticks(2 * 600, 86_400, 0), None);
+        // The window counts back from now: one bucket's change is too few.
+        assert_eq!(buckets.realized_vol_ticks(now, 600, 2), None);
+        // Asking for six is what the entry signals measure.
+        let mut long = TickBuckets::new(600);
+        for i in 0..200u64 {
+            long.push(i * 600, (i % 3) as Tick * 4);
+        }
+        assert_eq!(
+            long.realized_vol_ticks(200 * 600, 86_400, MIN_VOL_CHANGES),
+            long.daily_vol_ticks(200 * 600, 86_400)
+        );
     }
 }

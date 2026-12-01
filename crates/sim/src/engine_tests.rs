@@ -2844,3 +2844,259 @@ fn every_change_to_the_position_is_recorded_as_a_step() {
         assert!(out.steps.windows(2).all(|w| w[0].block <= w[1].block));
     }
 }
+
+// --- the campaign diagnostics (E6) ----------------------------------------
+
+use lpbot_core::metrics::{tenor_days, ticks_to_log_price};
+use lpbot_data::odds::TickBuckets;
+use lpbot_data::zone_map::{zone_stats, PathPoint};
+use lpbot_venues::uniswap_v3::full_math::mul_div;
+use lpbot_venues::uniswap_v3::liquidity_amounts::get_amounts_for_liquidity;
+use lpbot_venues::uniswap_v3::Q96;
+
+/// The price signals and the price path as the engine has them when it
+/// acts at the first event of `block`: every swap of the blocks before it.
+fn seen_before(events: &[TimedEvent], block: u64, step: u64) -> (TickBuckets, Vec<PathPoint>) {
+    let mut buckets = TickBuckets::new(step);
+    let mut path = Vec::new();
+    for event in events.iter().filter(|e| e.block < block) {
+        if let PoolEvent::Swap(swap) = &event.event {
+            buckets.push(event.time, swap.tick);
+            path.push(PathPoint {
+                time: event.time,
+                tick: swap.tick,
+                volume1: to_f64(swap.amount1.unsigned_abs()),
+                liquidity: swap.liquidity as f64,
+            });
+        }
+    }
+    (buckets, path)
+}
+
+#[test]
+fn every_campaign_on_a_simulated_history_carries_its_diagnostics() {
+    let (history, all) = month();
+    let events = &history.events;
+    for s in &all {
+        let out = run(history.snapshot.state.clone(), events, s).unwrap();
+        assert!(!out.campaigns.is_empty());
+        let fee = f64::from(history.snapshot.state.fee_pips) / 1e6;
+        let longest = s.lookbacks.iter().copied().max().unwrap();
+        let (mut vols, mut zone_ivs, mut lives) = (0, 0, 0);
+        for c in &out.campaigns {
+            // Price and swaps, fees and gas add up to the result.
+            assert!(
+                (c.price_result + c.fees - c.gas - c.result).abs() < 1e-12,
+                "{c:?}"
+            );
+            match c.theta_share {
+                Some(share) => {
+                    assert!((0.0..=1.0).contains(&share), "{c:?}");
+                    assert!((share - c.fees / (c.fees + c.price_result.abs())).abs() < 1e-12);
+                }
+                None => assert!(c.fees == 0.0 && c.price_result == 0.0, "{c:?}"),
+            }
+            assert!(c.delta_hedge_pnl.is_finite());
+
+            // The volatility at entry is the one ranges are sized by, from
+            // the same function on the same history, in log price.
+            let (buckets, path) = seen_before(events, c.opened_block, s.signal_step);
+            let entry = buckets
+                .daily_vol_ticks(c.opened_time, s.vol_window)
+                .map(ticks_to_log_price);
+            assert_eq!(c.entry_vol_per_day, entry, "{c:?}");
+            assert_eq!(
+                c.tenor_days,
+                entry.and_then(|vol| tenor_days(c.tick_upper - c.tick_lower, vol))
+            );
+            // The zone's fee-implied volatility as the zone map measures it,
+            // over the longest lookback, at entry.
+            let iv = zone_stats(
+                &path,
+                c.tick_lower,
+                c.tick_upper,
+                c.opened_time - longest,
+                c.opened_time,
+            )
+            .implied_vol(fee);
+            assert_eq!(c.entry_zone_iv, iv, "{c:?}");
+            // The campaign's own volatility, over its life. One closed at the
+            // window's end is closed after the last block's events.
+            let closed = if c.exit_reason == "window_end" {
+                c.closed_block + 1
+            } else {
+                c.closed_block
+            };
+            let (buckets, _) = seen_before(events, closed, s.signal_step);
+            let life = buckets
+                .realized_vol_ticks(c.closed_time, c.closed_time - c.opened_time, 2)
+                .map(ticks_to_log_price);
+            assert_eq!(c.campaign_vol_per_day, life, "{c:?}");
+
+            vols += usize::from(c.entry_vol_per_day.is_some());
+            zone_ivs += usize::from(c.entry_zone_iv.is_some());
+            lives += usize::from(c.campaign_vol_per_day.is_some());
+        }
+        // Two days of history before trading: every entry has its
+        // volatility, and ranges price sat in have a fee-implied one.
+        assert_eq!(vols, out.campaigns.len(), "{:?}", s.policy);
+        assert!(zone_ivs > 0 && lives > 0, "{:?}", s.policy);
+        // The volatilities are of a few percent a day, as the pool is made,
+        // and every tenor is a number of days.
+        for c in &out.campaigns {
+            for vol in [c.entry_vol_per_day, c.campaign_vol_per_day]
+                .into_iter()
+                .flatten()
+            {
+                assert!(vol > 0.0 && vol < 0.5, "{vol}");
+            }
+            assert!(c.tenor_days.is_some_and(|t| t.is_finite() && t > 0.0));
+        }
+    }
+}
+
+/// A one-sided campaign in the dollar token whose range price runs through
+/// and past as ETH falls, in both token orders: the dollar as token0, where
+/// ETH falling is the tick rising, and as token1, where it is the tick
+/// falling.
+fn falling_through(dollar_is_token0: bool) -> Output {
+    let ticks: [i32; 8] = [5, 6, -4, -8, -12, -16, -30, -50];
+    let path: Vec<i32> = if dollar_is_token0 {
+        ticks.iter().map(|t| -t).collect()
+    } else {
+        ticks.to_vec()
+    };
+    let (snapshot, events) = history(&path);
+    let s = Settings {
+        value: if dollar_is_token0 {
+            Token::Zero
+        } else {
+            Token::One
+        },
+        dollar: Dollar::Value,
+        ..settings(FixedRule::Wait)
+    };
+    run(snapshot, &events, &s).unwrap()
+}
+
+#[test]
+fn the_delta_hedge_of_a_dollar_range_below_the_price_gains_as_eth_falls() {
+    for dollar_is_token0 in [true, false] {
+        let out = falling_through(dollar_is_token0);
+        assert_eq!(out.campaigns.len(), 1);
+        let c = &out.campaigns[0];
+        let range = if dollar_is_token0 { (0, 20) } else { (-20, 0) };
+        assert_eq!((c.tick_lower, c.tick_upper), range);
+        assert_eq!(c.exit_reason, "window_end");
+        // The position bought ETH on the way down and lost on it...
+        assert!(c.price_result < 0.0, "{c:?}");
+        // ...and the short of the ETH it held gained, less than price took:
+        // it was sized at each step's start, while the position kept buying.
+        assert!(c.delta_hedge_pnl > 0.0, "{c:?}");
+        assert!(c.delta_hedge_pnl < -c.price_result, "{c:?}");
+        assert_conserved(&out);
+    }
+    // The two token orders are mirror images and give the same figures.
+    let (a, b) = (falling_through(true), falling_through(false));
+    let (a, b) = (&a.campaigns[0], &b.campaigns[0]);
+    assert!((a.delta_hedge_pnl - b.delta_hedge_pnl).abs() < 1e-15);
+    assert!((a.price_result - b.price_result).abs() < 1e-15);
+}
+
+#[test]
+fn the_delta_hedge_shorts_the_exact_amount_held_at_each_signal_step() {
+    // The dollar as token1: the position holds token0 (ETH) below the
+    // price. Blocks are an hour apart, longer than the signal step, so the
+    // short is sized again at every block end, on the tick its swap left.
+    let out = falling_through(false);
+    let c = &out.campaigns[0];
+    let liquidity = out
+        .steps
+        .iter()
+        .find_map(|r| match r.step {
+            lpbot_core::Step::Mint { liquidity, .. } => Some(liquidity),
+            _ => None,
+        })
+        .unwrap();
+    let sqrt = |tick: i32| get_sqrt_ratio_at_tick(tick).unwrap();
+    // Token0 is worth sqrtPrice² / 2^192 of token1, rounded down.
+    let worth = |amount: U256, tick: i32| {
+        mul_div(mul_div(amount, sqrt(tick), Q96).unwrap(), sqrt(tick), Q96).unwrap()
+    };
+    let held = |tick: i32| {
+        get_amounts_for_liquidity(sqrt(tick), sqrt(-20), sqrt(0), liquidity)
+            .unwrap()
+            .0
+    };
+    // Opened at hour 2 on tick 5, holding no ETH; sized at the end of
+    // hours 3 to 8, each short bought back at the next hour's end, and the
+    // last at the close, on the same tick.
+    let ticks = [-4, -8, -12, -16, -30, -50];
+    let mut gained = U256::ZERO;
+    for pair in ticks.windows(2) {
+        let short = held(pair[0]);
+        gained += worth(short, pair[0]) - worth(short, pair[1]);
+    }
+    let expected = to_f64(gained) / 1e18;
+    assert!(expected > 0.0);
+    assert_eq!(c.delta_hedge_pnl, expected);
+}
+
+#[test]
+fn with_eth_as_the_value_token_the_hedge_shorts_the_dollars_held() {
+    // ETH as the value token, the range above ETH's price: the position
+    // sells ETH for dollars as ETH rises through it, and the hedge, a short
+    // of those dollars, gains as ETH keeps rising. The dollar as token0
+    // (ETH rising is the tick falling) and as token1 (the tick rising).
+    for dollar_is_token0 in [true, false] {
+        let ticks: [i32; 8] = [5, 6, -4, -8, -12, -16, -30, -50];
+        let path: Vec<i32> = if dollar_is_token0 {
+            ticks.to_vec()
+        } else {
+            ticks.iter().map(|t| -t).collect()
+        };
+        let (snapshot, events) = history(&path);
+        let s = Settings {
+            value: if dollar_is_token0 {
+                Token::One
+            } else {
+                Token::Zero
+            },
+            dollar: Dollar::Other,
+            ..settings(FixedRule::Wait)
+        };
+        let out = run(snapshot, &events, &s).unwrap();
+        // ETH did rise in dollars.
+        assert!(out.summary.hold_value_pct_usd > 0.0);
+        let c = &out.campaigns[0];
+        assert!(c.price_result < 0.0, "{c:?}");
+        assert!(
+            c.delta_hedge_pnl > 0.0 && c.delta_hedge_pnl < -c.price_result,
+            "{c:?}"
+        );
+    }
+}
+
+#[test]
+fn a_range_price_never_reaches_has_nothing_to_hedge() {
+    // Price runs up away from the first range (-20, 0) and stays there.
+    let (snapshot, events) = history(&[5, 6, 60, 61, 62, 63, 64, 65]);
+    let still = Settings {
+        reposition: false,
+        ..settings(FixedRule::Wait)
+    };
+    let out = run(snapshot, &events, &still).unwrap();
+    let c = &out.campaigns[0];
+    assert_eq!(c.delta_hedge_pnl, 0.0);
+    assert_eq!(c.fees, 0.0);
+    // At most the unit the pool rounds a mint up by; gas is free here.
+    assert!(c.price_result.abs() < 1e-15, "{c:?}");
+    assert_eq!(c.theta_share.unwrap_or(0.0), 0.0);
+    // Without a day of history before it, no volatility and no tenor; with
+    // the range never visited, no fee-implied volatility.
+    assert_eq!(c.entry_vol_per_day, None);
+    assert_eq!(c.tenor_days, None);
+    assert_eq!(c.entry_zone_iv, None);
+    // Over the campaign's six hours there are steps enough.
+    assert!(c.campaign_vol_per_day.is_some());
+}

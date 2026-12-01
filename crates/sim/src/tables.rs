@@ -276,6 +276,30 @@ pub fn result_tables(info: &RunInfo, out: &Output, pool_rank: &[PoolRankRow]) ->
                     "seconds_in_range",
                     int(c.iter().map(|r| r.seconds_in_range as i64)),
                 ),
+                // Diagnostics that read the campaign as a short option; no
+                // decision reads them (`CampaignRow`).
+                ("price_result", float(c.iter().map(|r| r.price_result))),
+                (
+                    "theta_share",
+                    float_or_empty(c.iter().map(|r| r.theta_share)),
+                ),
+                (
+                    "entry_vol_per_day",
+                    float_or_empty(c.iter().map(|r| r.entry_vol_per_day)),
+                ),
+                (
+                    "campaign_vol_per_day",
+                    float_or_empty(c.iter().map(|r| r.campaign_vol_per_day)),
+                ),
+                (
+                    "entry_zone_iv",
+                    float_or_empty(c.iter().map(|r| r.entry_zone_iv)),
+                ),
+                ("tenor_days", float_or_empty(c.iter().map(|r| r.tenor_days))),
+                (
+                    "delta_hedge_pnl",
+                    float(c.iter().map(|r| r.delta_hedge_pnl)),
+                ),
             ],
         ),
         table(
@@ -768,6 +792,13 @@ mod tests {
                 recentres: 0,
                 seconds_beyond: 120,
                 seconds_in_range: 60,
+                price_result: 0.0,
+                theta_share: Some(1.0),
+                entry_vol_per_day: Some(0.0314),
+                campaign_vol_per_day: None,
+                entry_zone_iv: Some(0.55),
+                tenor_days: Some(0.0005),
+                delta_hedge_pnl: 0.0002,
             }],
             decisions: vec![
                 DecisionRow {
@@ -904,6 +935,26 @@ mod tests {
             decisions.column("expected_wait"),
             Some(&Column::Float(vec![None, Some(4.9)]))
         );
+        // The campaign diagnostics, with an empty cell where a volatility
+        // could not be measured.
+        let campaigns = read_table(&paths[1]).unwrap();
+        assert_eq!(
+            campaigns.column("campaign_vol_per_day"),
+            Some(&Column::Float(vec![None]))
+        );
+        assert_eq!(
+            campaigns.column("tenor_days"),
+            Some(&Column::Float(vec![Some(0.0005)]))
+        );
+        for name in [
+            "price_result",
+            "theta_share",
+            "entry_vol_per_day",
+            "entry_zone_iv",
+            "delta_hedge_pnl",
+        ] {
+            assert!(campaigns.column(name).is_some(), "{name}");
+        }
         // A table without rows is still a file with its columns.
         let rank = read_table(&paths[4]).unwrap();
         assert_eq!(rank.rows(), 0);
