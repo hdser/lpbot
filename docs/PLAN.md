@@ -180,6 +180,8 @@ M1, M2 and M3 do not depend on each other and can be built at the same time. M4 
 
 The plumbing can be finished with nothing on the ladder's top rung. These decide whether anything gets there, and none waits for a milestone.
 
+From 1 December 2026 the evidence track runs as a pipeline (`docs/PIPELINE.md`): rule and agent candidates, each with a card, taken through the same stages and the same scorecard, at the owner's capital of $2,000 to $6,000 and today's gas.
+
 | | Work | Why |
 | --- | --- | --- |
 | E1 | Start the frozen rules and an agent panel forward on the node, and leave the files alone | Forward days are the only clean evidence, and they only accrue from the day they start |

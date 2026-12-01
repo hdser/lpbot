@@ -304,6 +304,7 @@ pub const OPTIONAL_SETTINGS: &[(&str, &[&str])] = &[
         ],
     ),
     ("entry.place", &[]),
+    ("entry.random", &["seed", "rate"]),
     ("exit.trend_min_pct", &[]),
     ("exit.trend_max_pct", &[]),
     ("agent.mandate", &[]),
@@ -540,6 +541,36 @@ mod tests {
             [
                 "agent-panel-forward-000-ee379e87",
                 "agent-panel-forward-001-efb9a7b4"
+            ]
+        );
+        // Band farming's paper runs (R18), from 2 December 2026: their
+        // journals and tables are kept by run id.
+        let ids =
+            |file: &str| -> Vec<String> { repo_runs(file).into_iter().map(|r| r.run_id).collect() };
+        assert_eq!(
+            ids("forward-band-usdc.yml"),
+            [
+                "forward-band-usdc-000-3f5504a4",
+                "forward-band-usdc-001-c630cdbb",
+                "forward-band-usdc-002-05c1476e",
+                "forward-band-usdc-003-eb4a0baf",
+                "forward-band-usdc-004-6c1eb423",
+                "forward-band-usdc-005-9548a80e",
+                "forward-band-usdc-006-1878eeb8",
+                "forward-band-usdc-007-356cd15f"
+            ]
+        );
+        assert_eq!(
+            ids("forward-band-usdt.yml"),
+            [
+                "forward-band-usdt-000-a8d14bf1",
+                "forward-band-usdt-001-c9348c82",
+                "forward-band-usdt-002-eb1b64d8",
+                "forward-band-usdt-003-ea6df8f2",
+                "forward-band-usdt-004-5654aa7d",
+                "forward-band-usdt-005-4a1c26d6",
+                "forward-band-usdt-006-66a4af06",
+                "forward-band-usdt-007-23321724"
             ]
         );
     }

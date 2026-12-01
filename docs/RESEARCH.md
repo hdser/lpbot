@@ -2,6 +2,135 @@
 
 What backtests on real history have shown, newest first. Each entry names the experiment files, so every figure can be rerun: `cargo run --release -p lpbot -- run <file>`, then `lpbot load-results` to see the runs in Grafana. All results here are in-sample unless an entry says otherwise.
 
+## 1 December 2026, at the end: band farming against its random-entry twins (B2)
+
+**The question.** Does band farming's sideways check pick better moments to enter, or would the same ranges and exits, entered as often at random, do as well? This was S3's third test, waiting for B2.
+
+**What was built.** `entry.random: { seed, rate }` (`crates/sim/src/engine.rs`, `RandomEntry`). At each look where a flat run has a range to enter and its other gates are open, a draw fixed by the seed and the look's slot (its time over `entry.check_every`) lets it start with the chance `rate`. Set with `regime` off, it is a strategy's twin: the same placement, width and exits, entered at random moments among those where it could have entered. The draws do not depend on where a replay starts, and a test feeds a twin block by block as paper mode does and gets the replay's result. The first version drew at every look, most of which have no range to enter; its twins made 1 to 6 campaigns in 44 months, against the setting's 25 to 55, and were discarded.
+
+**The test.** `r18twin-*`, 240 runs: the setting's placement, 600 ticks, 6% stop, 14 days and a day's wait, with no sideways check and `entry.random` at ten seeds and three rates (0.02, 0.05 and 0.1 of the looks with a range to enter), on the four ETH pools, placed or moved, $2,000 a run, gas fixed at 0.9 gwei, April 2023 to November 2026. The rates were chosen on one pool and one seed so the twins' campaigns bracket the setting's.
+
+| | Campaigns a run | Average result | Runs above zero |
+| --- | --- | --- | --- |
+| The setting (8 runs) | 34 | +41.3% | 7 of 8 |
+| Twins at 0.02 (80 runs) | 25 | −5.7% | 28 of 80 |
+| Twins at 0.05 (80 runs) | 42 | −6.8% | 26 of 80 |
+| Twins at 0.1 (80 runs) | 53 | −7.5% | 33 of 80 |
+
+- **Pool by pool, placement by placement**, 12 of the 240 twins (5%) did at least as well as the setting on the same pool and placement; of the 97 twins within 30% of its number of campaigns, 5 did. On WETH/USDT 0.05% with the range left in place, where the setting lost 15.7%, 7 of 30 twins did better; on the other seven pairs 0 to 2 of 30.
+- **Averaged over the eight pairs**, no one of the 30 random sets (a seed and a rate) came near the setting: the best made +30.9%, the average −6.7%, against +41.3%. Ranked first of 31, it is about a one-in-thirty chance that the order is luck.
+- **The best single twin beat the setting on 4 of the 8 pairs**: USDC/WETH 0.3% with both placements (by 7 and 16 points), USDC/WETH 0.05% left in place (by 14) and WETH/USDT 0.05% left in place (by 29, where the setting lost). Random luck on one pool can match it; on all of them at once it did not.
+- **So the sideways check adds about 48 points over 44 months** to ranges that, entered at random, lose about 7%.
+
+**What it does not settle.** The setting is the best of about 137 settings this family tried (`strategies/r18-band-farming.md`, the ledger). The pipeline's strict bar asks it to beat the best of that many twins, and it was set against 30. The forward runs are the test that does not depend on any of this.
+
+**What follows.** S3 is passed on its three tests as written in `docs/PIPELINE.md`, with the strict ledger bar not met. The forward runs (`forward-band-usdc`, `forward-band-usdt`) stay as they are. Random-entry twins are now part of every screen (S1) and robustness test (S3).
+
+## 1 December 2026, late: band farming's best setting at S3
+
+**The question.** In the band-farming grid (below), one setting made +41% at today's gas: sideways over three days (straightness at most 0.2), 600 ticks, a 6% stop, 14 days. Its neighbours in that grid lost, and it was the best of 80. Is it a peak found by chance, or the middle of a region that earns (`docs/PIPELINE.md`, S3)?
+
+**The test.** `r18s3-*`, 480 runs at $2,000, April 2023 to November 2026, gas fixed at 0.9 gwei unless said, every other setting as in R18:
+- **Shape** (`r18s3-shape-*`): widths 450, 600, 900 and 1,200 ticks (450 rounds to 480 on the 0.3% pools), stops of 5%, 6%, 8% and 10%, holds of 7, 14 and 30 days, on the four ETH pools, the range placed or moved: 384 runs.
+- **Gate** (`r18s3-gate-*`): sideways over two, three or five days at straightness 0.15, 0.2 or 0.25, with the setting's shape: 72 runs.
+- **Stress** (`r18s3-gas5-*`, `r18s3-latency-*`): the setting at 5 gwei (today's 99th percentile), and with three blocks between a decision and its fill instead of one.
+- **Pools it was not chosen on** (`r18s3-other-*`): USDC/WETH 1%, WETH/USDT 1%, WBTC/USDC 0.3% and WBTC/USDT 0.3%. The laptop's store held only the four ETH pools; these four pools' history was copied from the node. The WBTC pools hold no WETH, so their gas is priced at ETH $2,500 (`costs.eth_price_usd`).
+
+**The shape is a plateau at holds of one and two weeks.** The average of 8 runs a setting, in dollars against holding dollars, with the runs above zero:
+
+| Hold | Stop | 450 ticks | 600 | 900 | 1,200 |
+| --- | --- | --- | --- | --- | --- |
+| 7 days | 5% | +5.3 (6/8) | +8.6 (5/8) | +9.2 (6/8) | +9.1 (6/8) |
+| 7 days | 6% | +13.7 (5/8) | +6.6 (4/8) | +10.1 (7/8) | +8.3 (6/8) |
+| 7 days | 8% | +4.0 (3/8) | +9.1 (6/8) | +6.7 (5/8) | +8.4 (6/8) |
+| 7 days | 10% | +0.3 (4/8) | 0.0 (3/8) | +4.2 (5/8) | +7.9 (6/8) |
+| 14 days | 5% | +42.8 (8/8) | +43.4 (7/8) | +19.2 (6/8) | +17.2 (6/8) |
+| 14 days | 6% | +59.9 (7/8) | **+41.3 (7/8)** | +19.6 (6/8) | +17.2 (6/8) |
+| 14 days | 8% | +36.1 (7/8) | +38.0 (7/8) | +15.8 (6/8) | +14.6 (6/8) |
+| 14 days | 10% | +28.1 (6/8) | +31.4 (7/8) | +11.9 (6/8) | +12.3 (6/8) |
+| 30 days | 5% | +13.0 (6/8) | +6.2 (4/8) | −1.5 (6/8) | −5.8 (2/8) |
+| 30 days | 6% | +25.2 (7/8) | +1.7 (4/8) | −1.6 (5/8) | −4.9 (0/8) |
+| 30 days | 8% | +6.7 (5/8) | +5.6 (5/8) | −10.7 (4/8) | −5.4 (2/8) |
+| 30 days | 10% | −14.6 (2/8) | −0.8 (4/8) | −18.1 (2/8) | −11.6 (2/8) |
+
+- 38 of the 48 settings ended above zero (median +8.5%), and 247 of the 384 runs. Every setting with a hold of 7 or 14 days did, one only just; 6 of the 16 with 30 days did.
+- **In each period:** 14 of the 16 settings with a 14-day hold were above zero in all three periods (April 2023 to April 2025, May to August 2025, September 2025 to November 2026), at +9.2%, +9.9% and +8.9% on average. With 7 days, 8 of 16; with 30 days, none.
+- **By pool:** WETH/USDT 0.3% 87 of 96 runs above zero (+28.4% on average), USDC/WETH 0.3% 81 (+24.8%), USDC/WETH 0.05% 67 (+9.7%), WETH/USDT 0.05% 12 (−17.6%). The one pool where it fails is the one where every family has done worst.
+- The setting itself reran to the same figures as in R18, run by run.
+
+**The gate is a plateau from two to five days.** With the setting's shape, every one of the nine gates averaged above zero: two days +4.2% to +18.6%, three days +17.7% to +45.0%, five days +19.1% to +42.1%, with 5 to 8 of their 8 runs above zero each. A sideways week (seven days) lost at the same shape in R18 (−16.2% and −18.2%), and so did no gate (−15.8%, with about twice the campaigns).
+
+**Stress.**
+- Three blocks of latency: +44.2% on average, against +41.3% at one block.
+- At 5 gwei: +20.4% on average; gas took 15% to 30% of the capital. WETH/USDT 0.05% lost (−30.0% and −10.2%), the other three pools made +14% to +48%.
+- On pools it was not chosen on, all eight runs ended above zero: USDC/WETH 1% +13.8% and +14.7%, WETH/USDT 1% +1.6% and +4.0%, WBTC/USDC 0.3% +0.7% and +27.9%, WBTC/USDT 0.3% +0.05% and +19.8%. They made 13 to 18 campaigns each over the 44 months, with drawdowns of 7% to 15%.
+
+**The bootstrap.** The setting's campaigns summed by the month they opened, averaged over its 8 runs: +41.3% over 44 months, +0.94% a month, 22 months above zero. Over 5,000 draws of 44 months with replacement, the 10th percentile was +6.7%, the 5th −2.4%, the median +41.5%, and 93.8% of the draws ended above zero.
+
+**Checked.** The sideways measure looks back only: `TickBuckets::efficiency` reads the closes of the buckets that ended before the look (`crates/data/src/odds.rs`).
+
+**What it does not show yet.**
+- **The region was found on these same 44 months.** The pools it was not chosen on are the only part out of sample, and they share ETH's path with the rest; the WBTC pools do not.
+- **No random-entry twin yet.** No gate at the same shape lost, but it entered twice as often, which is not the same test. (Done later that night, above: no random set of twins came near it.)
+- **Drawdowns of 13% to 31%** on the ETH pools at the setting itself. At $2,000 that is $260 to $620 at the worst point.
+
+**What follows.**
+- **It passes two of S3's three tests:** the neighbours keep the sign at holds of one and two weeks, and the bootstrap's 10th percentile is above zero. The third, the random-entry twin, waits for B2.
+- **Forward:** at the owner's word, the setting runs on paper at the head on the node from 2 December 2026, 00:10 UTC, on all eight pools tested, placed or moved, $2,000 a run, gas at each block's price, from 2 December (`forward-band-usdc`, `forward-band-usdt`, 16 runs). B2 is built meanwhile.
+- **No money goes in on this.** The ladder's gates (30 days and 5 campaigns forward, at least) come first.
+
+## 1 December 2026, night: band farming (R18) at the owner's size
+
+**The question.** In the week to 1 December ETH chopped between $1,580 and $1,750, and a range of $1,620 to $1,680 placed with hindsight would have earned about 7% in fees and ended back in dollars (an estimate from the live minute bars, not a run). As a rule: once ETH has gone sideways, provide dollars below the price where it crossed most lately, and get out when the band breaks. Does that hold over 44 months, at the owner's $2,000 and today's gas (`docs/PIPELINE.md`, R18)?
+
+**The test.** `r18-band-*` and `r18-band-today-gas-*`, 640 runs: USDC/WETH and WETH/USDT at 0.05% and 0.3%, April 2023 to November 2026, $2,000 each with a 50% loss limit.
+- **Entry:** a look every hour; a one-sided dollar range below the price where price crossed most over the last day and week (`entry.place: zone`, `zone.lookbacks: [1d, 7d]`), 300 or 600 ticks wide; no entry for less than 100 times its gas (`entry.min_gas_multiple`); a day's wait after each campaign.
+- **Exit:** a 3% or 6% loss (`exit.max_loss_pct`), or after 3 or 14 days; the range left in place or moved to a busier one (`entry.reposition`).
+- **Gates:** none; sideways over three days (straightness at most 0.2); sideways over a week (at most 0.2, or 0.3); and a sideways week with price in the lower half of the month's band, the owner's "a little above the bottom".
+- **Gas:** each block's price, and, in the `today-gas` files, 0.9 gwei throughout (the 90th percentile since September 2025).
+
+**In sample.** The average of 64 runs a gate (16 a pool), in dollars against holding them:
+
+| Gate | Gas as it was | Runs above zero | Today's gas | Runs above zero |
+| --- | --- | --- | --- | --- |
+| No gate | −41.9% | 1 | −35.7% | 3 |
+| Sideways three days | −23.1% | 13 | −14.8% | 15 |
+| Sideways week (0.2) | −32.9% | 3 | −30.3% | 2 |
+| Sideways week (0.3) | −37.9% | 1 | −32.7% | 0 |
+| Sideways week, low in the month's band | −26.3% | 4 | −14.3% | 19 |
+
+- **The family loses at either gas.** One gate on one pool ended above zero on average. The 0.3% pools lost least: the owner's gate came to +3.6% on WETH/USDT 0.3% and −4.2% on USDC/WETH 0.3% at today's gas, against −28% on both 0.05% pools.
+- **By period, at today's gas,** the owner's gate made −2.5% from April 2023 to April 2025, −0.7% from May to August 2025, and −11.1% from September 2025 to November 2026; sideways three days −9.8%, +2.3% and −7.3%. The cheap-gas months were not the good ones.
+- **Settings, at today's gas:** 600 ticks −13.2% against 300 ticks −37.9%; ranges left in place −22.2% against moved −28.9%; a 6% stop −23.4% against 3% −27.7%; 14 days −24.5% against 3 days −26.6%. Wider, slower and left alone was better throughout.
+
+**Fees against price** (E6; each run's campaigns summed in percent of capital, averaged over the gate's runs, today's gas):
+
+| Gate | Fees | Direction | Rest of price | Gas | Result | Hedged |
+| --- | --- | --- | --- | --- | --- | --- |
+| No gate | 144.1 | −30.3 | −135.2 | 14.3 | −35.7 | −5.5 |
+| Sideways three days | 108.6 | −13.2 | −100.8 | 9.4 | −14.8 | −1.6 |
+| Sideways week, low in the band | 79.1 | −12.3 | −75.2 | 5.9 | −14.3 | −2.0 |
+
+- **The ranges earned a great deal and gave nearly all of it back.** Over 44 months the ungated runs collected fees worth 1.4 times their capital; price moving through the ranges took 1.35 times, and the fall of ETH through them a further 0.3.
+- **The sideways gates halve the loss to direction**, as meant, but not the rest: a sideways week breaks often enough.
+- **Campaign by campaign** (today's gas): the winners earned about 2.0% in fees, lost 0.2% to price, were held five days and in range 37% of the time; the losers earned 0.8%, lost 2.7% to price, were held under three days and in range 25%. The stops, a fifth of all campaigns, lost 4.3% each; a round trip made about 3%.
+
+**Out of sample** (`lpbot select walk-forward`, months of 30 days, the last 38 scored):
+- **Choosing the gate for all four pools at once:** no way of choosing held up, at either gas. At today's gas the best of the last three months made −19.8%, of the last six −12.2%, the best so far −10.3%, against −26.6% for the average gate; even the best gate with hindsight lost 16.5%.
+- **Choosing the width** the same way: nothing held up.
+- **Choosing single runs pool by pool:** 1 of 12 ways held up at today's gas (+2.4%, USDC/WETH 0.05%), 2 of 12 at the gas as it was (+13.1% and +15.4%, USDC/WETH 0.3%). As in every round, choosing among single runs is mostly noise.
+
+**One corner of the grid.** Sideways three days, 600 ticks, a 6% stop and 14 days:
+- At today's gas it made +41.3% on average over 44 months, about 10% a year: 7 of its 8 runs above zero (+26% to +65%, and −15.7% on WETH/USDT 0.05% with the range left in place), worst drawdowns 13% to 31%, 25 to 55 campaigns. It was above zero in each period (+15.5%, +18.1%, +7.7%), and 6 of its 8 runs in the last fifteen months. At the gas as it was, +15.3%, 5 of 8 above zero.
+- **It is a peak, not a plateau:** the same shape under the other four gates lost 13% to 18% at today's gas (8% to 30% at the gas as it was), and its neighbours (a 3% stop, or 3 days) lost 2% to 16%. It sits at the corner of the grid (widest, slowest, loosest stop), so the next settings out are untested. And it is the best of 80 settings, which no way of choosing found in time.
+
+**The week the owner saw.** Campaigns opened from 20 November 2026 mostly won: under the sideways-week gate 37 of 58 at +1.16% each on average, under sideways three days 52 of 84 at +0.41% (today's gas). The rule caught the chop the owner saw. Over 44 months, the weeks like it paid less than the weeks that broke took.
+
+**What follows.**
+- **Band farming as a family does not go forward.**
+- **The corner goes to S3** (`docs/PIPELINE.md`): a grid around and beyond it (stops of 5% to 10%, holds of 7 to 30 days, widths of 450 to 1,200 ticks, sideways windows of two to five days and straightness 0.15 to 0.25), and a random-entry twin when B2 lands. If the neighbourhood holds up, it is frozen and runs forward on paper; if it does not, it was the best of 80 by chance.
+- **Wider, slower and left alone** won in every comparison here, as in E7 and the regime family.
+
 ## 1 December 2026, last: the patience rules from 2023 (E4, E5), with the E6 diagnostics
 
 **The question.** On 30 November always-wait beat the adaptive patience decision out of sample in all six calibrations, over 32 two-week windows of a rising market. Does that hold on the store from 2023, which adds 56 windows and months when ETH fell? And what do the three fixed rules do in sample over 44 months, read with the E6 diagnostics?

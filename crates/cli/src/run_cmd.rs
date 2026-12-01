@@ -20,7 +20,7 @@ use lpbot_risk::LossLimit;
 use lpbot_sim::agent::{AgentAction, AgentDecision, AgentPlan};
 use lpbot_sim::engine::{
     self, decision_scores, Dollar, FollowSpan, GasModel, MoveDirection, Output, Place, Policy,
-    Regime, Settings, Shape, Token, DEFAULT_SIGNAL_STEP,
+    RandomEntry, Regime, Settings, Shape, Token, DEFAULT_SIGNAL_STEP,
 };
 use lpbot_sim::tables::{write_run, PoolRankRow, RunInfo};
 use lpbot_strategy::adaptive::{AdaptiveParams, Conditioning};
@@ -699,6 +699,37 @@ pub fn place(strategy: &StrategyConfig) -> Result<Place> {
     }
 }
 
+/// The random-entry twin (`entry.random`): `{ seed: <whole number>, rate:
+/// <chance a look opens the gate> }`, or left out or null for none.
+pub fn random_entry(strategy: &StrategyConfig) -> Result<Option<RandomEntry>> {
+    let shape = "entry.random must be { seed: <a whole number>, rate: <the chance a look lets a \
+                 campaign start, above 0 and at most 1> }, such as { seed: 1, rate: 0.01 }, or \
+                 left out";
+    match lookup(&strategy.extra, &["entry", "random"]) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Mapping(map)) => {
+            let seed = map
+                .get("seed")
+                .and_then(Value::as_u64)
+                .ok_or_else(|| anyhow!("{shape}"))?;
+            let rate = map
+                .get("rate")
+                .and_then(Value::as_f64)
+                .filter(|rate| rate.is_finite() && *rate > 0.0 && *rate <= 1.0)
+                .ok_or_else(|| anyhow!("{shape}"))?;
+            if let Some(key) = map
+                .keys()
+                .filter_map(Value::as_str)
+                .find(|key| !["seed", "rate"].contains(key))
+            {
+                bail!("entry.random has no setting `{key}`; {shape}");
+            }
+            Ok(Some(RandomEntry { seed, rate }))
+        }
+        Some(_) => bail!("{shape}"),
+    }
+}
+
 /// How long each patience decision is scored against the options not
 /// taken (`patience.score_horizon`): a duration, or left out, null or
 /// `off`, which scores nothing.
@@ -1067,6 +1098,7 @@ fn settings(
         move_window: duration(&strategy.extra, &["entry", "move_window"], 4 * 3_600)?,
         move_direction: move_direction(strategy)?,
         regime: regime(strategy)?,
+        random_entry: random_entry(strategy)?,
         width_vol_multiple: number(&strategy.extra, &["entry", "width_vol_multiple"]),
         follow: follow_spans(strategy, history.snapshot.pool)?,
         follow_join_within: duration(&strategy.extra, &["follow", "join_within"], 3_600)?,
@@ -1932,6 +1964,39 @@ pub(crate) mod tests {
             .unwrap_err()
             .to_string();
         assert!(err.contains("zone") && err.contains("nearest"), "{err}");
+    }
+
+    #[test]
+    fn the_random_entry_twin_is_read_as_a_seed_and_a_rate() {
+        assert_eq!(random_entry(&strategy(BASE)).unwrap(), None);
+        assert_eq!(
+            random_entry(&strategy(&format!("{BASE}entry: {{ random: null }}\n"))).unwrap(),
+            None
+        );
+        assert_eq!(
+            random_entry(&strategy(&format!(
+                "{BASE}entry: {{ random: {{ seed: 4, rate: 0.02 }} }}\n"
+            )))
+            .unwrap(),
+            Some(RandomEntry {
+                seed: 4,
+                rate: 0.02
+            })
+        );
+        for bad in [
+            "{ rate: 0.02 }",
+            "{ seed: 4 }",
+            "{ seed: -1, rate: 0.02 }",
+            "{ seed: 4, rate: 0 }",
+            "{ seed: 4, rate: 1.5 }",
+            "{ seed: 4, rate: 0.02, every: 2 }",
+            "0.02",
+        ] {
+            let err = random_entry(&strategy(&format!("{BASE}entry: {{ random: {bad} }}\n")))
+                .unwrap_err()
+                .to_string();
+            assert!(err.contains("entry.random"), "{bad}: {err}");
+        }
     }
 
     #[test]

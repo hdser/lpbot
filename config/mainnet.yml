@@ -89,6 +89,7 @@ strategies:
     #   band_min: null                 # where price sits in the band, 0 (its low) to 1 (its high): at least here
     #   band_max: null                 # and at most here
     # entry.place: (optional)          # where a one-sided entry goes: zone (the range crossed most among those crossed lately; the default) | nearest (next to the price, crossed or not)
+    # entry.random: (optional)         # the random-entry twin, { seed: 1, rate: 0.05 }: a look with a range to enter starts a campaign only by that chance, on top of the other gates; a baseline, not a strategy
     patience:
       mode: adaptive                 # or a fixed rule: wait | flip | close
       decide_every: 1h

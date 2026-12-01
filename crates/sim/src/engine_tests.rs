@@ -15,8 +15,8 @@ use lpbot_venues::uniswap_v3::tick_math::get_sqrt_ratio_at_tick;
 use crate::agent::{AgentAction, AgentDecision, AgentPlan};
 use crate::engine::{
     after_protocol, diluted_fee_growth, run, share_of, thinnest_liquidity, to_f64, Dollar,
-    FollowSpan, GasModel, MoveDirection, Output, Place, Policy, Regime, Settings, Shape, SimError,
-    Token,
+    FollowSpan, GasModel, MoveDirection, Output, Place, Policy, RandomEntry, Regime, Settings,
+    Shape, SimError, Token,
 };
 
 const T0: u64 = 1_800_000_000;
@@ -141,6 +141,7 @@ fn settings(rule: FixedRule) -> Settings {
         move_window: 4 * HOUR,
         move_direction: MoveDirection::Any,
         regime: Regime::off(),
+        random_entry: None,
         width_vol_multiple: None,
         follow: None,
         follow_join_within: HOUR,
@@ -2704,6 +2705,95 @@ fn the_longest_regime_window_counts_only_gates_that_are_set() {
         ..Regime::off()
     };
     assert_eq!(band.longest_window(), 14 * DAY);
+}
+
+// --- the random-entry twin ------------------------------------------------
+
+#[test]
+fn random_entries_are_fixed_by_the_seed_and_the_look() {
+    let random = RandomEntry { seed: 7, rate: 0.1 };
+    // The same look draws the same way every time.
+    assert_eq!(random.allows(12_345), random.allows(12_345));
+    // About one look in ten opens the gate.
+    let opened = (0..100_000u64).filter(|&slot| random.allows(slot)).count();
+    assert!((9_500..10_500).contains(&opened), "{opened}");
+    // A rate of 1 always opens it.
+    let always = RandomEntry { seed: 7, rate: 1.0 };
+    assert!((0..1_000u64).all(|slot| always.allows(slot)));
+    // Another seed draws otherwise.
+    let other = RandomEntry { seed: 8, rate: 0.1 };
+    let differ = (0..10_000u64)
+        .filter(|&slot| random.allows(slot) != other.allows(slot))
+        .count();
+    assert!((1_400..2_200).contains(&differ), "{differ}");
+}
+
+#[test]
+fn the_random_entry_twin_draws_only_when_a_campaign_starts() {
+    let (history, all) = month();
+    let base = all[0].clone();
+    let with = |random_entry: Option<RandomEntry>| {
+        let settings = Settings {
+            random_entry,
+            ..base.clone()
+        };
+        run(history.snapshot.state.clone(), &history.events, &settings).unwrap()
+    };
+    let plain = with(None);
+    assert!(plain.campaigns.len() >= 2, "{}", plain.campaigns.len());
+
+    // A gate that always opens changes nothing.
+    assert_eq!(with(Some(RandomEntry { seed: 3, rate: 1.0 })), plain);
+
+    // A rare gate starts campaigns later, and the same seed again gives the
+    // same run.
+    let rare = with(Some(RandomEntry {
+        seed: 3,
+        rate: 0.05,
+    }));
+    assert_eq!(
+        with(Some(RandomEntry {
+            seed: 3,
+            rate: 0.05
+        })),
+        rare
+    );
+    assert!(rare.campaigns.len() <= plain.campaigns.len());
+    if let (Some(first), Some(plain_first)) = (rare.campaigns.first(), plain.campaigns.first()) {
+        assert!(first.opened_time >= plain_first.opened_time);
+    }
+    // Other seeds start them at other times.
+    let opened =
+        |out: &Output| -> Vec<u64> { out.campaigns.iter().map(|c| c.opened_time).collect() };
+    let seeds: std::collections::BTreeSet<Vec<u64>> = (0..8)
+        .map(|seed| opened(&with(Some(RandomEntry { seed, rate: 0.05 }))))
+        .collect();
+    assert!(seeds.len() > 1, "eight seeds opened at the same times");
+
+    // Fed block by block, as paper mode is, it decides as the replay does.
+    let settings = Settings {
+        random_entry: Some(RandomEntry {
+            seed: 3,
+            rate: 0.05,
+        }),
+        ..base.clone()
+    };
+    let mut stream = Stream::start(history.snapshot.state.clone(), &settings).unwrap();
+    feed(&mut stream, &history.events, settings.trade_to);
+    assert_eq!(stream.finish().unwrap(), rare);
+}
+
+#[test]
+fn a_random_entry_rate_outside_its_range_is_refused() {
+    let (history, all) = month();
+    for rate in [0.0, -0.1, 1.5, f64::NAN] {
+        let settings = Settings {
+            random_entry: Some(RandomEntry { seed: 1, rate }),
+            ..all[0].clone()
+        };
+        let err = run(history.snapshot.state.clone(), &history.events, &settings).unwrap_err();
+        assert!(err.to_string().contains("entry.random.rate"), "{err}");
+    }
 }
 
 // --- the stream and the steps: the seam to the executor --------------------

@@ -1,0 +1,42 @@
+# R18 at S3 (docs/PIPELINE.md): band farming's best setting on 1 December 2026
+# was sideways over three days (straightness at most 0.2), 600 ticks, a 6%
+# stop and 14 days (strategies/r18-band-farming.md). This file tests its gate:
+# sideways over two, three or five days, at straightness 0.15, 0.2 or 0.25,
+# with its shape, on WETH/USDT 0.3%, with gas fixed at 0.9 gwei. Expands into
+# 18 runs. $2,000 a run, April 2023 to November 2026.
+#
+#   cargo run --release -p lpbot -- run experiments/r18s3-gate-weth-usdt-03.yml --results-dir runs/r18s3
+
+experiment: r18s3-gate-weth-usdt-03
+base: config/mainnet.yml
+mode: backtest
+window: { from: 2023-04-01, to: 2026-11-30 }
+run: { capital_usd: 2000, loss_limit_pct: 50, autonomy: auto }
+strategy: eth-zone-roundtrip
+set:
+  costs.gas: fixed
+  costs.gas_price_gwei: 0.9
+sweep:
+  pool: ["0x4e68Ccd3E89f51C3074ca5072bbAC773960dFa36"]   # WETH/USDT 0.3%
+  value_token: [USDT]
+  capital_share: [1.0]
+  entry.check_every: [1h]
+  entry.min_gas_multiple: [100]
+  patience.mode: [wait]
+  entry.place: [zone]
+  zone.lookbacks: [[1d, 7d]]
+  entry.cooldown: [1d]
+  entry.reposition: [true, false]
+  entry.width_ticks: [600]
+  exit.max_loss_pct: [6]
+  exit.max_hold: [14d]
+  regime:
+    - { chop_window: 2d, max_efficiency: 0.15 }
+    - { chop_window: 2d, max_efficiency: 0.2 }
+    - { chop_window: 2d, max_efficiency: 0.25 }
+    - { chop_window: 3d, max_efficiency: 0.15 }
+    - { chop_window: 3d, max_efficiency: 0.2 }
+    - { chop_window: 3d, max_efficiency: 0.25 }
+    - { chop_window: 5d, max_efficiency: 0.15 }
+    - { chop_window: 5d, max_efficiency: 0.2 }
+    - { chop_window: 5d, max_efficiency: 0.25 }
