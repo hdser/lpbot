@@ -52,7 +52,7 @@ What backtests on real history have shown, newest first. Each entry names the ex
 
 **What follows.**
 - **It passes two of S3's three tests:** the neighbours keep the sign at holds of one and two weeks, and the bootstrap's 10th percentile is above zero. The third, the random-entry twin, waits for B2.
-- **Forward:** at the owner's word, the setting runs on paper at the head on the node since 1 December 2026, 21:34 UTC, on all eight pools tested, placed or moved, $2,000 a run, gas at each block's price, from 2 December (`forward-band-usdc`, `forward-band-usdt`, 16 runs). B2 is built meanwhile.
+- **Forward:** at the owner's word, the setting runs on paper at the head on the node from 2 December 2026, 00:10 UTC, on all eight pools tested, placed or moved, $2,000 a run, gas at each block's price, from 2 December (`forward-band-usdc`, `forward-band-usdt`, 16 runs). B2 is built meanwhile.
 - **No money goes in on this.** The ladder's gates (30 days and 5 campaigns forward, at least) come first.
 
 ## 1 December 2026, night: band farming (R18) at the owner's size

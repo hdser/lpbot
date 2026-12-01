@@ -325,9 +325,11 @@ Running on the node (each in its own `tmux` session, output also in `logs/paper-
 | Session | Experiment | Since |
 | --- | --- | --- |
 | `paper-usdc`, `paper-usdt` | `forward-regime-usdc`, `forward-regime-usdt` | 30 November 2026 |
-| `paper-band-usdc`, `paper-band-usdt` | `forward-band-usdc`, `forward-band-usdt` (R18, `strategies/r18-band-farming.md`), 16 runs, window from 2 December 2026 | 1 December 2026, 21:34 UTC |
+| `paper-band-usdc`, `paper-band-usdt` | `forward-band-usdc`, `forward-band-usdt` (R18, `strategies/r18-band-farming.md`), 16 runs, window from 2 December 2026 | 2 December 2026, 00:10 UTC (queued in the sessions on 1 December) |
 
 The band files were copied to the node before the pull request that holds them merged, so they sit untracked in `~/lpbot/experiments`, byte for byte the same. If the `git pull` that brings them refuses to overwrite them, delete the two files and pull again; the runs have read them already.
+
+A paper run whose window opens after the newest stored day sets up, then stops at its first step (`no events stored for pool … on <the window's first day>`). Start it once that day has begun and its first blocks are stored, as the band runs were (a `sleep` until 00:10 UTC before the command). It should wait instead; that is a bug to fix.
 
 - Each step (every minute, `--every`) it brings each pool its runs trade, once, and the gas to the head under the store's lock, so a forward agent's look and the nightly jobs wait for it a moment, and the Codex runner puts a look off to its next turn if it finds the lock held; and writes the tables to `runs/paper/<experiment>`; `make load RESULTS=runs/paper/<experiment>` puts them on the dashboards.
 - Every 60 steps (about an hour, `--check-every`) it replays the whole history it has seen and prints `equals the replay`, or `DIFFERS from the replay of the same blocks`. A difference is a bug: stop it and keep the output. M2's gate is two weeks of `equals`, with a reorg and a restart in them.
