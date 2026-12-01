@@ -1,0 +1,43 @@
+# Band farming (R18) forward, as a rule: once the price has gone sideways over
+# three days (straightness at most 0.2), a one-sided USDC range 600 ticks wide
+# below the price, where it crossed most over the last day and week, held
+# while it fills and empties; out at a 6% loss or after 14 days; a day's wait
+# after each campaign; the range left in place or moved to a busier one. The
+# setting was chosen on history to 30 November 2026 and held up at S3
+# (docs/RESEARCH.md, 1 December 2026, late; strategies/r18-band-farming.md).
+# The window opens on 2 December 2026, so every day in it is one no setting
+# was chosen on. At the owner's smallest capital, $2,000 a run, gas at each
+# block's price. On USDC/WETH 0.05%, 0.3% and 1%, and WBTC/USDC 0.3%. 8 runs. It runs as a paper run at the head on the node
+# (deploy/RUNBOOK.md, "Paper mode"). Change nothing here once it runs.
+#
+#   target/release/lpbot paper experiments/forward-band-usdc.yml
+#   cargo run --release -p lpbot -- run experiments/forward-band-usdc.yml --results-dir runs/forward-band
+
+experiment: forward-band-usdc
+base: config/mainnet.yml
+mode: backtest
+window: { from: 2026-12-02, to: open }
+run: { capital_usd: 2000, loss_limit_pct: 50, autonomy: auto }
+strategy: eth-zone-roundtrip
+set:
+  costs.eth_price_usd: 1700       # prices the gas on the WBTC pool, which holds no WETH; ETH on 1 December 2026
+sweep:
+  pool:
+    - "0x88e6A0c2dDD26FEEb64F039a2c41296FcB3f5640"   # USDC/WETH 0.05%
+    - "0x8ad599c3A0ff1De082011EFDDc58f1908eb6e6D8"   # USDC/WETH 0.3%
+    - "0x7BeA39867e4169DBe237d55C8242a8f2fcDcc387"   # USDC/WETH 1%
+    - "0x99ac8cA7087fA4A2A1FB6357269965A2014ABc35"   # WBTC/USDC 0.3%
+  value_token: [USDC]
+  capital_share: [1.0]
+  entry.check_every: [1h]
+  entry.min_gas_multiple: [100]
+  patience.mode: [wait]
+  entry.place: [zone]
+  zone.lookbacks: [[1d, 7d]]
+  entry.width_ticks: [600]
+  exit.max_loss_pct: [6]
+  exit.max_hold: [14d]
+  entry.cooldown: [1d]
+  entry.reposition: [true, false]
+  regime:
+    - { chop_window: 3d, max_efficiency: 0.2 }
