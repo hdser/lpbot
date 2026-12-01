@@ -81,6 +81,7 @@ The same scorecard for all, so candidates can be ranked against each other and n
 | R8 | Gas-aware entries (B4): no entry above a gas price | Avoiding the spikes the fast-move entries paid | 7 to 62 gwei paid in 2025 | A sweep on R1 and R5 |
 | R15 | Depeg ladder on USDC/USDT: one-sided ranges at about 0.97 to 0.995, left in place | A depeg that comes back, bought below the peg | Our store holds March 2023, when USDC traded far below USDT | S1 on 2023 alone, one range first (several need B5) |
 | R16 | Wide one-sided ranges, 50% to 200%, held a week or more, while the long trend allows | A slow scaled buy of ETH that earns fees | The widths and holding times that did best in the year of closed positions Bitquery counted | S1 against buying ETH in equal parts over the same weeks |
+| R18 | Band farming: once price has gone sideways for a few days after a fall, a range over the part of the band it crossed most (`regime.max_efficiency`, `entry.place: zone`), out when price leaves the band | That a sideways market stays sideways for a few more days | The owner's observation of 24 November to 1 December 2026: ETH chopped between $1,580 and $1,750, and a range of $1,620 to $1,680 placed with hindsight would have earned about 7% in fees in the week and ended back in dollars (estimated from the live minute bars). The same range in the weeks of 9 and 16 November, which fell 15% to 30%, would have been run through. The question is how often a sideways week stays sideways | S1 on all four ETH pools from 2023, with the breakout exit and without; first in the queue |
 
 ### Rules that need code first
 
@@ -173,7 +174,7 @@ In order. Each is a pull request with its tests; none changes a stored result un
 
 | Weeks | Rules | Agents | Build |
 | --- | --- | --- | --- |
-| 1 to 2 | R1 to R8, R15 and R16 through S1 at $2,000 and $6,000; R1, R3, R4 and R5 first | A2's mandates on one model, post-cutoff weeks, by hand as the wording tests were | B1 to B4 |
+| 1 to 2 | R1 to R8, R15, R16 and R18 through S1 at $2,000 and $6,000; R18, R1, R3, R4 and R5 first | A2's mandates on one model, post-cutoff weeks, by hand as the wording tests were | B1 to B4 |
 | 3 to 4 | Survivors through S2 and S3; C1's study | A1 bench; A8 on the bands already recorded | B7, B8 |
 | 5 to 6 | C1's clusters as cards through S1; R9 and R10 once B5 lands; R14 | A3, A5, A6 on the bench | B5, B9 |
 | 7 to 8 | Whatever passed S3 goes forward; the first monthly review | The best two setups forward on two models | B6 |
