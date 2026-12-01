@@ -71,6 +71,121 @@ fn stored() -> Forward {
     }
 }
 
+/// Appends a decision to the agent's decisions file, as `agent decide`
+/// does, shown at `look` with its next look `next` later.
+fn decided(who: &Identity, look: u64, next: &str) {
+    use std::io::Write as _;
+    std::fs::create_dir_all(who.decisions.parent().unwrap()).unwrap();
+    let mut file = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&who.decisions)
+        .unwrap();
+    writeln!(
+        file,
+        "{}",
+        json!({"look": look, "action": "stay_out", "next": next})
+    )
+    .unwrap();
+}
+
+#[test]
+fn an_inbox_wait_ends_at_once_when_the_agents_own_look_is_already_due() {
+    let p = forward_panel("inbox-due-now");
+    let run_b = p.runs[1].clone();
+    // b has decided nothing yet, so its first look is due since the
+    // window's start: a wait of an hour returns at once.
+    let started = std::time::Instant::now();
+    let found = inbox(&run_b, 3_600, Duration::from_millis(20)).unwrap();
+    assert_eq!(
+        found,
+        Inbox {
+            open: 0,
+            ended: InboxEnd::LookDue
+        }
+    );
+    assert!(started.elapsed() < Duration::from_secs(30));
+}
+
+#[test]
+fn an_inbox_wait_ends_when_the_agents_own_look_comes_due() {
+    let p = forward_panel("inbox-due-soon");
+    let run_b = p.runs[1].clone();
+    let panel = identities(&p.runs);
+    // b's next look comes due two seconds from now, well inside its wait.
+    let now = crate::agent_log::now_unix();
+    decided(&panel[1], now + 2 - 3_600, "1h");
+    assert_eq!(own_look_due(&run_b, &panel[1]).unwrap(), Some((2, now + 2)));
+    let started = std::time::Instant::now();
+    let found = inbox(&run_b, 60, Duration::from_millis(20)).unwrap();
+    assert_eq!(found.ended, InboxEnd::LookDue);
+    assert!(started.elapsed() >= Duration::from_secs(1), "it waited");
+    assert!(
+        started.elapsed() < Duration::from_secs(30),
+        "it did not wait out the minute"
+    );
+}
+
+#[test]
+fn an_inbox_wait_runs_out_before_a_look_due_later() {
+    let p = forward_panel("inbox-time-up");
+    let run_b = p.runs[1].clone();
+    let panel = identities(&p.runs);
+    decided(&panel[1], crate::agent_log::now_unix(), "1h");
+    let found = inbox(&run_b, 1, Duration::from_millis(20)).unwrap();
+    assert_eq!(
+        found,
+        Inbox {
+            open: 0,
+            ended: InboxEnd::TimeUp
+        }
+    );
+}
+
+#[test]
+fn a_backtest_has_no_look_due_by_the_wall_clock() {
+    let p = forward_panel("inbox-backtest");
+    let mut run_b = p.runs[1].clone();
+    run_b.config.window.as_mut().unwrap().to = "2026-01-10".into();
+    let panel = identities(&p.runs);
+    assert_eq!(own_look_due(&run_b, &panel[1]).unwrap(), None);
+    // A decision still being written is left out until its line ends.
+    let forward = &p.runs[1];
+    decided(&panel[1], 1_000, "1h");
+    std::fs::OpenOptions::new()
+        .append(true)
+        .open(&panel[1].decisions)
+        .and_then(|mut f| std::io::Write::write_all(&mut f, b"{\"look\": 9"))
+        .unwrap();
+    assert_eq!(
+        own_look_due(forward, &panel[1]).unwrap(),
+        Some((2, 1_000 + 3_600))
+    );
+}
+
+#[test]
+fn a_due_look_comes_before_a_question_and_both_before_the_time_is_up() {
+    assert_eq!(inbox_ends(0, 100, 200, Some(150)), None);
+    assert_eq!(inbox_ends(0, 100, 200, None), None);
+    assert_eq!(inbox_ends(0, 150, 200, Some(150)), Some(InboxEnd::LookDue));
+    assert_eq!(inbox_ends(2, 150, 200, Some(150)), Some(InboxEnd::LookDue));
+    assert_eq!(inbox_ends(2, 100, 200, Some(150)), Some(InboxEnd::Question));
+    assert_eq!(inbox_ends(0, 200, 200, Some(300)), Some(InboxEnd::TimeUp));
+    assert_eq!(inbox_ends(0, 200, 200, None), Some(InboxEnd::TimeUp));
+}
+
+#[test]
+fn the_due_look_text_says_which_look_and_what_to_run() {
+    let due = 1_764_565_680; // 2025-12-01 05:08 UTC
+    let text = look_due_text("a", 41, due, due + 40 * 60);
+    assert!(text.contains("Your look 41 is due since"), "{text}");
+    assert!(text.contains("(40 min ago)"), "{text}");
+    assert!(
+        text.contains("lpbot agent next <experiment> --agent a"),
+        "{text}"
+    );
+}
+
 fn identities(runs: &[ResolvedRun]) -> Vec<Identity> {
     runs.iter()
         .map(|r| {
@@ -269,7 +384,7 @@ fn answering_an_older_question_carries_the_newer_market_seen_in_its_inbox() {
         })
         .unwrap();
     }
-    assert_eq!(inbox(run_b, 0, Duration::from_millis(10)).unwrap(), 2);
+    assert_eq!(inbox(run_b, 0, Duration::from_millis(10)).unwrap().open, 2);
     let read = read_pending(&who_b.decisions).unwrap().record.unwrap()["board_read"].clone();
     assert_eq!(read[0]["as_of"].as_u64(), Some(at + 120));
     assert_eq!(read[1]["as_of"].as_u64(), Some(at - 120));
@@ -307,6 +422,8 @@ fn a_waiting_inbox_returns_as_soon_as_a_question_arrives_and_answers_once_all_ar
         .is_some());
     let look = read_pending(&panel[0].decisions).unwrap().look;
     let poll = Duration::from_millis(20);
+    // b decided a moment ago; its next look is an hour away.
+    decided(&panel[1], crate::agent_log::now_unix(), "1h");
 
     // b waits up to a minute; the question comes after a fifth of a second.
     let started = std::time::Instant::now();
@@ -321,7 +438,13 @@ fn a_waiting_inbox_returns_as_soon_as_a_question_arrives_and_answers_once_all_ar
         )
     })
     .unwrap();
-    assert_eq!(waiting.join().unwrap(), 1);
+    assert_eq!(
+        waiting.join().unwrap(),
+        Inbox {
+            open: 1,
+            ended: InboxEnd::Question
+        }
+    );
     assert!(
         started.elapsed() < Duration::from_secs(30),
         "it did not wait out the minute"

@@ -252,6 +252,16 @@ pub fn parse_decisions(content: &str) -> Result<Vec<AgentDecision>> {
     Ok(decisions)
 }
 
+/// The canonical due time of the look after `decisions`: the last one's
+/// look (the block it was shown at, when recorded) plus its `next`, or the
+/// window's `start` before the first decision. The supervisor counts
+/// lateness from it, and an agent's inbox wait ends at it.
+pub fn next_look_due(decisions: &[AgentDecision], start: u64) -> u64 {
+    decisions.last().map_or(start, |d| {
+        d.at.unwrap_or(d.look).saturating_add(d.next_look)
+    })
+}
+
 /// A run's history and settings, read once, to be replayed: what `lpbot
 /// agent next` replays at every step, and what `lpbot agent evaluate` runs
 /// every alternative on, each with a plan of its own.
@@ -2176,6 +2186,20 @@ pub(crate) mod tests {
         assert!(fold_windows(day("2026-01-08"), day("2026-01-19"), 8, 5).is_empty());
         assert!(fold_windows(day("2026-01-08"), day("2026-01-30"), 0, 5).is_empty());
         assert!(fold_windows(day("2026-01-08"), day("2026-01-30"), 8, 0).is_empty());
+    }
+
+    #[test]
+    fn the_next_look_is_due_its_next_after_the_block_the_last_was_shown_at() {
+        // Before the first decision, the window's start.
+        assert_eq!(next_look_due(&[], 500), 500);
+        let decisions = parse_decisions(
+            "{\"look\": 1000, \"action\": \"stay_out\", \"next\": \"1h\"}\n\
+             {\"look\": 4600, \"at\": 4700, \"action\": \"hold\", \"next\": \"30m\"}\n",
+        )
+        .unwrap();
+        // The block it was shown at, when recorded, not the look's time.
+        assert_eq!(next_look_due(&decisions, 500), 4_700 + 1_800);
+        assert_eq!(next_look_due(&decisions[..1], 500), 1_000 + 3_600);
     }
 
     #[test]

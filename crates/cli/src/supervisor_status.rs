@@ -34,7 +34,7 @@ use crate::agent_board::{board_path, read_board};
 use crate::agent_cmd::{iso, read_pending};
 use crate::agent_lock;
 use crate::agent_log::{identity, Identity};
-use crate::run_cmd::{parse_decisions, parse_duration, run_window};
+use crate::run_cmd::{next_look_due, parse_decisions, parse_duration, run_window};
 use crate::supervisor_list::{normal, AgentList, Checked, Listed, ListedAgent, Runner};
 use crate::supervisor_procs::{agent_proc, runner_proc, AgentProc, Kind, Processes};
 
@@ -586,9 +586,7 @@ fn row(
         .map(|(from, _)| from.start())
         .unwrap_or(now);
     let last = parsed.last();
-    let due = last.map_or(start, |d| {
-        d.at.unwrap_or(d.look).saturating_add(d.next_look)
-    });
+    let due = next_look_due(&parsed, start);
     let looks = parsed.len() as u64;
     row.looks = as_i64(looks);
     if let Some(d) = last {
