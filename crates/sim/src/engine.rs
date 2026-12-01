@@ -22,6 +22,7 @@ use crate::agent::{
     ScaleView, SCALES,
 };
 use alloy_primitives::{I256, U256};
+use lpbot_core::metrics::{tenor_days, theta_share, ticks_to_log_price};
 use lpbot_core::{Campaign, EntrySide, PoolId, Step, StepRecord, Tick};
 use lpbot_data::gas::BlockFees;
 use lpbot_data::lake::TimedEvent;
@@ -187,6 +188,11 @@ pub enum Policy {
 /// Seconds per step of the price history the signals count on, unless the
 /// strategy sets `signal_step`.
 pub const DEFAULT_SIGNAL_STEP: u64 = 600;
+
+/// Changes of the price from one signal step to the next a campaign's own
+/// realized volatility needs (`CampaignRow::campaign_vol_per_day`): the
+/// fewest a standard deviation can be taken of.
+const CAMPAIGN_VOL_CHANGES: usize = 2;
 
 /// Which token of the pool is a dollar stable, for results in USD.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -529,6 +535,66 @@ pub struct CampaignRow {
     pub seconds_beyond: u64,
     /// Seconds price spent inside the campaign's ranges, block by block.
     pub seconds_in_range: u64,
+    // The diagnostics below read a campaign as a short option, the way
+    // Panoptic reads a range (`docs/PANOPTIC.md`, E6 in `docs/PLAN.md`).
+    // They are written for the results only: no strategy, gate or decision
+    // reads them, in any mode.
+    /// What price and swaps did to the campaign, in whole value tokens:
+    /// `result - fees + gas`, so `price_result + fees - gas == result`. It
+    /// is the result against holding the value token, with the fees and
+    /// the gas taken out; the swaps' fees and price impact stay in it.
+    pub price_result: f64,
+    /// Theta dominance: `fees / (fees + |price_result|)`. `None` when both
+    /// are zero.
+    pub theta_share: Option<f64>,
+    /// The price's realized volatility per day when the campaign opened, as
+    /// a standard deviation of the log price (0.0314 is 60% a year): the
+    /// volatility `entry.width_vol_multiple` sizes ranges by, the same
+    /// function over `entry.vol_window` in steps of `signal_step`. `None`
+    /// without the history to measure it.
+    pub entry_vol_per_day: Option<f64>,
+    /// The price's realized volatility per day over the campaign's life,
+    /// from open to close, in the same unit, on the price thinned into
+    /// steps of `signal_step`. `None` with fewer than two changes from one
+    /// step to the next to measure.
+    pub campaign_vol_per_day: Option<f64>,
+    /// The fee-implied volatility, a year, of the range the campaign opened
+    /// in, when it opened: the zone map's per-zone figure
+    /// (`ZoneStats::implied_vol`, from `implied_vol_annual`) over the
+    /// longest zone lookback. `None` when price was never inside the range
+    /// over that lookback. Multiply a volatility per day by √365 to set it
+    /// against this one.
+    pub entry_zone_iv: Option<f64>,
+    /// The tenor in days of the option the campaign's first range matches
+    /// at entry (`lpbot_core::metrics::tenor_days`, with
+    /// `entry_vol_per_day`). `None` without that volatility.
+    pub tenor_days: Option<f64>,
+    /// The delta-hedged counterfactual, in whole value tokens: what a short
+    /// of the other token as large as the position holds of it (its delta)
+    /// made or lost over the campaign, with no borrowing cost and no swap
+    /// cost. `result + delta_hedge_pnl` is what a perfectly hedged campaign
+    /// would have made.
+    ///
+    /// What is shorted is the other token, whichever the value token is.
+    /// With a dollar value token it is the volatile token (ETH, WBTC): the
+    /// hedge gains when that falls. With ETH as the value token the
+    /// position's exposure, counted in ETH, is to the dollars it holds, so
+    /// the hedge is a short of those dollars (a long of ETH against them):
+    /// it gains when ETH rises. Either way it gains when the other token's
+    /// price in the value token falls.
+    ///
+    /// The amount shorted is what the position's liquidity holds of the
+    /// other token at the pool's sqrt price within its ticks
+    /// (`LiquidityAmounts`, exact), set when the campaign opens and again
+    /// at the first block end of each `signal_step`, at the pool price; its
+    /// gain or loss is settled at each reset and at the close. Fees not
+    /// collected and the few units held outside the range are not hedged.
+    ///
+    /// The cost of hedging a range is the arbitrage loss in other units,
+    /// which `CLAUDE.md` keeps out of decision logic: this is a diagnostic
+    /// in the results only, and nothing in the engine, the strategies or
+    /// the gates reads it.
+    pub delta_hedge_pnl: f64,
 }
 
 /// One patience decision.
@@ -900,6 +966,49 @@ struct OpenCampaign {
     /// Times the position came back wholly into the value token after
     /// being wholly in the other one.
     round_trips: u32,
+    /// For the diagnostics only, which nothing decides on: the realized
+    /// volatility per day in ticks and the zone's fee-implied volatility
+    /// when the campaign opened, and its delta hedge.
+    entry_vol_ticks: Option<f64>,
+    entry_zone_iv: Option<f64>,
+    hedge: DeltaHedge,
+}
+
+/// The short a campaign's delta-hedged counterfactual holds
+/// (`CampaignRow::delta_hedge_pnl`): the other token, as much as the
+/// position holds of it, sized again at each signal step. A diagnostic:
+/// nothing decides on it.
+#[derive(Debug, Clone, Default)]
+struct DeltaHedge {
+    /// Other token shorted, smallest unit.
+    short: U256,
+    /// What it was worth in the value token when it was sized, rounded
+    /// down as `Engine::other_in_value` rounds.
+    marked: U256,
+    /// What it gained and lost so far, value token's smallest unit.
+    gained: U256,
+    lost: U256,
+    /// When it is sized again: the start of the next signal step.
+    next: u64,
+}
+
+impl DeltaHedge {
+    /// Settles the short at `now_value`, what it is worth in the value
+    /// token now, and shorts `short` instead, worth `marked`.
+    fn settle(&mut self, now_value: U256, short: U256, marked: U256) {
+        if now_value < self.marked {
+            self.gained += self.marked - now_value;
+        } else {
+            self.lost += now_value - self.marked;
+        }
+        self.short = short;
+        self.marked = marked;
+    }
+
+    /// What it made, gains less losses, in the value token's smallest unit.
+    fn pnl(&self) -> f64 {
+        to_f64(self.gained) - to_f64(self.lost)
+    }
 }
 
 impl OpenCampaign {
@@ -1625,9 +1734,33 @@ impl<'a> Engine<'a> {
         Ok(out.unsigned_abs())
     }
 
-    fn end_campaign(&mut self, reason: &str, time: u64, block: u64) {
+    /// Settles the open campaign's delta hedge at the pool price and, when
+    /// `resize`, shorts what the position holds of the other token now,
+    /// until the next signal step; otherwise nothing more. A diagnostic
+    /// (`CampaignRow::delta_hedge_pnl`): nothing decides on it.
+    fn mark_hedge(&mut self, time: u64, resize: bool) -> Result<(), MathError> {
+        let Some(campaign) = &self.campaign else {
+            return Ok(());
+        };
+        let now_value = self.other_in_value(campaign.hedge.short)?;
+        let short = match (&self.leg, resize) {
+            (Some(leg), true) => self.holdings(leg)?.1,
+            _ => U256::ZERO,
+        };
+        let marked = self.other_in_value(short)?;
+        let step = self.s.signal_step.max(1);
+        if let Some(campaign) = &mut self.campaign {
+            campaign.hedge.settle(now_value, short, marked);
+            campaign.hedge.next = time - time % step + step;
+        }
+        Ok(())
+    }
+
+    fn end_campaign(&mut self, reason: &str, time: u64, block: u64) -> Result<(), MathError> {
+        // The hedge is bought back at the price the position closed at.
+        self.mark_hedge(time, false)?;
         let Some(mut campaign) = self.campaign.take() else {
-            return;
+            return Ok(());
         };
         campaign.left_range(time);
         self.last_closed = Some(time);
@@ -1636,6 +1769,19 @@ impl<'a> Engine<'a> {
             + campaign
                 .other_since
                 .map_or(0, |since| time.saturating_sub(since));
+        let result = (to_f64(self.cash) - to_f64(campaign.cash_before)) / unit;
+        let fees = campaign.fees / unit;
+        let gas = to_f64(campaign.gas) / unit;
+        let price_result = result - fees + gas;
+        let entry_vol_per_day = campaign.entry_vol_ticks.map(ticks_to_log_price);
+        let campaign_vol_per_day = self
+            .buckets
+            .realized_vol_ticks(
+                time,
+                time.saturating_sub(campaign.opened_time),
+                CAMPAIGN_VOL_CHANGES,
+            )
+            .map(ticks_to_log_price);
         self.out.campaigns.push(CampaignRow {
             id: campaign.id,
             tick_lower: campaign.tick_lower,
@@ -1651,15 +1797,24 @@ impl<'a> Engine<'a> {
                 self.s.shape.name().to_string()
             },
             amount_in: to_f64(campaign.amount_in) / unit,
-            result: (to_f64(self.cash) - to_f64(campaign.cash_before)) / unit,
-            fees: campaign.fees / unit,
-            gas: to_f64(campaign.gas) / unit,
+            result,
+            fees,
+            gas,
             passes: campaign.passes,
             flips: campaign.flips,
             recentres: campaign.recentres,
             seconds_beyond,
             seconds_in_range: campaign.seconds_in_range,
+            price_result,
+            theta_share: theta_share(fees, price_result),
+            entry_vol_per_day,
+            campaign_vol_per_day,
+            entry_zone_iv: campaign.entry_zone_iv,
+            tenor_days: entry_vol_per_day
+                .and_then(|vol| tenor_days(campaign.tick_upper - campaign.tick_lower, vol)),
+            delta_hedge_pnl: campaign.hedge.pnl() / unit,
         });
+        Ok(())
     }
 
     /// Keeps a change made to the position, for the executor.
@@ -1771,6 +1926,15 @@ impl<'a> Engine<'a> {
                 } else {
                     Extreme::Value
                 };
+                // The diagnostics at entry, which nothing decides on: the
+                // volatility ranges are sized by, and the range's fee-implied
+                // volatility as the zone map measures it over its longest
+                // lookback, both from the history before this block.
+                let longest = self.s.lookbacks.iter().copied().max().unwrap_or(DAY);
+                let fee = f64::from(self.pool.fee_pips()) / f64::from(MILLION);
+                let entry_zone_iv =
+                    zone_stats(&self.path, lower, upper, time.saturating_sub(longest), time)
+                        .implied_vol(fee);
                 self.campaign = Some(OpenCampaign {
                     id: self.campaigns_opened,
                     tick_lower: lower,
@@ -1793,7 +1957,11 @@ impl<'a> Engine<'a> {
                     in_range_since: None,
                     seconds_in_range: 0,
                     round_trips: 0,
+                    entry_vol_ticks: self.daily_vol(time),
+                    entry_zone_iv,
+                    hedge: DeltaHedge::default(),
                 });
+                self.mark_hedge(time, true)?;
                 let swap_units = if swapped { self.s.gas.swap_units } else { 0 };
                 self.charge_gas(self.s.gas.open_units + swap_units);
                 self.following = follow;
@@ -1862,7 +2030,7 @@ impl<'a> Engine<'a> {
                         self.loose_other = other;
                         self.charge_gas(self.s.gas.close_units);
                         self.swap_loose_to_value()?;
-                        self.end_campaign("recenter_failed", time, block);
+                        self.end_campaign("recenter_failed", time, block)?;
                     }
                 }
             }
@@ -1937,7 +2105,7 @@ impl<'a> Engine<'a> {
                         self.loose_other = other;
                         self.charge_gas(self.s.gas.close_units);
                         self.swap_loose_to_value()?;
-                        self.end_campaign("flip_failed", time, block);
+                        self.end_campaign("flip_failed", time, block)?;
                     }
                 }
             }
@@ -1953,7 +2121,7 @@ impl<'a> Engine<'a> {
         self.loose_other += other;
         self.charge_gas(self.s.gas.close_units);
         self.swap_loose_to_value()?;
-        self.end_campaign(reason, time, block);
+        self.end_campaign(reason, time, block)?;
         Ok(())
     }
 
@@ -2882,6 +3050,12 @@ impl<'a> Engine<'a> {
                 state = "in_range";
             }
             out_since = campaign.out_since;
+        }
+
+        // The delta-hedge diagnostic is sized again once a signal step, at
+        // the block end's price. It changes nothing the run decides on.
+        if self.campaign.as_ref().is_some_and(|c| time >= c.hedge.next) {
+            self.mark_hedge(time, true)?;
         }
 
         // The loss limit is checked on every block, before anything else.

@@ -351,6 +351,27 @@ mod tests {
     }
 
     #[test]
+    fn a_column_added_to_a_table_is_added_to_a_database_that_lacks_it() {
+        // A database whose campaigns were loaded before a column existed
+        // gets it from the next load, with an empty cell in its old rows;
+        // a file written before it still loads, its rows copied by name.
+        let older = sample();
+        let mut newer = sample();
+        newer.columns.push((
+            "delta_hedge_pnl".into(),
+            Column::Float(vec![Some(0.25), None]),
+        ));
+        let added =
+            "ALTER TABLE campaigns ADD COLUMN IF NOT EXISTS delta_hedge_pnl double precision";
+        assert!(schema_sql(&newer).unwrap().iter().any(|s| s == added));
+        // Loading the older file never drops or changes a column.
+        assert!(schema_sql(&older)
+            .unwrap()
+            .iter()
+            .all(|s| s.starts_with("CREATE") || s.contains("ADD COLUMN IF NOT EXISTS")));
+    }
+
+    #[test]
     fn rows_are_written_in_copy_format_with_escapes_and_empty_cells() {
         assert_eq!(
             copy_text(&sample()),
@@ -407,6 +428,21 @@ mod tests {
         }
         assert!(current
             .contains("ALTER TABLE series ADD COLUMN IF NOT EXISTS price_lower double precision;"));
+        // The campaign diagnostics (E6), added to a database that has
+        // campaigns without them the same way.
+        for column in [
+            "price_result",
+            "theta_share",
+            "entry_vol_per_day",
+            "campaign_vol_per_day",
+            "entry_zone_iv",
+            "tenor_days",
+            "delta_hedge_pnl",
+        ] {
+            assert!(current.contains(&format!(
+                "ALTER TABLE campaigns ADD COLUMN IF NOT EXISTS {column} double precision;"
+            )));
+        }
         // And the live tables, keyed by pool and more.
         for table in crate::LIVE_TABLES {
             assert!(current.contains(&format!(
