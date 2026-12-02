@@ -69,6 +69,8 @@ struct Paper<'a> {
     base: Stream<'a>,
     /// The newest event the base was fed, as (block, log index).
     base_at: (u64, u32),
+    /// The time of that event's block; `None` before the base was fed any.
+    base_time: Option<u64>,
     /// Where the base stood when it was set up: the stored history up to
     /// here is what it started from.
     start_at: (u64, u32),
@@ -132,6 +134,7 @@ impl<'a> Paper<'a> {
             setup,
             base,
             base_at,
+            base_time: events[..split].last().map(|e| e.time),
             start_at: base_at,
             after: Vec::new(),
             tail: events[split..].to_vec(),
@@ -145,9 +148,28 @@ impl<'a> Paper<'a> {
     /// newest day stored. Not to today's date: just after midnight the day
     /// that has begun is not stored until its first final block is.
     fn read_stored(&self, root: &Path, chain: &str) -> Result<Vec<TimedEvent>> {
-        let from = Day::of_time(self.base.last().0.max(self.setup.settings.trade_from));
+        let from = self.read_from();
         let to = run_cmd::stored_end(root, chain, self.setup.pool)?.max(from);
         Ok(read_events(root, chain, self.setup.pool, from, to)?)
+    }
+
+    /// The first day a step reads: that of the newest event the base was
+    /// fed, whose day may hold events past it, or the snapshot's before it
+    /// was fed any. Not the window's first day: for a run whose window
+    /// opens after the base's newest event, that skipped the rest of the
+    /// event's day (the band runs at 00:12 UTC on 2 December 2026, whose
+    /// replica then refused the new day's first swap) or asked for a day
+    /// not stored yet (the same runs queued the evening before).
+    fn read_from(&self) -> Day {
+        self.base_time
+            .map_or(self.setup.history.snapshot.day, Day::of_time)
+    }
+
+    /// The last day of the window the tables show, with the head's newest
+    /// event at `time`: its day, or the window's first day while the
+    /// window has not opened.
+    fn window_to(&self, time: u64) -> String {
+        Day::of_time(time.max(self.setup.settings.trade_from)).to_string()
     }
 
     /// Takes in what the store holds now: events after the base up to
@@ -162,6 +184,7 @@ impl<'a> Paper<'a> {
         feed(&mut self.base, now_final)?;
         if let Some(last) = now_final.last() {
             self.base_at = position(last);
+            self.base_time = Some(last.time);
         }
         self.after.extend_from_slice(now_final);
         self.tail = tail.to_vec();
@@ -373,7 +396,7 @@ pub fn follow(args: &mut PaperArgs<'_>) -> Result<()> {
                 let (time, block) = head.last();
                 let out = head.finish()?;
                 let mut info = paper.setup.info.clone();
-                info.window_to = Day::of_time(time).to_string();
+                info.window_to = paper.window_to(time);
                 write_run(args.results, &info, &out, &paper.setup.rank_rows)?;
                 let journaled = paper.journal(args.journal)?;
                 let check = if checking {
@@ -431,7 +454,7 @@ pub fn follow(args: &mut PaperArgs<'_>) -> Result<()> {
             for paper in &mut papers {
                 let stored = paper.read_stored(args.root, args.chain)?;
                 // The gas of the blocks just stored, before they are fed.
-                let from = Day::of_time(paper.base.last().0.max(paper.setup.settings.trade_from));
+                let from = paper.read_from();
                 if let Some(fees) = run_cmd::block_fees(
                     &paper.setup.config,
                     args.root,
@@ -602,9 +625,107 @@ mod tests {
         let stored = paper.read_stored(&lake, "ethereum").unwrap();
         assert!(!stored.is_empty());
         assert_eq!(stored.last(), events.last());
-        let from = Day::of_time(paper.base.last().0.max(ready.settings.trade_from));
+        let from = paper.read_from();
         assert!(read_events(&lake, "ethereum", ready.pool, from, Day::of_time(now())).is_err());
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    /// The band runs stopped at 00:12 UTC on 2 December 2026, set up ten
+    /// minutes after midnight with a window from that day: the finalized
+    /// block was still on 1 December, and the step read only from the
+    /// window's first day, so the rest of 1 December never reached the
+    /// base and the replica refused the new day's first swap. A step reads
+    /// from the day of the base's newest event.
+    #[test]
+    fn a_run_whose_window_opens_after_its_final_block_reads_the_rest_of_that_day() {
+        let (root, mut runs, _) = demo("paper-boundary", 12);
+        let lake = root.join("lake");
+        let run = &mut runs[0];
+        let window = run.config.window.as_mut().unwrap();
+        window.from = "2026-01-08".into();
+        window.to = "open".into();
+        let mut ready = setup(run, &lake, "ethereum", &mut Caches::default(), "paper").unwrap();
+        ready.settings.trade_to = u64::MAX;
+        let events = ready.history.events.clone();
+        let replay = engine::run(
+            ready.history.snapshot.state.clone(),
+            &events,
+            &ready.settings,
+        )
+        .unwrap();
+        assert!(!replay.steps.is_empty(), "the demo run trades");
+
+        // Final up to the middle of the day before the window.
+        let eve: Vec<&TimedEvent> = events
+            .iter()
+            .filter(|e| Day::of_time(e.time) == day("2026-01-07"))
+            .collect();
+        let final_block = eve[eve.len() / 2].block;
+        assert!(eve.last().unwrap().block > final_block);
+        let mut paper = Paper::start(&ready, final_block).unwrap();
+        assert_eq!(paper.read_from(), day("2026-01-07"));
+        let stored = paper.read_stored(&lake, "ethereum").unwrap();
+        assert!(stored
+            .iter()
+            .any(|e| e.block > final_block && Day::of_time(e.time) == day("2026-01-07")));
+        paper.advance(stored, u64::MAX).unwrap();
+        assert_eq!(paper.all_events(), events);
+        assert_eq!(paper.base.clone().finish().unwrap(), replay);
+        paper.read_check_fees(&lake, "ethereum").unwrap();
+        assert!(paper.check(&replay).unwrap());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    /// The band runs, queued on 1 December 2026 for a window from 2
+    /// December, stopped at their first step: it asked the store for 2
+    /// December, not stored yet. A run whose window opens after the newest
+    /// stored day follows the pool until it opens, and its tables show the
+    /// window from its first day, not ending before it.
+    #[test]
+    fn a_run_whose_window_opens_after_the_newest_stored_day_follows_until_it_opens() {
+        let (root, mut runs, _) = demo("paper-early", 12);
+        let lake = root.join("lake");
+        let run = &mut runs[0];
+        let window = run.config.window.as_mut().unwrap();
+        window.from = "2026-01-13".into();
+        window.to = "open".into();
+        let mut ready = setup(run, &lake, "ethereum", &mut Caches::default(), "paper").unwrap();
+        assert_eq!(
+            run_cmd::stored_end(&lake, "ethereum", ready.pool).unwrap(),
+            day("2026-01-12")
+        );
+        ready.settings.trade_to = u64::MAX;
+        let events = ready.history.events.clone();
+        let replay = engine::run(
+            ready.history.snapshot.state.clone(),
+            &events,
+            &ready.settings,
+        )
+        .unwrap();
+
+        let middle = events[events.len() / 2].block;
+        let mut paper = Paper::start(&ready, middle).unwrap();
+        let stored = paper.read_stored(&lake, "ethereum").unwrap();
+        paper.advance(stored, u64::MAX).unwrap();
+        let head = paper.head().unwrap();
+        let (time, _) = head.last();
+        assert!(Day::of_time(time) < day("2026-01-13"));
+        assert_eq!(paper.window_to(time), "2026-01-13");
+        let out = head.finish().unwrap();
+        assert_eq!(out, replay);
+        assert!(out.steps.is_empty(), "nothing is traded before the window");
+        paper.read_check_fees(&lake, "ethereum").unwrap();
+        assert!(paper.check(&out).unwrap());
+        // Once trading has begun, the window ends on the newest block's day.
+        assert_eq!(
+            paper.window_to(ready.settings.trade_from + 3 * 86_400),
+            "2026-01-16"
+        );
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    fn day(text: &str) -> Day {
+        text.parse().unwrap()
     }
 
     #[test]
