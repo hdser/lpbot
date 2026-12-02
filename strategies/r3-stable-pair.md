@@ -15,5 +15,6 @@
 | Date | Experiment | Settings tried | Stage reached |
 | --- | --- | --- | --- |
 | 2 December 2026 | `s1-r3-stable-*` (first grid with a 1% stop and hourly moves, then `s1-r3-stable-around-*` and `-below-*`) | 32 and 32 a pool | No verdict: the engine swaps through the traded pool, and a price spike in the thin 0.05% pool turned a 3% stop into a 51% loss (`docs/RESEARCH.md`, 2 December 2026) |
+| 2 December 2026, later | `s1-r3-stable-around-*`, `-below-*` again, swaps routed through the best pool of the pair (B12) | 32 a pool | S1 passed by its kill: around the price on 0.05% all 16 runs above holding USDC, +9.4% on average over 44 months (+4.3% to +14.0%), on 0.01% +4.3%; one-sided below the price +1.7% to +2.0%. About 2.6% a year at best, before comparing with lending; one hour on 29 October 2026, when USDC/USDT 0.01% traded near 1.17, fired the stops and drew the marks down 19% (`docs/RESEARCH.md`, 2 December 2026, later) |
 
-**Stage.** S1, waiting for B12.
+**Stage.** S1 passed against holding USDC. Before S2, the benchmark it must also beat: what lending USDC paid over the same months, which the store does not hold.
