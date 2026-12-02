@@ -2,6 +2,31 @@
 
 What backtests on real history have shown, newest first. Each entry names the experiment files, so every figure can be rerun: `cargo run --release -p lpbot -- run <file>`, then `lpbot load-results` to see the runs in Grafana. All results here are in-sample unless an entry says otherwise.
 
+## 2 December 2026, at the end: R4 at S3, counted in ETH
+
+**The question.** Does R4's screen result hold: WBTC/WETH counted in ETH, a range around the ratio entered after it went sideways?
+
+**The test.** `r4s3-*`, 174 runs, $2,000 converted once into ETH, gas fixed at 0.9 gwei unless said, swaps through whichever WBTC/WETH pool gives most, April 2023 to November 2026. The setting is the one with the best worst pool at S1: 300 ticks around the price, entered once the ratio had gone sideways over three days (straightness at most 0.2), out at a 5% loss or after 30 days, a day's wait, hourly looks. It made +54.7% on 0.05% and +57.9% on 0.3%, about 100 campaigns each, drawdowns of 25% to 27%. Fees were about 256% of the capital on each pool, and the rest of price took nearly as much.
+
+| Test | What it showed |
+| --- | --- |
+| Neighbours: widths of 150 to 600 ticks, holds of 14 to 60 days, stops of 3% to 8% (54 runs) | 51 above zero, +28.3% and +39.7% on average; longer holds did better |
+| The sideways check: over 2, 3 or 5 days, straightness at most 0.15, 0.2 or 0.25 (18 runs) | All 18 above zero, +20.0% to +93.3% |
+| Pace: looks every 15 minutes, hourly or every four hours, a wait of half a day to two days (18 runs) | All 18 above zero, +19.1% to +80.9% |
+| Three blocks of latency | −4.4 to +8.7 points |
+| Swaps through the pool traded instead of routed | 3 to 6 points less on 0.05%, 12 to 20 points less on 0.3% |
+| Gas at 5 gwei, today's 99th percentile | 41 to 73 points less: every hold lost on 0.05% (−3.9% to −25.4%), and on 0.3% the 14-day hold lost (−20.2%). About 100 campaigns of an open, a close and swaps at $2,000 is where gas bites |
+| The pools it was not chosen on, 0.01% and 1% | About nothing: −3.7% to +6.1%, 30 to 48 campaigns |
+| Random-entry twins: the same range, exits and wait, entered at random hourly looks (60 runs, rates bracketing its campaigns) | The twins made money too: +42.3% on average over both pools against its +56.3%, 56 of 60 runs above zero, and 9 of the 30 random sets matched or beat it (the best +100.2%) |
+| Bootstrap by month | 27 months up, 17 down; the 10th percentile −6.0%, 88% of draws above zero |
+| Benchmarks in ETH | Holding WBTC instead made +129.2%, half of each +64.6%: it beat holding ETH and lost to both |
+
+- **By period**, averaged over the two pools: +28.1% from April 2023 to April 2025, −10.6% in the summer of 2025, +38.8% from September 2025.
+- **What earns is the range, not the timing.** A range around the ratio, re-entered only now and then, made money in ETH whichever way its entries were timed; the sideways check adds about 14 points over random entries, and a third of the random sets did as well. Entering again at once after every exit (S1's runs without the check, about 175 campaigns) made about nothing: the entries right after a stop are the costly ones.
+- **Verdict.** S3 failed: the bootstrap's 10th percentile is below zero, the random twins match it, it loses at 5 gwei on 0.05% and does not carry over to the other two pools. Counted in ETH, a WBTC/WETH range did beat holding ETH over these 44 months, but holding half BTC and half ETH did better, and holding BTC far better.
+
+**What follows.** R4 stops at S3 as a timing rule. What it found, a range around the ratio entered seldom, is a family of its own whose benchmark is half of each token, not ETH; it goes back to S0 as a new card only if the owner wants a sleeve counted in ETH.
+
 ## 2 December 2026, later: runs in either token, routed swaps, R1 at S3, R3 and R4 screened
 
 **What was built.** Two pieces the screens were waiting for (`docs/DESIGN.md`, "Capital" and step 5 of the replay).

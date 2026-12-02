@@ -1,0 +1,39 @@
+# R4 at S3 (docs/PIPELINE.md), counted in ETH: the WBTC/WETH setting with the
+# best worst pool at S1 on 2 December 2026 was a range of 300 ticks around the
+# price, entered once the ratio had gone sideways over three days
+# (straightness at most 0.2, band farming's check), out at a 5% loss or after
+# 30 days, a day's wait after each campaign, looked at hourly, swaps through
+# whichever WBTC/WETH pool gives most (strategies/r4-wbtc-weth.md). This file
+# sweeps its pace: looked at every 15 minutes, hourly or every four hours,
+# with half a day, one or two days' wait after each campaign, gas fixed at 0.9
+# gwei. Expands into 18 runs. $2,000 a run converted once into ETH, April 2023
+# to November 2026.
+#
+#   cargo run --release -p lpbot -- run experiments/r4s3-pace.yml --results-dir runs/r4s3
+
+experiment: r4s3-pace
+base: config/mainnet.yml
+mode: backtest
+window: { from: 2023-04-01, to: 2026-11-30 }
+run: { capital_usd: 2000, loss_limit_pct: 50, autonomy: auto }
+strategy: eth-zone-roundtrip
+set:
+  costs.gas: fixed
+  costs.gas_price_gwei: 0.9
+  costs.swap_route: best
+sweep:
+  pool:
+    - "0x4585FE77225b41b697C938B018E2Ac67Ac5a20c0"   # WBTC/WETH 0.05%
+    - "0xCBCdF9626bC03E24f779434178A73a0B4bad62eD"   # WBTC/WETH 0.3%
+  value_token: [WETH]
+  capital_share: [1.0]
+  entry.check_every: [15m, 1h, 4h]
+  entry.min_gas_multiple: [100]
+  patience.mode: [wait]
+  entry.shape: [around_price]
+  entry.width_ticks: [300]
+  exit.max_loss_pct: [5]
+  exit.max_hold: [30d]
+  entry.cooldown: [12h, 1d, 2d]
+  regime:
+    - { chop_window: 3d, max_efficiency: 0.2 }
