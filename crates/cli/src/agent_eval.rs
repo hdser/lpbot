@@ -19,7 +19,7 @@ use anyhow::{anyhow, bail, Result};
 use lpbot_core::experiment::ResolvedRun;
 use lpbot_data::lake::{swaps, TimedEvent};
 use lpbot_sim::agent::{ticks_to_pct, AgentAction, AgentDecision, AgentPlan, Observation};
-use lpbot_sim::engine::{Dollar, Output, Settings, Summary, Token};
+use lpbot_sim::engine::{Output, Settings, Summary, Token};
 use serde_json::{json, Value};
 
 use crate::agent_log::{self, Expectation, Identity, SCHEMA};
@@ -191,11 +191,7 @@ fn replay_all<T: Send>(
 
 /// The direction in ticks in which the volatile token's dollar price rises.
 fn rise_sign(settings: &Settings) -> i32 {
-    let dollar = match settings.dollar {
-        Dollar::Value => settings.value,
-        Dollar::Other => settings.value.other(),
-    };
-    if dollar == Token::One {
+    if settings.dollar.numeraire(settings.value) == Token::One {
         1
     } else {
         -1

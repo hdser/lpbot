@@ -7,7 +7,8 @@
 mode: paper              # backtest | paper (simulation on live data) | live
 
 run:                     # inputs to each run; an experiment file or command-line flag sets them
-  capital_usd: null      # required: what the run may deploy
+  capital_usd: null      # required, or capital: what the run may deploy, in dollars
+  # capital: 1           # or in whole value tokens (1 WETH on a run counted in ETH); give one of the two
   loss_limit_pct: null   # required, no default: the run refuses to start without it
   autonomy: approve      # auto | approve
 
@@ -140,6 +141,7 @@ costs:                               # what the simulator charges
   gas_price_gwei: 1.0                # with gas: fixed
   gas_units: { open: 450000, close: 300000, swap: 180000 }
   # eth_price_usd: 2000              # only for pools that hold no WETH
+  # swap_route: own                  # own: swaps through the run's pool; best: through whichever stored pool of the pair gives most (backtests only)
 
 risk:                                # placeholders
   max_notional_usd: { per_pool: 20000, per_chain: 50000, total: 80000 }

@@ -35,6 +35,8 @@ Backtests, and the pools followed live. The bot reads pools from a node, replays
 | Replay engine: virtual position, exact fees, gas and swap costs, action latency, loss limit, decided and counted block by block | |
 | `lpbot gas-history`: each block's base fee and priority fee from the node; backtests charge every action the gas of its block | |
 | `lpbot run`: backtests of the zone round trip, written as the six result tables, with results in the value token and in dollars | |
+| Runs counted in either token of any pool, WBTC/WETH included: capital in dollars or in the value token (`run.capital`), dollar figures from the value token's dollar pool where the pool has none | |
+| Swaps through whichever stored pool of the pair gives most (`costs.swap_route: best`), in backtests | Routed swaps in paper and live runs |
 | Campaign diagnostics in `campaigns`, read as a short option (E6): fees against what price did, theta dominance, realized volatility at entry and over the campaign, the zone's fee-implied volatility at entry, the range's tenor, and a delta-hedged counterfactual; no decision reads them | |
 | Entries one-sided or around the price (`entry.shape`), with an optional move back around the price once price has left (`exit.recenter_after`) | |
 | Per-campaign exits (time limit, stop from entry, stop from the best, leaving on the return after a deep excursion), an entry signal on fast moves, ranges sized by volatility | |

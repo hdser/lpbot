@@ -58,6 +58,7 @@ Agents take a cheaper road to S2: a replay of weeks after the model's training c
 
 The same scorecard for all, so candidates can be ranked against each other and not only against zero (B1).
 
+- **Counted in token A or token B.** On any pool a candidate is counted in one of the pool's two tokens, the value token it names: dollars or ETH on USDC/WETH, ETH or BTC on WBTC/WETH. A family may be run counted in each. Dollars can size a run ($2,000 converted once at the start) and are reported beside the result; they never rank a candidate (the owner, 2 December 2026).
 - **Benchmarks.** Holding the value token; holding the other token; holding half of each; and the candidate's random-entry twin: the same exits and the same number of entries, at random looks (B2). The twin answers whether the entry signal adds anything beyond being in the pool as often.
 - **Where it came from.** Fees, price (direction and the rest, from `delta_hedge_pnl`), gas and swaps, per campaign and in total: the E6 split. A candidate that wins on direction is a bet on ETH and is labelled so.
 - **Periods.** April 2023 to April 2025 (expensive gas, ETH from $1,800 to $4,000 and back), May 2025 to August 2025, September 2025 to November 2026 (today's gas), and forward. A result that appears in one period only is reported as that.
@@ -162,8 +163,8 @@ In order. Each is a pull request with its tests; none changes a stored result un
 | B8 | The agent runner for every model, one fresh call a look, with its cost recorded; post-cutoff weeks as a bench | Medium to large | A1, A7 |
 | B9 | The agent's veto over a rule's entries | Medium | A3 |
 | B10 | A signal from the stored mints and burns: liquidity added or pulled near the price, by all providers and by a list of them | Medium | C4 |
-| B11 | Pools with no dollar coin (WBTC/WETH): the run is counted in its value token, BTC or ETH, as every run's result, loss limit and benchmarks already are. Capital is given in the value token (`run.capital` in WETH or WBTC), or in dollars converted once at the start through the deepest dollar pool of that token, for sizing only. Dollar figures are reported beside the result when a dollar price is stored, and decide nothing (the owner, 2 December 2026) | Small to medium | R4 |
-| B12 | Entry and exit swaps through the deepest pool of the pair, not only the pool traded, as a router would | Medium | R3, R15, and fairer exits on every thin pool |
+| B11 | Pools with no dollar coin (WBTC/WETH): the run is counted in its value token, BTC or ETH, as every run's result, loss limit and benchmarks already are. Capital is given in the value token (`run.capital` in WETH or WBTC), or in dollars converted once at the start through the value token's preferred dollar pool, for sizing only. Dollar figures are reported beside the result when a dollar price is stored, and decide nothing (the owner, 2 December 2026). Built on 2 December 2026 (`docs/DESIGN.md`, "Capital") | Small to medium | R4 |
+| B12 | Entry and exit swaps through the best pool of the pair, not only the pool traded, as a router would. Built on 2 December 2026 as `costs.swap_route: best`: each swap is quoted on every stored pool of the pair as it stands before the block and takes the best, in backtests only | Medium | R3, R15, and fairer exits on every thin pool |
 
 ## How it runs
 

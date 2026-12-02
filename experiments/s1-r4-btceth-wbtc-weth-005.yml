@@ -7,6 +7,11 @@
 # April 2023 to November 2026, so the same runs serve the screen and the walk-
 # forward. Expands into 64 runs.
 #
+# Counted in the value token, ETH or BTC, never in dollars: the $2,000 is
+# converted once, at the start, through the value token's dollar pool (B11),
+# and dollar figures sit beside the result. Swaps go through whichever stored
+# WBTC/WETH pool gives most (B12).
+#
 #   cargo run --release -p lpbot -- run experiments/s1-r4-btceth-wbtc-weth-005.yml --results-dir runs/s1
 
 experiment: s1-r4-btceth-wbtc-weth-005
@@ -18,6 +23,7 @@ strategy: eth-zone-roundtrip
 set:
   costs.gas: fixed
   costs.gas_price_gwei: 0.9
+  costs.swap_route: best
 sweep:
   pool: ["0x4585FE77225b41b697C938B018E2Ac67Ac5a20c0"]   # WBTC/WETH 0.05%
   value_token: [WETH, WBTC]

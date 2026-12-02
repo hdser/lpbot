@@ -15,8 +15,8 @@ use lpbot_venues::uniswap_v3::tick_math::get_sqrt_ratio_at_tick;
 use crate::agent::{AgentAction, AgentDecision, AgentPlan};
 use crate::engine::{
     after_protocol, diluted_fee_growth, run, share_of, thinnest_liquidity, to_f64, Dollar,
-    FollowSpan, GasModel, MoveDirection, Output, Place, Policy, RandomEntry, Regime, Settings,
-    Shape, SimError, Token,
+    FollowSpan, GasModel, MoveDirection, Output, Place, Policy, RandomEntry, Regime, RoutePool,
+    Settings, Shape, SimError, Token, UsdReference,
 };
 
 const T0: u64 = 1_800_000_000;
@@ -106,6 +106,7 @@ fn settings(rule: FixedRule) -> Settings {
         value: Token::One,
         shape: Shape::OneSided,
         dollar: Dollar::Other,
+        usd_reference: None,
         decimals0: 18,
         decimals1: 18,
         width: 20,
@@ -148,6 +149,7 @@ fn settings(rule: FixedRule) -> Settings {
         agent: None,
         agent_forward: false,
         gas: GasModel::free(),
+        routes: Vec::new(),
         block_fees: None,
         series_every: HOUR,
         score_horizon: None,
@@ -3220,4 +3222,199 @@ fn a_range_price_never_reaches_has_nothing_to_hedge() {
     assert_eq!(c.entry_zone_iv, None);
     // Over the campaign's six hours there are steps enough.
     assert!(c.campaign_vol_per_day.is_some());
+}
+
+/// Another pool of the test pair, with `fee` pips, `spacing` and `base`
+/// liquidity between ticks -10,000 and 10,000, moved to each target tick in
+/// the same blocks as [`history`] moves the run's pool, and then by
+/// `extra` swaps as (block number, target tick).
+fn route_pool(
+    fee: u32,
+    spacing: i32,
+    base: u128,
+    targets: &[i32],
+    extra: &[(u64, i32)],
+) -> Arc<RoutePool> {
+    let mut pool = Pool::new(fee, spacing);
+    pool.initialize(get_sqrt_ratio_at_tick(0).unwrap()).unwrap();
+    pool.mint(-10_000, 10_000, base).unwrap();
+    let snapshot = pool.snapshot();
+    let huge = I256::try_from(10u128.pow(32)).unwrap();
+    let mut moves: Vec<(u64, i32)> = targets
+        .iter()
+        .enumerate()
+        .map(|(i, target)| (1_000 + 300 * (i as u64 + 1), *target))
+        .collect();
+    moves.extend_from_slice(extra);
+    moves.sort_by_key(|(block, _)| *block);
+    let mut events = Vec::new();
+    for (i, (block, target)) in moves.into_iter().enumerate() {
+        let limit = get_sqrt_ratio_at_tick(target).unwrap();
+        let zero_for_one = limit < pool.sqrt_price_x96();
+        let amounts = pool.swap(zero_for_one, huge, limit, &mut ()).unwrap();
+        events.push(TimedEvent {
+            block,
+            time: T0 + (block - 1_000) * HOUR / 300,
+            log_index: 100 + i as u32,
+            event: PoolEvent::Swap(SwapEvent {
+                amount0: amounts.amount0,
+                amount1: amounts.amount1,
+                sqrt_price_x96: pool.sqrt_price_x96(),
+                liquidity: pool.liquidity(),
+                tick: pool.tick(),
+            }),
+        });
+    }
+    Arc::new(RoutePool {
+        name: format!("route {fee}"),
+        snapshot,
+        events,
+    })
+}
+
+/// The stop on [`THERE_AND_BACK`]: the campaign is closed holding the other
+/// token and swaps it back, with `routes` to swap through.
+fn stopped_with(routes: Vec<Arc<RoutePool>>) -> Output {
+    let (snapshot, events) = history(&THERE_AND_BACK);
+    let stop = Settings {
+        max_loss_pct: Some(0.2),
+        routes,
+        ..settings(FixedRule::Wait)
+    };
+    run(snapshot, &events, &stop).unwrap()
+}
+
+/// What the swap that closed the first campaign got back.
+fn closing_swap_out(out: &Output) -> U256 {
+    out.steps
+        .iter()
+        .rev()
+        .find_map(|record| match record.step {
+            lpbot_core::Step::Swap { amount_out, .. } => Some(amount_out),
+            _ => None,
+        })
+        .expect("the close swaps")
+}
+
+#[test]
+fn a_swap_goes_through_whichever_pool_of_the_pair_gives_most() {
+    let own = stopped_with(Vec::new());
+    assert_eq!(own.campaigns[0].exit_reason, "stop_loss");
+    // A deeper pool at a lower fee, priced as the run's pool is, gives more:
+    // the close is cheaper and nothing else about the campaign changes.
+    let deep = route_pool(100, 1, 10 * DEEP, &THERE_AND_BACK, &[]);
+    let routed = stopped_with(vec![Arc::clone(&deep)]);
+    assert!(closing_swap_out(&routed) > closing_swap_out(&own));
+    assert!(routed.campaigns[0].result > own.campaigns[0].result);
+    assert_eq!(
+        routed.campaigns[0].closed_block,
+        own.campaigns[0].closed_block
+    );
+    assert_eq!(routed.campaigns[0].fees, own.campaigns[0].fees);
+    assert_conserved(&routed);
+    // A thinner pool at a higher fee gives less: the run's own pool takes
+    // the swap, exactly as without a route.
+    let thin = route_pool(10_000, 200, DEEP / 10, &THERE_AND_BACK, &[]);
+    let passed_over = stopped_with(vec![thin, Arc::clone(&deep)]);
+    assert_eq!(closing_swap_out(&passed_over), closing_swap_out(&routed));
+    let thin_only = stopped_with(vec![route_pool(
+        10_000,
+        200,
+        DEEP / 10,
+        &THERE_AND_BACK,
+        &[],
+    )]);
+    assert_eq!(thin_only.summary, own.summary);
+}
+
+#[test]
+fn a_route_is_quoted_as_it_stands_before_the_block_the_swap_lands_in() {
+    let own = stopped_with(Vec::new());
+    let closed = own.campaigns[0].closed_block;
+    let deep = route_pool(100, 1, 10 * DEEP, &THERE_AND_BACK, &[]);
+    // A swap in the route pool in the block the close lands in, after the
+    // run's own events there, would have priced the other token far higher;
+    // the close does not see it.
+    let jumped = route_pool(100, 1, 10 * DEEP, &THERE_AND_BACK, &[(closed, 2_000)]);
+    assert_eq!(
+        closing_swap_out(&stopped_with(vec![jumped])),
+        closing_swap_out(&stopped_with(vec![deep]))
+    );
+    // One a block earlier is seen.
+    let earlier = route_pool(100, 1, 10 * DEEP, &THERE_AND_BACK, &[(closed - 1, 2_000)]);
+    assert!(
+        closing_swap_out(&stopped_with(vec![earlier]))
+            > closing_swap_out(&stopped_with(vec![route_pool(
+                100,
+                1,
+                10 * DEEP,
+                &THERE_AND_BACK,
+                &[]
+            )]))
+    );
+}
+
+#[test]
+fn a_pool_without_a_dollar_is_counted_in_its_value_token_with_dollars_beside_it() {
+    let (snapshot, events) = history(&THERE_AND_BACK);
+    let counted = run(snapshot.clone(), &events, &settings(FixedRule::Wait)).unwrap();
+    // The value token priced in dollars by another pool: $2,000 as trading
+    // starts, $2,500 from the fifth hour.
+    let reference = UsdReference {
+        from: "reference".into(),
+        points: vec![(T0 - HOUR, 2_000.0), (T0 + 5 * HOUR, 2_500.0)],
+    };
+    let neither = Settings {
+        dollar: Dollar::Neither,
+        usd_reference: Some(Arc::new(reference)),
+        ..settings(FixedRule::Wait)
+    };
+    let out = run(snapshot.clone(), &events, &neither).unwrap();
+    let s = &out.summary;
+    // The result in the value token does not depend on the dollar.
+    assert_eq!(s.result_pct, counted.summary.result_pct);
+    assert_eq!(out.campaigns, counted.campaigns);
+    assert!((s.start_usd - s.start_capital * 2_000.0).abs() < 1e-9);
+    assert!((s.end_usd - s.end_capital * 2_500.0).abs() < 1e-9);
+    assert!((s.hold_value_pct_usd - 25.0).abs() < 1e-9);
+    for row in &out.series {
+        let usd = if row.time >= T0 + 5 * HOUR {
+            2_500.0
+        } else {
+            2_000.0
+        };
+        assert!((row.equity_usd - row.equity * usd).abs() < 1e-9);
+    }
+    // Without a reference price the dollar figures are empty.
+    let unpriced = Settings {
+        dollar: Dollar::Neither,
+        ..settings(FixedRule::Wait)
+    };
+    let out = run(snapshot, &events, &unpriced).unwrap();
+    assert!(out.summary.start_usd.is_nan() && out.summary.result_pct_usd.is_nan());
+    assert_eq!(out.summary.result_pct, counted.summary.result_pct);
+}
+
+#[test]
+fn without_a_dollar_prices_are_counted_in_the_value_token() {
+    for value in [Token::Zero, Token::One] {
+        assert_eq!(Dollar::Neither.numeraire(value), value);
+        assert_eq!(Dollar::Value.numeraire(value), value);
+        assert_eq!(Dollar::Other.numeraire(value), value.other());
+    }
+    let reference = UsdReference {
+        from: String::new(),
+        points: vec![(10, 1.0), (20, 2.0)],
+    };
+    assert_eq!(reference.at(0), Some(1.0));
+    assert_eq!(reference.at(19), Some(1.0));
+    assert_eq!(reference.at(20), Some(2.0));
+    assert_eq!(
+        UsdReference {
+            from: String::new(),
+            points: Vec::new()
+        }
+        .at(5),
+        None
+    );
 }

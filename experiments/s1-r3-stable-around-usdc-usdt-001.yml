@@ -8,6 +8,9 @@
 # (today's 90th percentile), April 2023 to November 2026. Expands into 16
 # runs.
 #
+# Swaps go through whichever stored USDC/USDT pool gives most (B12): the
+# first screen swapped through the pool traded, thin on 0.05%.
+#
 #   cargo run --release -p lpbot -- run experiments/s1-r3-stable-around-usdc-usdt-001.yml --results-dir runs/s1
 
 experiment: s1-r3-stable-around-usdc-usdt-001
@@ -19,6 +22,7 @@ strategy: eth-zone-roundtrip
 set:
   costs.gas: fixed
   costs.gas_price_gwei: 0.9
+  costs.swap_route: best
   costs.eth_price_usd: 2500     # prices the gas on a pool that holds no WETH; the window's rough average
 sweep:
   pool: ["0x3416cF6C708Da44DB2624D63ea0AAef7113527C6"]   # USDC/USDT 0.01%
