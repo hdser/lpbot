@@ -326,8 +326,13 @@ Running on the node (each in its own `tmux` session, output also in `logs/paper-
 | --- | --- | --- |
 | `paper-usdc`, `paper-usdt` | `forward-regime-usdc`, `forward-regime-usdt` | 30 November 2026 |
 | `paper-band-usdc`, `paper-band-usdt` | `forward-band-usdc`, `forward-band-usdt` (R18, `strategies/r18-band-farming.md`), 16 runs, window from 2 December 2026 | 2 December 2026, 00:26 UTC (queued for 00:10, stopped there by the day-boundary bug below, started again at 00:18) |
+| `paper-dip-usdc`, `paper-dip-usdt` | `forward-dip-usdc`, `forward-dip-usdt` (R1, `strategies/r1-dip-buyer.md`), 16 runs, window from 1 December 2026 | 2 December 2026, 06:12 UTC |
 
-The band files were copied to the node before the pull request that holds them merged, so they sit untracked in `~/lpbot/experiments`, byte for byte the same. If the `git pull` that brings them refuses to overwrite them, delete the two files and pull again; the runs have read them already.
+The band and dip files were copied to the node before the pull requests that hold them merged, so they sit untracked in `~/lpbot/experiments`, byte for byte the same. If the `git pull` that brings them refuses to overwrite them, delete those files and pull again; the runs have read them already. The dip runs were started with their output kept in `logs/paper-forward-dip-<usdc|usdt>.log`:
+
+```sh
+tmux new -d -s paper-dip-usdc "cd ~/lpbot && export LPBOT_DATA_DIR=/data/lpbot/lake && target/release/lpbot paper experiments/forward-dip-usdc.yml 2>&1 | tee -a logs/paper-forward-dip-usdc.log; exec bash"
+```
 
 A paper run whose window opens after the newest stored day sets up, then stops at its first step (`no events stored for pool … on <the window's first day>`). Start it once that day has begun and its first blocks are stored, as the band runs were (a `sleep` until 00:10 UTC before the command). It should wait instead; that is a bug to fix.
 

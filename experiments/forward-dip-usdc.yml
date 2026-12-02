@@ -1,0 +1,39 @@
+# The dip buyer (R1) forward, as a rule: dollars in a one-sided range next to
+# the price, left where it was placed, once ETH has fallen 4% or 5% within
+# four hours (looked at every five minutes); out on the first round trip,
+# after 7 or 14 days, or at a 5% loss; a day's wait after each campaign; no
+# long-timeframe gate; 600 or 1,200 ticks wide. The region that held up at S3
+# around the setting chosen there (docs/RESEARCH.md, 2 December 2026, later;
+# strategies/r1-dip-buyer.md), on history to 30 November 2026. The window
+# opens on 1 December 2026, the first day no setting was chosen on. Frozen on
+# 2 December 2026. At the owner's smallest capital, $2,000 a run, gas at each
+# block's price, swaps through the pool traded (paper runs do not route
+# them). On USDC/WETH 0.3%. 8 runs. It runs as a paper run at the head on the
+# node (deploy/RUNBOOK.md, "Paper mode"). Change nothing here once it runs.
+#
+#   target/release/lpbot paper experiments/forward-dip-usdc.yml
+#   cargo run --release -p lpbot -- run experiments/forward-dip-usdc.yml --results-dir runs/forward-dip
+
+experiment: forward-dip-usdc
+base: config/mainnet.yml
+mode: backtest
+window: { from: 2026-12-01, to: open }
+run: { capital_usd: 2000, loss_limit_pct: 50, autonomy: auto }
+strategy: eth-zone-roundtrip
+sweep:
+  pool: ["0x8ad599c3A0ff1De082011EFDDc58f1908eb6e6D8"]   # USDC/WETH 0.3%
+  value_token: [USDC]
+  capital_share: [1.0]
+  signal_step: [5m]
+  entry.check_every: [5m]
+  entry.min_gas_multiple: [100]
+  patience.mode: [wait]
+  entry.move_direction: [down]
+  entry.after_move_pct: [4, 5]
+  entry.move_window: [4h]
+  entry.width_ticks: [600, 1200]
+  exit.max_hold: [7d, 14d]
+  exit.after_round_trips: [1]
+  exit.max_loss_pct: [5]
+  entry.cooldown: [1d]
+  entry.reposition: [false]

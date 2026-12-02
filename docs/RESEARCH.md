@@ -54,7 +54,7 @@ What backtests on real history have shown, newest first. Each entry names the ex
 - **Verdict.** S1 passed counted in ETH, around the price, with the sideways check; failed counted in BTC. Next, its random-entry twins and the S3 tests, counted in ETH.
 
 **What follows.**
-- **R1:** a frozen forward file at $2,000 on the two 0.3% pools (the setting above, or the region of 600 to 1,200 ticks and holds of 7 to 14 days) is the owner's call; its family is already forward at $10,000.
+- **R1 goes forward** (the owner, 2 December 2026): `forward-dip-usdc` and `forward-dip-usdt`, the region around the setting (falls of 4% and 5%, 600 and 1,200 ticks, holds of 7 and 14 days, 16 runs) on the two 0.3% pools at $2,000, frozen with a window from 1 December, the first day no setting was chosen on. Paper runs on the node since 06:12 UTC on 2 December; paper runs swap through the pool traded, which S3 showed costs a little at 600 ticks.
 - **R4 counted in ETH:** random-entry twins of the sideways setting, then S3.
 - **R3:** set against what lending USDC paid over the same months before it goes further.
 - Routed swaps (`costs.swap_route: best`) for every new screen: they are what a trader would get, and on R1 they never cost anything.
