@@ -17,5 +17,9 @@
 | 27 November 2026 | `regime-usd-*` (May 2025 to October 2026, $10,000) | 78 a pool, 4 pools | S2: the choice of regime held up over 12 months |
 | 1 December 2026 | `e6-regime-usd-*` (April 2023 to November 2026, $10,000) | 78 a pool, 4 pools | S2 failed over 38 months: picking a regime month by month did not hold up |
 | 1 November 2026 | Frozen forward: `forward-regime-usdc`, `forward-regime-usdt`, settings fixed on history to 31 October | 28 | S4: forward since 1 November, as paper runs at the head since 30 November |
+| 2 December 2026 | `s1-r1-dip-*` ($2,000, gas 0.9 gwei, 0.3% and 1% ETH pools, five gates) and `s1-r1twin-*` (300 random-entry twins) | 30 a 0.3% pool, 60 a 1% pool | S1 passed on the 0.3% pools: every gate above zero (+7.4% and +10.4% on average), the fast fall about 12 points over its twins, 2 of 20 random sets matching it; S2: choosing a gate did not beat the family's average. The 1% pools trade too rarely (`docs/RESEARCH.md`, 2 December 2026) |
+| 2 December 2026 | `r1s3-*` (the setting with the best worst pool: a 5% fall in four hours, 600 ticks, seven days, a 5% stop, no gate; its neighbours, its signal, 5 gwei, three blocks of latency, other pools, routed swaps) | 258 | S3 in part: 130 of 162 neighbours and all 54 signal variants above zero, positive at 5 gwei and with latency, the bootstrap's 10th percentile +5.4%; but a peak at 600 ticks and a 5% fall, losing on the 0.05% pools (−6.5% and −11.5%), and 2 of 50 random sets matched it (`docs/RESEARCH.md`, 2 December 2026, later) |
 
-**Stage.** S1 again, at the owner's size and today's gas.
+| 2 December 2026 | Frozen forward: `forward-dip-usdc`, `forward-dip-usdt`, the region that held up at S3 (falls of 4% and 5%, 600 and 1,200 ticks, holds of 7 and 14 days) on the two 0.3% pools, $2,000, window from 1 December | 16 | S4: paper runs at the head on the node since 2 December, 06:12 UTC |
+
+**Stage.** S4, forward on paper on the two 0.3% pools at $2,000 (S3 passed there only, with the strict twin bar not met). Its family is also forward at $10,000 since 1 November (`forward-regime-*`).

@@ -573,6 +573,33 @@ mod tests {
                 "forward-band-usdt-007-23321724"
             ]
         );
+        // The dip buyer's paper runs (R1), from 2 December 2026.
+        assert_eq!(
+            ids("forward-dip-usdc.yml"),
+            [
+                "forward-dip-usdc-000-452c8c1e",
+                "forward-dip-usdc-001-0d46b28e",
+                "forward-dip-usdc-002-c2b6d5aa",
+                "forward-dip-usdc-003-4c154b30",
+                "forward-dip-usdc-004-53cb068b",
+                "forward-dip-usdc-005-f32ba524",
+                "forward-dip-usdc-006-a1092af0",
+                "forward-dip-usdc-007-afe06f1c"
+            ]
+        );
+        assert_eq!(
+            ids("forward-dip-usdt.yml"),
+            [
+                "forward-dip-usdt-000-7c10dc50",
+                "forward-dip-usdt-001-0c8922a3",
+                "forward-dip-usdt-002-9a327e5c",
+                "forward-dip-usdt-003-acf65527",
+                "forward-dip-usdt-004-b842bacd",
+                "forward-dip-usdt-005-7d845d64",
+                "forward-dip-usdt-006-e547e155",
+                "forward-dip-usdt-007-fc039cb4"
+            ]
+        );
     }
 
     #[test]

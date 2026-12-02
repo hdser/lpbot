@@ -1,0 +1,44 @@
+# R1, the dip buyer at the owner's size: on WETH/USDT 0.3%, dollars in a range
+# next to the price after ETH fell 3% or 5% within four hours, left in place,
+# out on the first round trip, after one, three or seven days, or at a 5%
+# loss, a day's wait after each campaign; with no gate or under the four long-
+# timeframe gates that did best from 2023 (docs/RESEARCH.md, 1 December 2026,
+# later). The screen of the pipeline (docs/PIPELINE.md, S1), at the owner's
+# smallest capital, $2,000 a run, with gas fixed at 0.9 gwei (today's 90th
+# percentile), April 2023 to November 2026, so the same runs serve the screen
+# and the walk-forward. Expands into 30 runs.
+#
+#   cargo run --release -p lpbot -- run experiments/s1-r1-dip-weth-usdt-03.yml --results-dir runs/s1
+
+experiment: s1-r1-dip-weth-usdt-03
+base: config/mainnet.yml
+mode: backtest
+window: { from: 2023-04-01, to: 2026-11-30 }
+run: { capital_usd: 2000, loss_limit_pct: 50, autonomy: auto }
+strategy: eth-zone-roundtrip
+set:
+  costs.gas: fixed
+  costs.gas_price_gwei: 0.9
+sweep:
+  pool: ["0x4e68Ccd3E89f51C3074ca5072bbAC773960dFa36"]   # WETH/USDT 0.3%
+  value_token: [USDT]
+  capital_share: [1.0]
+  signal_step: [5m]
+  entry.check_every: [5m]
+  entry.min_gas_multiple: [100]
+  patience.mode: [wait]
+  entry.move_direction: [down]
+  entry.after_move_pct: [3, 5]
+  entry.move_window: [4h]
+  entry.width_ticks: [600]
+  exit.max_hold: [1d, 3d, 7d]
+  exit.after_round_trips: [1]
+  exit.max_loss_pct: [5]
+  entry.cooldown: [1d]
+  entry.reposition: [false]
+  regime:
+    - {}                                                                        # no gate
+    - { trend_window: 90d, trend_min_pct: 0 }                                   # up on the quarter
+    - { band_window: 30d, band_min: 0.5 }                                       # in the upper half of the month's band
+    - { trend_window: 30d, trend_min_pct: 10 }                                  # up strongly on the month
+    - { chop_window: 30d, max_efficiency: 0.2 }                                 # a month going sideways

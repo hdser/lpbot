@@ -1,0 +1,34 @@
+# R3, the stable pair, one-sided: USDC in a range below the price on USDC/USDT
+# 0.05%, 0.1% to 2% wide, held while it fills and empties, moved to a busier
+# range or left; out only at a 3% loss or never. The screen of the pipeline
+# (docs/PIPELINE.md, S1), at the owner's smallest capital, $2,000 a run, with
+# gas fixed at 0.9 gwei (today's 90th percentile), April 2023 to November
+# 2026. Expands into 16 runs.
+#
+# Swaps go through whichever stored USDC/USDT pool gives most (B12): the
+# first screen swapped through the pool traded, thin on 0.05%.
+#
+#   cargo run --release -p lpbot -- run experiments/s1-r3-stable-below-usdc-usdt-005.yml --results-dir runs/s1
+
+experiment: s1-r3-stable-below-usdc-usdt-005
+base: config/mainnet.yml
+mode: backtest
+window: { from: 2023-04-01, to: 2026-11-30 }
+run: { capital_usd: 2000, loss_limit_pct: 50, autonomy: auto }
+strategy: eth-zone-roundtrip
+set:
+  costs.gas: fixed
+  costs.gas_price_gwei: 0.9
+  costs.swap_route: best
+  costs.eth_price_usd: 2500     # prices the gas on a pool that holds no WETH; the window's rough average
+sweep:
+  pool: ["0x7858E59e0C01EA06Df3aF3D20aC7B0003275D4Bf"]   # USDC/USDT 0.05%
+  value_token: [USDC]
+  capital_share: [1.0]
+  entry.check_every: [1h]
+  entry.min_gas_multiple: [100]
+  patience.mode: [wait]
+  entry.width_ticks: [20, 50, 100, 200]
+  exit.max_loss_pct: [null, 3]
+  entry.shape: [one_sided]
+  entry.reposition: [true, false]

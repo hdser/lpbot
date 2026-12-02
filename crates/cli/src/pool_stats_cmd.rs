@@ -176,7 +176,7 @@ struct PriceSource {
 /// How much a pool is preferred as the source of a token's dollar price:
 /// the busiest fee tiers first, then the config's order of stables. Lower
 /// is better.
-fn preference(quote: &Quote, fee_pips: u32, stables: &[String]) -> (usize, usize) {
+pub(crate) fn preference(quote: &Quote, fee_pips: u32, stables: &[String]) -> (usize, usize) {
     let fee = [500, 3_000, 100, 10_000]
         .iter()
         .position(|f| *f == fee_pips)

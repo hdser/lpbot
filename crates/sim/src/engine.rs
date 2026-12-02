@@ -194,7 +194,9 @@ pub const DEFAULT_SIGNAL_STEP: u64 = 600;
 /// fewest a standard deviation can be taken of.
 const CAMPAIGN_VOL_CHANGES: usize = 2;
 
-/// Which token of the pool is a dollar stable, for results in USD.
+/// Which token of the pool is a dollar stable, for results in USD. A run
+/// is counted in its value token, one of the pool's two tokens, whatever
+/// the pool; dollar figures sit beside that result and decide nothing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Dollar {
     /// The value token is: a USD figure is the value-token figure.
@@ -202,6 +204,55 @@ pub enum Dollar {
     /// The other token is: a USD figure is the value-token figure times
     /// the price of the value token in the other token.
     Other,
+    /// Neither is (WBTC/WETH): a USD figure is the value-token figure times
+    /// the value token's dollar price from another pool
+    /// ([`Settings::usd_reference`]), and empty (NaN) without one.
+    Neither,
+}
+
+impl Dollar {
+    /// The token the volatile token's price is counted in, for the move
+    /// signals, the regime gates and "up" and "down": the dollar, or the
+    /// value token in a pool without one (the other token's price in it).
+    pub fn numeraire(self, value: Token) -> Token {
+        match self {
+            Dollar::Value | Dollar::Neither => value,
+            Dollar::Other => value.other(),
+        }
+    }
+}
+
+/// Dollars per whole value token over time, from a pool that pairs the
+/// value token with a dollar stable: the dollar figures of a run on a pool
+/// without one. They decide nothing.
+#[derive(Debug, Clone, PartialEq)]
+pub struct UsdReference {
+    /// The pool the prices come from, for the output.
+    pub from: String,
+    /// (time, dollars per whole value token), by time.
+    pub points: Vec<(u64, f64)>,
+}
+
+impl UsdReference {
+    /// The latest price at or before `time`; before the first, the first.
+    pub fn at(&self, time: u64) -> Option<f64> {
+        let after = self.points.partition_point(|(t, _)| *t <= time);
+        self.points
+            .get(after.saturating_sub(1))
+            .map(|(_, usd)| *usd)
+    }
+}
+
+/// Another pool of the run's pair that its swaps may go through
+/// (`costs.swap_route: best`): its state at a stored snapshot and every
+/// event after it, in chain order. Its token0 and token1 are the run
+/// pool's, which the caller checks.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RoutePool {
+    /// The pool, for the output.
+    pub name: String,
+    pub snapshot: PoolSnapshot,
+    pub events: Vec<TimedEvent>,
 }
 
 /// How a campaign goes in.
@@ -387,6 +438,10 @@ pub struct Settings {
     pub shape: Shape,
     /// Which token counts as the dollar, for the results in USD.
     pub dollar: Dollar,
+    /// The value token's dollar price over the run, for a pool without a
+    /// dollar stable (`Dollar::Neither`). `None` leaves its dollar figures
+    /// empty.
+    pub usd_reference: Option<Arc<UsdReference>>,
     pub decimals0: u8,
     pub decimals1: u8,
     /// Width of the ranges, in ticks. A multiple of the tick spacing.
@@ -514,6 +569,11 @@ pub struct Settings {
     /// the chain's head, a look is always shown as the pool is now.
     pub agent_forward: bool,
     pub gas: GasModel,
+    /// The pair's other pools a swap may go through (`costs.swap_route:
+    /// best`): each swap is quoted on the run's pool and on each of these
+    /// as they stand before the block, and takes the one that gives most,
+    /// as a router would. Empty swaps only through the run's pool.
+    pub routes: Vec<Arc<RoutePool>>,
     /// Each block's base fee and median priority fee. `None` charges
     /// `gas.gas_price_gwei` on every block. When given it must cover every
     /// block from the start of trading to the end of the history.
@@ -1111,6 +1171,12 @@ pub(crate) fn to_f64(value: U256) -> f64 {
 struct Engine<'a> {
     s: &'a Settings,
     pool: Pool,
+    /// The replicas of `Settings::routes`, each with the index of its next
+    /// event, brought up to the block a swap lands in when one is quoted.
+    routes: Vec<(Pool, usize)>,
+    /// A swap sees the route pools after every event of the blocks before
+    /// this one: the block an action lands in, before its events.
+    route_through: u64,
     path: Vec<PathPoint>,
     cash: U256,
     leg: Option<Leg>,
@@ -1200,12 +1266,19 @@ struct OddsUsed {
 }
 
 impl<'a> Engine<'a> {
-    /// Dollars one whole value token is worth when it trades at `price` in
-    /// the other token.
-    fn usd_per_value(&self, price: f64) -> f64 {
+    /// Dollars one whole value token is worth at `time`, when it trades at
+    /// `price` in the other token. NaN for a pool without a dollar stable
+    /// and without a reference price.
+    fn usd_per_value(&self, price: f64, time: u64) -> f64 {
         match self.s.dollar {
             Dollar::Value => 1.0,
             Dollar::Other => price,
+            Dollar::Neither => self
+                .s
+                .usd_reference
+                .as_ref()
+                .and_then(|reference| reference.at(time))
+                .unwrap_or(f64::NAN),
         }
     }
 
@@ -1242,13 +1315,9 @@ impl<'a> Engine<'a> {
         let Some(moved) = self.buckets.move_ticks(now, self.s.move_window) else {
             return false;
         };
-        // The volatile token's dollar price rises with the tick when the
-        // dollar is token1, and falls with it when the dollar is token0.
-        let dollar = match self.s.dollar {
-            Dollar::Value => self.s.value,
-            Dollar::Other => self.s.value.other(),
-        };
-        let up = if dollar == Token::One { moved } else { -moved };
+        // The volatile token's price rises with the tick when it is counted
+        // in token1, and falls with it when it is counted in token0.
+        let up = self.rise_sign() * moved;
         match self.s.move_direction {
             MoveDirection::Any => up.abs() >= needed,
             MoveDirection::Up => up >= needed,
@@ -1765,13 +1834,14 @@ impl<'a> Engine<'a> {
 
     /// Swaps the other token into the value token against a copy of the
     /// pool, so the fee and the price impact are the real ones.
-    fn swap_to_value(&self, amount_other: U256) -> Result<U256, SimError> {
+    fn swap_to_value(&mut self, amount_other: U256) -> Result<U256, SimError> {
         self.swap_from(self.s.value.other(), amount_other)
     }
 
     /// Swaps `amount` of `from` into the pool's other token against a copy
-    /// of the pool, and returns what comes out.
-    fn swap_from(&self, from: Token, amount: U256) -> Result<U256, SimError> {
+    /// of the pool, and returns what comes out. With swap routes, the swap
+    /// goes through whichever pool of the pair gives most.
+    fn swap_from(&mut self, from: Token, amount: U256) -> Result<U256, SimError> {
         if amount.is_zero() {
             return Ok(U256::ZERO);
         }
@@ -1783,16 +1853,50 @@ impl<'a> Engine<'a> {
         };
         let amount = I256::try_from(amount)
             .map_err(|_| SimError::Settings("an amount is too large to swap".into()))?;
-        let amounts = self
-            .pool
-            .clone()
-            .swap(zero_for_one, amount, limit, &mut ())?;
-        let out = if zero_for_one {
-            amounts.amount1
-        } else {
-            amounts.amount0
+        let quote = |pool: &Pool| -> Result<U256, PoolError> {
+            let amounts = pool.clone().swap(zero_for_one, amount, limit, &mut ())?;
+            let out = if zero_for_one {
+                amounts.amount1
+            } else {
+                amounts.amount0
+            };
+            Ok(out.unsigned_abs())
         };
-        Ok(out.unsigned_abs())
+        let mut best = quote(&self.pool)?;
+        if !self.routes.is_empty() {
+            self.advance_routes()?;
+            // A pool of the pair that cannot take the swap is passed over.
+            for (pool, _) in &self.routes {
+                if let Ok(out) = quote(pool) {
+                    best = best.max(out);
+                }
+            }
+        }
+        Ok(best)
+    }
+
+    /// Brings the route pools up to the block a swap lands in, before its
+    /// events, as the run's pool stands when an action is carried out.
+    fn advance_routes(&mut self) -> Result<(), SimError> {
+        let settings = self.s;
+        let through = self.route_through;
+        for (route, (pool, next)) in settings.routes.iter().zip(&mut self.routes) {
+            while let Some(event) = route.events.get(*next) {
+                if event.block >= through {
+                    break;
+                }
+                pool.apply_event(&event.event, Replay::Strict, &mut ())
+                    .map_err(|source| {
+                        SimError::Settings(format!(
+                            "the replica of the swap route {} refused an event at block {}, log \
+                             {}: {source}",
+                            route.name, event.block, event.log_index
+                        ))
+                    })?;
+                *next += 1;
+            }
+        }
+        Ok(())
     }
 
     /// Settles the open campaign's delta hedge at the pool price and, when
@@ -2485,6 +2589,7 @@ impl<'a> Engine<'a> {
             .is_some_and(|(due, _)| event.block >= *due)
         {
             let (_, action) = engine.pending.take().expect("checked");
+            engine.route_through = event.block;
             engine.execute(action, event.time, event.block)?;
         }
 
@@ -2741,11 +2846,7 @@ impl<'a> Engine<'a> {
     /// +1 when the volatile token's price rises with the tick, -1 when it
     /// falls with it.
     fn rise_sign(&self) -> Tick {
-        let dollar = match self.s.dollar {
-            Dollar::Value => self.s.value,
-            Dollar::Other => self.s.value.other(),
-        };
-        if dollar == Token::One {
+        if self.s.dollar.numeraire(self.s.value) == Token::One {
             1
         } else {
             -1
@@ -3158,7 +3259,7 @@ impl<'a> Engine<'a> {
                 (a.min(b), a.max(b))
             });
             let price = self.price();
-            let usd = self.usd_per_value(price);
+            let usd = self.usd_per_value(price, time);
             self.out.series.push(SeriesRow {
                 time,
                 block,
@@ -3663,6 +3764,12 @@ impl<'a> Stream<'a> {
         let gas = GasPrice::new(&settings.gas, settings.value)?;
         let engine = Engine {
             s: settings,
+            routes: settings
+                .routes
+                .iter()
+                .map(|route| (Pool::from_snapshot(route.snapshot.clone()), 0))
+                .collect(),
+            route_through: 0,
             pool: Pool::from_snapshot(snapshot),
             path: Vec::new(),
             cash: settings.capital,
@@ -3792,6 +3899,9 @@ impl<'a> Stream<'a> {
             }
         }
         if engine.leg.is_some() {
+            // The run's pool has taken the last block's events; so do the
+            // route pools.
+            engine.route_through = last.1 + 1;
             engine.execute(
                 Action::Close {
                     reason: if engine.stopped {
@@ -3825,8 +3935,8 @@ impl<'a> Stream<'a> {
         // A run that never reached its window starts and ends at the same price.
         let end_price = engine.price();
         let start_price = engine.start_price.unwrap_or(end_price);
-        let start_usd = start / unit * engine.usd_per_value(start_price);
-        let end_usd = end / unit * engine.usd_per_value(end_price);
+        let start_usd = start / unit * engine.usd_per_value(start_price, settings.trade_from);
+        let end_usd = end / unit * engine.usd_per_value(end_price, last.0);
         engine.out.summary = Summary {
             start_capital: start / unit,
             end_capital: end / unit,
@@ -3836,8 +3946,8 @@ impl<'a> Stream<'a> {
             start_usd,
             end_usd,
             result_pct_usd: (end_usd - start_usd) / start_usd * 100.0,
-            hold_value_pct_usd: (engine.usd_per_value(end_price)
-                / engine.usd_per_value(start_price)
+            hold_value_pct_usd: (engine.usd_per_value(end_price, last.0)
+                / engine.usd_per_value(start_price, settings.trade_from)
                 - 1.0)
                 * 100.0,
             fees: engine.fees_total / unit,

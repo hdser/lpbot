@@ -50,14 +50,22 @@ impl Window {
 }
 
 /// Inputs given per run. Capital and the loss limit have no default.
+/// Capital is given once: in dollars (`capital_usd`), or in whole value
+/// tokens (`capital`), which a pool without a dollar stable, such as
+/// WBTC/WETH, is counted in.
 ///
 /// Unlike the rest of the config, an unknown key here is refused: a
 /// misspelt `autonomy` would otherwise leave the run on its default.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RunInputs {
+    /// What the run may deploy, in dollars, converted into the value token
+    /// once, at the price as trading starts.
     #[serde(default)]
     pub capital_usd: Option<f64>,
+    /// What the run may deploy, in whole value tokens (2 for two WETH).
+    #[serde(default)]
+    pub capital: Option<f64>,
     /// Most the run may lose, in percent, counted in the value token.
     #[serde(default)]
     pub loss_limit_pct: Option<f64>,
@@ -67,7 +75,7 @@ pub struct RunInputs {
 
 impl RunInputs {
     /// The keys a `run` block accepts.
-    pub const KEYS: [&'static str; 3] = ["capital_usd", "loss_limit_pct", "autonomy"];
+    pub const KEYS: [&'static str; 4] = ["capital_usd", "capital", "loss_limit_pct", "autonomy"];
 }
 
 /// Minimums a pool must clear before it is ranked, in dollars.
@@ -189,8 +197,13 @@ pub struct Config {
 
 #[derive(Debug, Clone, PartialEq, Error)]
 pub enum ConfigError {
-    #[error("run.capital_usd is required and must be greater than zero; the run refuses to start without it")]
+    #[error(
+        "run.capital_usd (in dollars) or run.capital (in whole value tokens) is required and must \
+         be greater than zero; the run refuses to start without it"
+    )]
     MissingCapital,
+    #[error("run.capital_usd and run.capital are both given; give the capital once, in dollars or in the value token")]
+    CapitalTwice,
     #[error("run.loss_limit_pct is required and must be between 0 and 100; the run refuses to start without it")]
     MissingLossLimit,
     #[error("a backtest needs a window with `from` and `to` dates")]
@@ -216,8 +229,10 @@ impl Config {
     pub fn validate(&self) -> Result<(), Vec<ConfigError>> {
         let mut errors = Vec::new();
 
-        match self.run.capital_usd {
-            Some(c) if c.is_finite() && c > 0.0 => {}
+        let given = |c: Option<f64>| c.is_some_and(|c| c.is_finite() && c > 0.0);
+        match (self.run.capital_usd, self.run.capital) {
+            (Some(_), Some(_)) => errors.push(ConfigError::CapitalTwice),
+            (usd, value) if given(usd) || given(value) => {}
             _ => errors.push(ConfigError::MissingCapital),
         }
         match self.run.loss_limit_pct {
@@ -332,6 +347,22 @@ risk: { max_actions_per_day: 12 }
         let errors = c.validate().unwrap_err();
         assert!(errors.contains(&ConfigError::MissingCapital));
         assert!(errors.contains(&ConfigError::MissingLossLimit));
+    }
+
+    #[test]
+    fn capital_is_given_once_in_dollars_or_in_the_value_token() {
+        let mut c = base();
+        c.run.capital_usd = None;
+        c.run.capital = Some(2.0);
+        assert_eq!(c.validate(), Ok(()));
+        c.run.capital_usd = Some(10_000.0);
+        assert_eq!(c.validate(), Err(vec![ConfigError::CapitalTwice]));
+        c.run.capital_usd = None;
+        c.run.capital = Some(0.0);
+        assert_eq!(c.validate(), Err(vec![ConfigError::MissingCapital]));
+        assert!(ConfigError::MissingCapital
+            .to_string()
+            .contains("run.capital "));
     }
 
     #[test]

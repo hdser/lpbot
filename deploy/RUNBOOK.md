@@ -325,11 +325,18 @@ Running on the node (each in its own `tmux` session, output also in `logs/paper-
 | Session | Experiment | Since |
 | --- | --- | --- |
 | `paper-usdc`, `paper-usdt` | `forward-regime-usdc`, `forward-regime-usdt` | 30 November 2026 |
-| `paper-band-usdc`, `paper-band-usdt` | `forward-band-usdc`, `forward-band-usdt` (R18, `strategies/r18-band-farming.md`), 16 runs, window from 2 December 2026 | 2 December 2026, 00:10 UTC (queued in the sessions on 1 December) |
+| `paper-band-usdc`, `paper-band-usdt` | `forward-band-usdc`, `forward-band-usdt` (R18, `strategies/r18-band-farming.md`), 16 runs, window from 2 December 2026 | 2 December 2026, 00:26 UTC (queued for 00:10, stopped there by the day-boundary bug below, started again at 00:18) |
+| `paper-dip-usdc`, `paper-dip-usdt` | `forward-dip-usdc`, `forward-dip-usdt` (R1, `strategies/r1-dip-buyer.md`), 16 runs, window from 1 December 2026 | 2 December 2026, 06:12 UTC |
 
-The band files were copied to the node before the pull request that holds them merged, so they sit untracked in `~/lpbot/experiments`, byte for byte the same. If the `git pull` that brings them refuses to overwrite them, delete the two files and pull again; the runs have read them already.
+The band and dip files were copied to the node before the pull requests that hold them merged, so they sit untracked in `~/lpbot/experiments`, byte for byte the same. If the `git pull` that brings them refuses to overwrite them, delete those files and pull again; the runs have read them already. The dip runs were started with their output kept in `logs/paper-forward-dip-<usdc|usdt>.log`:
+
+```sh
+tmux new -d -s paper-dip-usdc "cd ~/lpbot && export LPBOT_DATA_DIR=/data/lpbot/lake && target/release/lpbot paper experiments/forward-dip-usdc.yml 2>&1 | tee -a logs/paper-forward-dip-usdc.log; exec bash"
+```
 
 A paper run whose window opens after the newest stored day sets up, then stops at its first step (`no events stored for pool … on <the window's first day>`). Start it once that day has begun and its first blocks are stored, as the band runs were (a `sleep` until 00:10 UTC before the command). It should wait instead; that is a bug to fix.
+
+A paper run started in the first minutes after midnight UTC can stop with `the pool replica refused an event at block …: replay mismatch` at the new day's first events, on a pool another job keeps current. On 2 December 2026 at 00:12 the closed 1 December file of USDC/WETH 0.05% ended at block 26538704, past the run's finalized base (26538693): those blocks seem to be applied once from the stored day and again from the tail. Running paper runs were not affected. Started again once those blocks were final (00:18), both band runs followed cleanly from block 26538757. Until it is fixed, start a paper run at least a quarter of an hour after midnight UTC; it is a bug to fix.
 
 - Each step (every minute, `--every`) it brings each pool its runs trade, once, and the gas to the head under the store's lock, so a forward agent's look and the nightly jobs wait for it a moment, and the Codex runner puts a look off to its next turn if it finds the lock held; and writes the tables to `runs/paper/<experiment>`; `make load RESULTS=runs/paper/<experiment>` puts them on the dashboards.
 - Every 60 steps (about an hour, `--check-every`) it replays the whole history it has seen and prints `equals the replay`, or `DIFFERS from the replay of the same blocks`. A difference is a bug: stop it and keep the output. M2's gate is two weeks of `equals`, with a reorg and a restart in them.

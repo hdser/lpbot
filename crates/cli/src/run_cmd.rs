@@ -1,6 +1,7 @@
 //! `lpbot run`: every run of an experiment file as a backtest on the stored
 //! history, with the result tables written at the end.
 
+use std::collections::hash_map::Entry;
 use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 use std::rc::Rc;
@@ -20,7 +21,7 @@ use lpbot_risk::LossLimit;
 use lpbot_sim::agent::{AgentAction, AgentDecision, AgentPlan};
 use lpbot_sim::engine::{
     self, decision_scores, Dollar, FollowSpan, GasModel, MoveDirection, Output, Place, Policy,
-    RandomEntry, Regime, Settings, Shape, Token, DEFAULT_SIGNAL_STEP,
+    RandomEntry, Regime, RoutePool, Settings, Shape, Token, UsdReference, DEFAULT_SIGNAL_STEP,
 };
 use lpbot_sim::tables::{write_run, PoolRankRow, RunInfo};
 use lpbot_strategy::adaptive::{AdaptiveParams, Conditioning};
@@ -29,6 +30,7 @@ use lpbot_venues::uniswap_v3::pool::{Pool, Replay};
 use serde_yaml::Value;
 
 use crate::chain_cmd::{chain_addresses, checked_address, Tokens};
+use crate::pool_stats_cmd::Quote;
 use crate::rank_cmd::{floors, rank_readings, reading_from_events, token_of};
 
 const DAY: u64 = 86_400;
@@ -321,8 +323,19 @@ pub fn prepare_one(run: &ResolvedRun, root: &Path, chain: &str) -> Result<Prepar
         Some(to) => to,
         None => stored_end(root, chain, pool)?,
     };
-    let history = load_history(root, chain, pool, from, to, history_days(strategy)?)?;
-    let (mut settings, pool_name) = settings(run, strategy, policy, &history, &tokens, from, to)?;
+    let longest = history_days(strategy)?;
+    let history = load_history(root, chain, pool, from, to, longest)?;
+    let (mut settings, pool_name, _) = run_settings(
+        run,
+        strategy,
+        policy,
+        &history,
+        &tokens,
+        (root, chain),
+        (from, to, longest),
+        "agent",
+        &mut Shared::default(),
+    )?;
     settings.agent_forward = end.is_none();
     settings.block_fees = block_fees(
         config,
@@ -951,16 +964,123 @@ fn load_history(
     Ok(History { snapshot, events })
 }
 
-/// Turns a resolved run into engine settings for a loaded pool.
+/// A run's engine settings on its loaded history, with its pool's name and
+/// the dollars one whole value token is worth as trading starts (NaN when
+/// nothing prices it): the dollar price of the value token from another
+/// pool when the run's pool has no dollar stable, and the pools of the pair
+/// its swaps may go through (`costs.swap_route: best`, backtests only).
+#[allow(clippy::too_many_arguments)]
+fn run_settings(
+    run: &ResolvedRun,
+    strategy: &StrategyConfig,
+    policy: Policy,
+    history: &History,
+    tokens: &Tokens,
+    (root, chain): (&Path, &str),
+    (from, to, longest): (Day, Day, u32),
+    mode: &str,
+    shared: &mut Shared,
+) -> Result<(Settings, String, f64)> {
+    let config = &run.config;
+    let Shared {
+        catalog: stored,
+        routes: route_cache,
+        references,
+    } = shared;
+    // A pool without a dollar stable is counted in its value token; its
+    // dollar figures, beside the result, come from another pool.
+    let symbol = |address: Address| token_of(tokens, address).map(|(symbol, _)| symbol);
+    let (symbol0, symbol1) = (
+        symbol(history.snapshot.token0)?,
+        symbol(history.snapshot.token1)?,
+    );
+    let stables = &config.universe.usd_stables;
+    let neither = !stables.contains(&symbol0) && !stables.contains(&symbol1);
+    let route = best_route(config)?;
+    if (neither || route) && stored.is_none() {
+        *stored = Some(catalog(root, chain)?);
+    }
+    let reference = if neither {
+        let key = (strategy.value_token.clone(), from, to);
+        if !references.contains_key(&key) {
+            let loaded = usd_reference(
+                root,
+                chain,
+                config,
+                stored.as_deref().unwrap_or_default(),
+                &strategy.value_token,
+                from,
+                to,
+            )?;
+            references.insert(key.clone(), loaded.map(Arc::new));
+        }
+        references[&key].clone()
+    } else {
+        None
+    };
+
+    let (mut settings, pool_name, usd_at_start) =
+        settings(run, strategy, policy, history, tokens, reference, from, to)?;
+    if route {
+        if mode != "backtest" {
+            bail!(
+                "costs.swap_route: best is built for backtests only: a {mode} run swaps through its \
+                 own pool. Remove costs.swap_route, or set it to own"
+            );
+        }
+        let snapshot = &history.snapshot;
+        let pair = stored
+            .as_deref()
+            .unwrap_or_default()
+            .iter()
+            .filter(|(pool, token0, token1, _)| {
+                *pool != snapshot.pool && (*token0, *token1) == (snapshot.token0, snapshot.token1)
+            })
+            .map(|(pool, _, _, fee)| (*pool, *fee))
+            .collect::<Vec<_>>();
+        for (pool, fee) in pair {
+            let cached = match route_cache.entry((pool, from, to, longest)) {
+                Entry::Occupied(entry) => entry.get().clone(),
+                Entry::Vacant(entry) => {
+                    // A pool of the pair created after the window starts is
+                    // left out.
+                    let loaded = match load_history(root, chain, pool, from, to, longest) {
+                        Ok(loaded) => Some(Arc::new(RoutePool {
+                            name: pool_label(&symbol0, &symbol1, fee),
+                            snapshot: loaded.snapshot.state,
+                            events: loaded.events,
+                        })),
+                        Err(error)
+                            if error.to_string().contains("has no snapshot on or before") =>
+                        {
+                            None
+                        }
+                        Err(error) => return Err(error),
+                    };
+                    entry.insert(loaded).clone()
+                }
+            };
+            settings.routes.extend(cached);
+        }
+    }
+    Ok((settings, pool_name, usd_at_start))
+}
+
+/// Turns a resolved run into engine settings for a loaded pool, with its
+/// name and the dollars one whole value token is worth as trading starts
+/// (NaN when nothing prices it). `reference` prices the value token in
+/// dollars on a pool without a dollar stable.
+#[allow(clippy::too_many_arguments)]
 fn settings(
     run: &ResolvedRun,
     strategy: &StrategyConfig,
     policy: Policy,
     history: &History,
     tokens: &Tokens,
+    reference: Option<Arc<UsdReference>>,
     from: Day,
     to: Day,
-) -> Result<(Settings, String)> {
+) -> Result<(Settings, String, f64)> {
     let config = &run.config;
     let (symbol0, decimals0) = token_of(tokens, history.snapshot.token0)?;
     let (symbol1, decimals1) = token_of(tokens, history.snapshot.token1)?;
@@ -990,23 +1110,38 @@ fn settings(
         Token::One => 1.0 / token1_per_token0,
     };
 
+    // The run is counted in its value token, whichever of the pool's two
+    // tokens it is; dollars only size a capital given in dollars and sit
+    // beside the result.
     let stables = &config.universe.usd_stables;
-    let usd_per_value = if stables.contains(value_symbol) {
-        1.0
+    let dollar = if stables.contains(value_symbol) {
+        Dollar::Value
     } else if stables.contains(other_symbol) {
-        other_per_value
+        Dollar::Other
     } else {
-        bail!(
-            "capital is given in dollars, but the pool {symbol0}/{symbol1} has no dollar stable \
-             to price {value_symbol} with; pools without one are not supported yet"
-        );
+        Dollar::Neither
     };
-    let capital_usd = config
-        .run
-        .capital_usd
-        .ok_or_else(|| anyhow!("no capital"))?;
+    let usd_per_value = match dollar {
+        Dollar::Value => Some(1.0),
+        Dollar::Other => Some(other_per_value),
+        Dollar::Neither => reference.as_ref().and_then(|r| r.at(trade_from)),
+    };
+    let whole = match (config.run.capital, config.run.capital_usd) {
+        (Some(capital), _) => capital,
+        (None, Some(capital_usd)) => {
+            capital_usd
+                / usd_per_value.ok_or_else(|| {
+                    anyhow!(
+                        "capital is given in dollars, but the pool {symbol0}/{symbol1} has no \
+                         dollar stable and no stored pool pairs {value_symbol} with one; give \
+                         run.capital in whole {value_symbol}, or store such a pool"
+                    )
+                })?
+        }
+        (None, None) => bail!("no capital"),
+    };
     let unit = 10f64.powi(i32::from(value_decimals));
-    let capital = U256::from((capital_usd / usd_per_value * unit) as u128);
+    let capital = U256::from((whole * unit) as u128);
 
     let costs = |key: &str| number(&config.extra, &["costs", key]);
     let units = |key: &str, default: u64| {
@@ -1017,9 +1152,15 @@ fn settings(
     } else if other_symbol == "WETH" {
         other_per_value.recip()
     } else {
-        costs("eth_price_usd").ok_or_else(|| {
-            anyhow!("the pool holds no WETH; set costs.eth_price_usd so gas can be priced")
-        })? / usd_per_value
+        costs("eth_price_usd")
+            .zip(usd_per_value)
+            .map(|(eth_usd, usd)| eth_usd / usd)
+            .ok_or_else(|| {
+                anyhow!(
+                    "the pool holds no WETH; set costs.eth_price_usd so gas can be priced \
+                     (and store a dollar pool of {value_symbol} when the pool has no dollar stable)"
+                )
+            })?
     };
     let gas = GasModel {
         open_units: units("open", 450_000),
@@ -1049,11 +1190,8 @@ fn settings(
     let settings = Settings {
         value,
         shape: entry_shape(strategy)?,
-        dollar: if stables.contains(value_symbol) {
-            Dollar::Value
-        } else {
-            Dollar::Other
-        },
+        dollar,
+        usd_reference: reference,
         decimals0,
         decimals1,
         width,
@@ -1105,17 +1243,15 @@ fn settings(
         agent: agent_plan(strategy)?,
         agent_forward: false,
         gas,
+        routes: Vec::new(),
         block_fees: None,
         series_every: duration(&config.extra, &["sim", "series_every"], 3_600)?,
         score_horizon: score_horizon(strategy)?,
         trade_from,
         trade_to: to.end(),
     };
-    let pool_name = format!(
-        "{symbol0}/{symbol1} {}",
-        history.snapshot.state.fee_pips as f64 / 10_000.0
-    );
-    Ok((settings, pool_name))
+    let pool_name = pool_label(&symbol0, &symbol1, history.snapshot.state.fee_pips);
+    Ok((settings, pool_name, usd_per_value.unwrap_or(f64::NAN)))
 }
 
 /// A duration in its largest whole unit: 1d, 12h, 90m or 45s.
@@ -1275,9 +1411,11 @@ pub fn run(runs: &[ResolvedRun], root: &Path, results: &Path, chain: &str) -> Re
 
     println!();
     println!(
-        "{done} run(s) written to {} ({} tables each). Results, fees and gas are in the value token; \
-         USD % is the result in dollars, the capital valued at the pool price at the start and \
-         at the end; hold USD % is what simply holding the value token did in dollars",
+        "{done} run(s) written to {} ({} tables each). Results, fees and gas are in the value token, \
+         one of the pool's two tokens; USD % is the result in dollars, the capital valued at the \
+         start and at the end at the pool price, or through a dollar pool of the value token for \
+         a pool without a dollar stable (NaN without one); hold USD % is what simply holding the \
+         value token did in dollars",
         results.display(),
         lpbot_sim::RESULT_TABLES.len()
     );
@@ -1293,6 +1431,146 @@ pub(crate) struct Caches {
     histories: HashMap<(Address, Day, Day, u32), Rc<History>>,
     pools: HashMap<PoolKey, (Address, Vec<PoolRankRow>)>,
     fee_cache: FeeCache,
+    shared: Shared,
+}
+
+/// What runs share besides their histories: the stored pools, the pools
+/// swaps may be routed through and the dollar prices of value tokens.
+#[derive(Default)]
+pub(crate) struct Shared {
+    /// Every stored pool: (pool, token0, token1, fee in pips).
+    catalog: Option<Vec<(Address, Address, Address, u32)>>,
+    routes: HashMap<(Address, Day, Day, u32), Option<Arc<RoutePool>>>,
+    references: HashMap<(String, Day, Day), Option<Arc<UsdReference>>>,
+}
+
+/// Every stored pool with its tokens and fee tier, from its first snapshot.
+fn catalog(root: &Path, chain: &str) -> Result<Vec<(Address, Address, Address, u32)>> {
+    let snapshots = SnapshotStore::new(root);
+    let mut list = Vec::new();
+    for pool in stored_pools(root, chain)? {
+        let Some(day) = snapshots.days(chain, pool)?.first().copied() else {
+            continue;
+        };
+        let snapshot = snapshots.read(chain, pool, day)?;
+        list.push((
+            pool,
+            snapshot.token0,
+            snapshot.token1,
+            snapshot.state.fee_pips,
+        ));
+    }
+    Ok(list)
+}
+
+/// A pool's name as the tables show it: `USDC/WETH 0.05`.
+fn pool_label(symbol0: &str, symbol1: &str, fee_pips: u32) -> String {
+    format!("{symbol0}/{symbol1} {}", f64::from(fee_pips) / 10_000.0)
+}
+
+/// How a run's swaps are routed (`costs.swap_route`): through its own pool
+/// only (`own`, the default), or through whichever stored pool of its pair
+/// quotes best at each swap (`best`).
+pub(crate) fn best_route(config: &Config) -> Result<bool> {
+    match config
+        .extra
+        .get("costs")
+        .and_then(|costs| costs.get("swap_route"))
+    {
+        None | Some(Value::Null) => Ok(false),
+        Some(Value::String(route)) if route == "own" => Ok(false),
+        Some(Value::String(route)) if route == "best" => Ok(true),
+        Some(other) => bail!(
+            "costs.swap_route is {other:?}; set it to own (swaps through the run's pool) or best \
+             (each swap through whichever stored pool of the pair gives most)"
+        ),
+    }
+}
+
+/// Dollars per whole token of `token0` (or of token1 when `!value_is0`),
+/// minute by minute, from a pool's swaps: the last price of each minute.
+pub(crate) fn usd_points(
+    events: &[TimedEvent],
+    value_is0: bool,
+    decimals0: u8,
+    decimals1: u8,
+    points: &mut Vec<(u64, f64)>,
+) {
+    let scale = 10f64.powi(i32::from(decimals0) - i32::from(decimals1));
+    for (time, swap) in swaps(events) {
+        let sqrt = swap
+            .sqrt_price_x96
+            .to_string()
+            .parse::<f64>()
+            .unwrap_or(f64::NAN)
+            / 2f64.powi(96);
+        let one_per_zero = sqrt * sqrt * scale;
+        let usd = if value_is0 {
+            one_per_zero
+        } else {
+            1.0 / one_per_zero
+        };
+        if !(usd.is_finite() && usd > 0.0) {
+            continue;
+        }
+        match points.last_mut() {
+            Some(last) if last.0 / 60 == time / 60 => *last = (time, usd),
+            _ => points.push((time, usd)),
+        }
+    }
+}
+
+/// The value token's dollar price over a run on a pool without a dollar
+/// stable, from the preferred stored pool pairing it with one (the busiest
+/// fee tiers first, as `lpbot pool-stats` prices WBTC/WETH): minute by
+/// minute from the day before `from` to the end of `to`. `None` when no
+/// such pool is stored.
+fn usd_reference(
+    root: &Path,
+    chain: &str,
+    config: &Config,
+    catalog: &[(Address, Address, Address, u32)],
+    symbol: &str,
+    from: Day,
+    to: Day,
+) -> Result<Option<UsdReference>> {
+    let stables = &config.universe.usd_stables;
+    let mut best: Option<((usize, usize), Address, Quote, u32)> = None;
+    for (pool, token0, token1, fee) in catalog {
+        let Ok(quote) = crate::pool_stats_cmd::quote_for(config, chain, *token0, *token1) else {
+            continue;
+        };
+        let stable_pair = stables.contains(&quote.symbol0) && stables.contains(&quote.symbol1);
+        if quote.volatile_symbol() != Some(symbol) || stable_pair {
+            continue;
+        }
+        let rank = crate::pool_stats_cmd::preference(&quote, *fee, stables);
+        if best.as_ref().is_none_or(|(r, ..)| rank < *r) {
+            best = Some((rank, *pool, quote, *fee));
+        }
+    }
+    let Some((_, pool, quote, fee)) = best else {
+        return Ok(None);
+    };
+    let value_is0 = quote.symbol0 == symbol;
+    let mut points = Vec::new();
+    let mut day = from.minus(1);
+    while day <= to {
+        let last = Day::of_time(day.start() + 29 * DAY).min(to);
+        let events = read_events(root, chain, pool, day, last)?;
+        usd_points(
+            &events,
+            value_is0,
+            quote.decimals0,
+            quote.decimals1,
+            &mut points,
+        );
+        day = last.next();
+    }
+    Ok(Some(UsdReference {
+        from: pool_label(&quote.symbol0, &quote.symbol1, fee),
+        points,
+    }))
 }
 
 /// A run made ready: its history as stored now, its engine settings and
@@ -1325,6 +1603,7 @@ pub(crate) fn setup(
         histories,
         pools,
         fee_cache,
+        shared,
     } = caches;
     let strategy = config
         .strategies
@@ -1360,7 +1639,17 @@ pub(crate) fn setup(
         }
     };
 
-    let (mut settings, pool_name) = settings(run, strategy, policy, &history, &tokens, from, to)?;
+    let (mut settings, pool_name, usd_at_start) = run_settings(
+        run,
+        strategy,
+        policy,
+        &history,
+        &tokens,
+        (root, chain),
+        (from, to, longest),
+        mode,
+        shared,
+    )?;
     settings.agent_forward = end.is_none();
     settings.block_fees = block_fees(
         config,
@@ -1380,7 +1669,10 @@ pub(crate) fn setup(
         mode: mode.to_string(),
         window_from: from.to_string(),
         window_to: to.to_string(),
-        capital_usd: config.run.capital_usd.unwrap_or_default(),
+        capital_usd: config
+            .run
+            .capital_usd
+            .unwrap_or_else(|| config.run.capital.unwrap_or_default() * usd_at_start),
         loss_limit_pct: config.run.loss_limit_pct.unwrap_or_default(),
         autonomy: format!("{:?}", config.run.autonomy).to_lowercase(),
         strategy: strategy.id.clone(),
@@ -1662,14 +1954,16 @@ pub fn calibrate_run(
     let history = load_history(root, chain, pool, from, to, warmup)?;
     // Fit windows and score windows each move forward fold by fold.
     let (mut fits, mut scores) = (FoldCursor::new(&history), FoldCursor::new(&history));
-    let (whole, pool_name) = settings(
+    let (whole, pool_name, _) = run_settings(
         run,
         strategy,
         Policy::Adaptive(base),
         &history,
         &tokens,
-        from,
-        to,
+        (root, chain),
+        (from, to, warmup),
+        "calibration",
+        &mut Shared::default(),
     )?;
     // Each block's gas price does not depend on where a window starts:
     // read once for the whole window.
@@ -1706,12 +2000,13 @@ pub fn calibrate_run(
         let fit_to = Day(score_from.0 - 1);
         let window = |cursor: &mut FoldCursor, first: Day, last: Day| -> Result<_> {
             let history = cursor.fold(first.minus(warmup), last)?;
-            let (mut settings, _) = settings(
+            let (mut settings, ..) = settings(
                 run,
                 strategy,
                 Policy::Adaptive(base),
                 &history,
                 &tokens,
+                whole.usd_reference.clone(),
                 first,
                 last,
             )?;
@@ -2075,6 +2370,195 @@ pub(crate) mod tests {
         };
         assert_ne!(summary(&first.run_id), summary(&second.run_id));
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// The demo experiment's second run with `costs.swap_route` set.
+    fn with_route(run: &ResolvedRun, route: &str) -> ResolvedRun {
+        let mut run = run.clone();
+        let costs = run
+            .config
+            .extra
+            .get_mut("costs")
+            .and_then(Value::as_mapping_mut)
+            .unwrap();
+        costs.insert("swap_route".into(), Value::String(route.into()));
+        run
+    }
+
+    #[test]
+    fn swaps_take_the_best_quote_among_the_stored_pools_of_the_pair_in_backtests() {
+        let (root, runs, tokens) = demo("route", 11);
+        let lake = root.join("lake");
+        store_other_pool(&lake, &tokens, 11);
+        let mut caches = Caches::default();
+        let own = setup(&runs[1], &lake, "ethereum", &mut caches, "backtest").unwrap();
+        assert!(own.settings.routes.is_empty());
+
+        // The other pool of the pair is a route; the run's own pool is not.
+        let best = with_route(&runs[1], "best");
+        let ready = setup(&best, &lake, "ethereum", &mut caches, "backtest").unwrap();
+        assert_eq!(ready.settings.routes.len(), 1);
+        assert_eq!(ready.settings.routes[0].name, "USDC/WETH 0.05");
+        assert_ne!(ready.pool, OTHER_POOL);
+        let out = engine::run(
+            ready.history.snapshot.state.clone(),
+            &ready.history.events,
+            &ready.settings,
+        )
+        .unwrap();
+        assert!(out.summary.end_capital > 0.0);
+        // `own` is the default spelt out.
+        let spelt = setup(
+            &with_route(&runs[1], "own"),
+            &lake,
+            "ethereum",
+            &mut caches,
+            "backtest",
+        )
+        .unwrap();
+        assert!(spelt.settings.routes.is_empty());
+
+        // A paper run swaps through its own pool: the setting is refused.
+        let error = setup(&best, &lake, "ethereum", &mut caches, "paper")
+            .err()
+            .unwrap()
+            .to_string();
+        assert!(error.contains("costs.swap_route"), "{error}");
+        let error = setup(
+            &with_route(&runs[1], "cheapest"),
+            &lake,
+            "ethereum",
+            &mut caches,
+            "backtest",
+        )
+        .err()
+        .unwrap()
+        .to_string();
+        assert!(error.contains("own") && error.contains("best"), "{error}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_run_takes_its_capital_in_dollars_or_in_whole_value_tokens() {
+        let (root, runs, _) = demo("capital", 11);
+        let lake = root.join("lake");
+        let mut caches = Caches::default();
+        let dollars = setup(&runs[1], &lake, "ethereum", &mut caches, "backtest").unwrap();
+        assert_eq!(dollars.info.capital_usd, 10_000.0);
+        let mut tokens = runs[1].clone();
+        tokens.config.run.capital_usd = None;
+        tokens.config.run.capital = Some(2.0);
+        let ready = setup(&tokens, &lake, "ethereum", &mut caches, "backtest").unwrap();
+        assert_eq!(ready.settings.capital, U256::from(2u128 * 10u128.pow(18)));
+        // Its dollars, beside it: two WETH at the price trading starts at,
+        // which the dollar capital was converted at.
+        let per_weth = 10_000.0 / (to_whole(dollars.settings.capital) / 1e18);
+        assert!((ready.info.capital_usd / (2.0 * per_weth) - 1.0).abs() < 1e-9);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    fn to_whole(raw: U256) -> f64 {
+        raw.to_string().parse().unwrap()
+    }
+
+    #[test]
+    fn a_pool_without_a_dollar_stable_is_counted_in_its_value_token() {
+        let (root, runs, _) = demo("neither", 11);
+        let lake = root.join("lake");
+        // USDC does not count as a dollar: USDC/WETH is then a pool like
+        // WBTC/WETH, and no stored pool prices WETH in dollars (USDT).
+        let mut run = runs[1].clone();
+        run.config.universe.usd_stables = vec!["USDT".into()];
+        // Ranking counts in dollars: the pool is named instead.
+        run.config.strategies[0]
+            .extra
+            .insert("pool".into(), Value::String(DEMO_POOL.to_checksum(None)));
+        let mut caches = Caches::default();
+        let error = setup(&run, &lake, "ethereum", &mut caches, "backtest")
+            .err()
+            .unwrap()
+            .to_string();
+        assert!(error.contains("run.capital in whole WETH"), "{error}");
+        run.config.run.capital_usd = None;
+        run.config.run.capital = Some(2.0);
+        let ready = setup(&run, &lake, "ethereum", &mut caches, "backtest").unwrap();
+        assert_eq!(ready.settings.dollar, Dollar::Neither);
+        assert!(ready.settings.usd_reference.is_none());
+        assert!(ready.info.capital_usd.is_nan());
+        let out = engine::run(
+            ready.history.snapshot.state.clone(),
+            &ready.history.events,
+            &ready.settings,
+        )
+        .unwrap();
+        assert!(out.summary.result_pct.is_finite());
+        assert!(out.summary.result_pct_usd.is_nan());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_value_token_is_priced_in_dollars_through_its_preferred_pool() {
+        let (root, runs, tokens) = demo("reference", 11);
+        let lake = root.join("lake");
+        store_other_pool(&lake, &tokens, 11);
+        let config = &runs[1].config;
+        let stored = catalog(&lake, "ethereum").unwrap();
+        assert_eq!(stored.len(), 2);
+        let from: Day = "2026-01-08".parse().unwrap();
+        let to: Day = "2026-01-10".parse().unwrap();
+        let reference = usd_reference(&lake, "ethereum", config, &stored, "WETH", from, to)
+            .unwrap()
+            .unwrap();
+        assert_eq!(reference.from, "USDC/WETH 0.05");
+        // Minute by minute, from the day before the window to its end.
+        let points = &reference.points;
+        assert!(points.len() > 100);
+        assert!(points.windows(2).all(|w| w[0].0 / 60 < w[1].0 / 60));
+        assert!(points[0].0 >= from.minus(1).start() && points[0].0 < from.start());
+        assert!(points.last().unwrap().0 < to.end());
+        assert!(points
+            .iter()
+            .all(|(_, usd)| *usd > 100.0 && *usd < 100_000.0));
+        // No stored pool pairs WBTC with a dollar.
+        assert!(
+            usd_reference(&lake, "ethereum", config, &stored, "WBTC", from, to)
+                .unwrap()
+                .is_none()
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn dollar_prices_keep_the_last_swap_of_each_minute() {
+        use lpbot_venues::uniswap_v3::events::PoolEvent;
+        use lpbot_venues::uniswap_v3::pool::SwapEvent;
+        use lpbot_venues::uniswap_v3::tick_math::get_sqrt_ratio_at_tick;
+        let swap = |time: u64, tick: i32| TimedEvent {
+            block: time,
+            time,
+            log_index: 0,
+            event: PoolEvent::Swap(SwapEvent {
+                amount0: Default::default(),
+                amount1: Default::default(),
+                sqrt_price_x96: get_sqrt_ratio_at_tick(tick).unwrap(),
+                liquidity: 1,
+                tick,
+            }),
+        };
+        // Token1 per token0 at tick t is 1.0001^t for equal decimals.
+        let events = [swap(60, 0), swap(90, 100), swap(120, 200), swap(185, 300)];
+        let mut points = Vec::new();
+        usd_points(&events, true, 18, 18, &mut points);
+        let price = |tick: i32| 1.0001f64.powi(tick);
+        assert_eq!(points.len(), 3);
+        assert_eq!(points[0].0, 90);
+        assert!((points[0].1 / price(100) - 1.0).abs() < 1e-9);
+        assert!((points[2].1 / price(300) - 1.0).abs() < 1e-9);
+        // The value token as token1: the inverse price, scaled by decimals
+        // (a whole token1 of 18 decimals at tick 0 against token0 of 6).
+        let mut inverse = Vec::new();
+        usd_points(&events[..1], false, 6, 18, &mut inverse);
+        assert!((inverse[0].1 / 1e12 - 1.0).abs() < 1e-9, "{inverse:?}");
     }
 
     #[test]

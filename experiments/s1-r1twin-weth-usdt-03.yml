@@ -1,0 +1,39 @@
+# R1's random-entry twins (docs/PIPELINE.md, B2) on WETH/USDT 0.3%: the dip
+# buyer's placement, width and exits (600 ticks, left in place, out on the
+# first round trip, after one, three or seven days, or at a 5% loss, a day's
+# wait), entered at random five-minute looks with a range to enter instead of
+# after a fast fall under a long-timeframe gate: ten seeds at rates of 0.0003,
+# 0.0005, 0.001, 0.002 and 0.004, bracketing R1's number of campaigns.
+# Compared with s1-r1-dip- weth-usdt-03.yml. $2,000 a run, gas fixed at 0.9
+# gwei, April 2023 to November 2026. Expands into 150 runs.   cargo run
+# --release -p lpbot -- run experiments/s1-r1twin-weth-usdt-03.yml --results-
+# dir runs/s1   cargo run --release -p lpbot -- run experiments/s1-r1twin-
+# weth-usdt-03.yml --results-dir runs/s1
+#
+#   cargo run --release -p lpbot -- run experiments/s1-r1twin-weth-usdt-03.yml --results-dir runs/s1
+
+experiment: s1-r1twin-weth-usdt-03
+base: config/mainnet.yml
+mode: backtest
+window: { from: 2023-04-01, to: 2026-11-30 }
+run: { capital_usd: 2000, loss_limit_pct: 50, autonomy: auto }
+strategy: eth-zone-roundtrip
+set:
+  costs.gas: fixed
+  costs.gas_price_gwei: 0.9
+sweep:
+  pool: ["0x4e68Ccd3E89f51C3074ca5072bbAC773960dFa36"]   # WETH/USDT 0.3%
+  value_token: [USDT]
+  capital_share: [1.0]
+  signal_step: [5m]
+  entry.check_every: [5m]
+  entry.min_gas_multiple: [100]
+  patience.mode: [wait]
+  entry.width_ticks: [600]
+  exit.max_hold: [1d, 3d, 7d]
+  exit.after_round_trips: [1]
+  exit.max_loss_pct: [5]
+  entry.cooldown: [1d]
+  entry.reposition: [false]
+  entry.random.seed: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+  entry.random.rate: [0.0003, 0.0005, 0.001, 0.002, 0.004]
