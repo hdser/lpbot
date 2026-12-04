@@ -471,9 +471,17 @@ fn every_state_that_needs_someone_says_what_to_do() {
             );
         }
     }
-    assert!(say(State::Late, &here, None).contains(
+    let late_here = say(State::Late, &here, None);
+    assert!(late_here.contains(
         "tmux new-window -d -t agent -n b deploy/agents/start-agent.sh experiments/panel.yml b"
     ));
+    // Read the window, never attach; and a session waiting for the owner's
+    // go-ahead is pointed at the runbook's section, which exists.
+    assert!(late_here.contains("tmux capture-pane -p -t agent:b"));
+    assert!(!late_here.contains("tmux attach"));
+    assert!(late_here.contains("\"A session that stops to ask the owner\""));
+    let runbook = include_str!("../../../deploy/RUNBOOK.md");
+    assert!(runbook.contains("**A session that stops to ask the owner.**"));
     assert!(say(State::Late, &away, Some("the laptop")).contains("(the laptop)"));
     assert!(say(State::Late, &away, None).contains("not named in data/agents/agents.yml"));
     assert!(say(State::Late, &runner, None)

@@ -152,7 +152,7 @@ Decide a run from one place only: the run is its decisions file, `data/agent/usd
 1. Best: the session starts `target/release/lpbot agent next experiments/agent-usdc-weth-forward.yml --wait 2d` as a background command (Claude Code's Bash tool with `run_in_background`). It sleeps until the look is due, brings the store up to the head, prints the look and exits, and Claude Code wakes the session when it exits. Nothing runs in the session meanwhile.
 2. Otherwise `/loop` with no interval: each round runs `agent next` without `--wait`, decides the look if one is shown, and otherwise schedules its next wake-up for when the look is due. A wake-up is at most an hour away, so a look a day ahead costs up to 24 short checks.
 
-**A panel of agents forward.** Several sessions decide one panel experiment, one agent each (`--agent <name>` on every command), on the same machine. They share the panel's folder under `data/agent/`, and so its `board.jsonl`, where they ask each other and answer. Each session starts in its own window of the `agent` session, with the agent's brief and model, and may run only `target/release/lpbot agent ...`: reading files, the web and every other command are denied without asking, so it never stops on a question and cannot open what its brief puts off limits:
+**A panel of agents forward.** Several sessions decide one panel experiment, one agent each (`--agent <name>` on every command), on the same machine. They share the panel's folder under `data/agent/`, and so its `board.jsonl`, where they ask each other and answer. Each session starts in its own window of the `agent` session, with the agent's brief and model, and may run only `target/release/lpbot agent ...`: reading files, the web and every other command are denied without asking, so it never stops on a permission prompt and cannot open what its brief puts off limits (it can still stop to ask the owner in its reply: "A session that stops to ask the owner" below):
 
 ```sh
 tmux new -s agent            # once; then, for each agent of the panel:
@@ -165,6 +165,15 @@ The first start on a machine shows Claude Code's first-run screens in that windo
 **What `agent-panel-forward` shows its agents changed on 26 November 2026 at 22:38:43 UTC,** when the node's `target/release/lpbot` was rebuilt with pull requests 24 and 25. From then on a and b are handed only the peer scores whose horizon is complete, and their commands take the command lock and the lake lock. Their looks before that time were shown under the old rules. The run files do not record this; this line does.
 
 If the session ends, nothing is lost: the decisions file and the reasoning log beside it hold the run. Its window stays open and prints the command that starts it again. A new session with the same brief runs `agent next` and carries on; a look that came due meanwhile is shown at the head as it is then, and acted on there.
+
+**A session that stops to ask the owner.** A session can also stay open and stop deciding: it ends its reply with a question to the owner and starts no wait, so nothing wakes it. On 1 December 2026, a safety check cut off agent a's reply to look 41 ("Opus 5.5's safeguards stopped the response above"). The session chose not to try the look again on its own, asked whether to go on, and sat `late` for three days with nobody answering. Meanwhile price fell into the range it held, filled it, and kept falling, so the run went from −1.50% to −5.56% when it finally decided. `make agents` shows such an agent `late`, with no `agent next --wait` running. Read its window without attaching: `tmux capture-pane -p -t agent:<name>` prints what it shows. Grey text in its empty input box is Claude Code's suggestion, not something typed. If its last reply asks whether to go on, type the owner's go-ahead into the window and send it, with no market information in it, one command after the other:
+
+```sh
+tmux send-keys -t agent:<name> -l "The owner says go ahead: take up the due look now with agent next, decide it, and keep going look by look as the brief says until the owner stops the run."
+tmux send-keys -t agent:<name> Enter
+```
+
+The session shows the look at the head as it is then, decides it there, and starts its waits again; `make agents` shows it `waiting`. On 4 December 2026 this took agent a about a minute. Start the session again only if it has ended: a new session loses what the old one kept in mind between looks.
 
 | To | Type |
 | --- | --- |
@@ -217,7 +226,7 @@ The agent list `data/agents/agents.yml` (copy `deploy/agents/agents.example.yml`
 | `unverified` | Its next look is ahead, and it runs from elsewhere (the laptop, another machine): nothing here can show what will wake it | Nothing, unless it turns `late` |
 | `deciding` | Its look is due and shown, or it is waiting for answers to its questions | Nothing, unless it turns `late` |
 | `due` | Its look is due within the grace (10 minutes by default) and not shown yet | Nothing: the catch-up takes a minute or two |
-| `late` | Its look was due more than the grace ago and is not decided | Look at the session (`tmux list-panes -a -F '#{session_name}:#{window_name} #{pane_current_command}'`, never attaching to the `agent` session unasked) or the runner; a session that ended prints how to start it again. When the detail says "the runner puts it off", a resource gate holds it (an old wait after a rebuild, the store's lock, load or heat) and the look runs once the gate clears |
+| `late` | Its look was due more than the grace ago and is not decided | Look at the session (`tmux list-panes -a -F '#{session_name}:#{window_name} #{pane_current_command}'`, never attaching to the `agent` session unasked) or the runner; a session that ended prints how to start it again, and one still open whose last reply asks the owner something waits for an answer ("A session that stops to ask the owner" above). When the detail says "the runner puts it off", a resource gate holds it (an old wait after a rebuild, the store's lock, load or heat) and the look runs once the gate clears |
 | `no waiter` | A session that waits here has no `agent next --wait` lasting until its look: it will not wake by itself | Its session has stopped or forgot to wait: start it again with `deploy/agents/start-agent.sh <experiment> <agent>` in its window, with the owner's yes |
 | `stopped` | The runner stopped it for inspection (the phase says why) | Inspect as `docs/CODEX_RUNNER.md` says before releasing it |
 | `failing` | Its decisions cannot be read, or the runner recorded an error, or the list names an agent its experiment does not have | Read the detail |
