@@ -2,6 +2,32 @@
 
 What backtests on real history have shown, newest first. Each entry names the experiment files, so every figure can be rerun: `cargo run --release -p lpbot -- run <file>`, then `lpbot load-results` to see the runs in Grafana. All results here are in-sample unless an entry says otherwise.
 
+## 4 December 2026, later: R2, R1's trend exit, at S1
+
+**The question.** R2 (`docs/PIPELINE.md`): does R1 do better with a way out when the trend turns? The trend exit (`exit.trend_min_pct`) closes a campaign once ETH's change over `regime.trend_window` has fallen below a threshold. In the regime family's runs without a gate, the 5% stops made 78% of the losses.
+
+**The test.** `s1-r2-trendexit-usdc` and `s1-r2-trendexit-usdt`, 160 runs: R1's forward region (as in `r1place-*`, in the range where price crossed most within the week), with exits at −20%, −15%, −10% and −5% over 30 days and over 7 days, and with none, which is R1 itself and reran to +16.7% and +22.1%. No entry gate. $2,000 a run, gas fixed at 0.9 gwei, swaps through the pool traded, April 2023 to November 2026.
+
+| Trend window | Exit below | USDC/WETH 0.3% | WETH/USDT 0.3% | Runs better than R1 |
+| --- | --- | --- | --- | --- |
+| None (R1) | | +16.7% | +22.1% | |
+| 30 days | −20% | +10.3% | +11.6% | 0 of 16 |
+| 30 days | −15% | +7.7% | +9.4% | 0 of 16 |
+| 30 days | −10% | +3.7% | +7.3% | 0 of 16 |
+| 30 days | −5% | +3.4% | +5.7% | 0 of 16 |
+| 7 days | −20% | +16.9% | +17.4% | 4 of 16 |
+| 7 days | −15% | +13.0% | +13.1% | 0 of 16 |
+| 7 days | −10% | +2.7% | +3.3% | 0 of 16 |
+| 7 days | −5% | +1.7% | +4.1% | 1 of 16 |
+
+- **Every exit cut R1's winners more than its losses.** R1's stops cost 11.1 and 11.8 points a run over the 44 months; with an exit at −10% to −20% they cost 4.4 to 8.0. But the campaigns that ran their full hold, which made 19.8 and 23.1 points in R1, made 7.1 to 18.9, and the trend exits themselves came to about nothing (−1.8 to +0.2 points). R1 buys after a fall, when the trend is down, so an exit keyed to the trend closes campaigns before the bounce they are there for.
+- **Tighter exits churn.** At −5% the exit fired 16 to 22 times a run, and campaigns went from 15 to 17 a run to 22 to 24.
+- **The one tie** is the loosest exit over the shortest window, a 20% fall within 7 days, which fired four to five times a run. On USDC/WETH it matched R1 in every period (+9.9%, +1.8% and +5.1% from April 2023 to April 2025, the summer of 2025 and September 2025 on, against +9.7%, +1.8% and +5.1%); on WETH/USDT it lost 4.7 points, in two of the three periods.
+- **Paired with the same gate on entry**, as `docs/DESIGN.md` suggests, the exit makes R1 a gated rule, which S1 already screened: choosing a gate did not beat the family's average, and on WETH/USDT no gate did best (2 December 2026).
+- **Verdict.** R2 fails S1: no window or threshold beat R1 itself, and 15 of the 16 lost to it. R1 keeps its exits: the 5% stop, the round trip and the hold. R2 is dropped.
+
+**What follows.** The next screens: R8, a gas cap on entries, once B4 is built; then R7, R16 and R15.
+
 ## 4 December 2026: where R1 places its range
 
 **The question.** R1's forward runs (`forward-dip-*`) entered nothing on 3 December 2026. That morning ETH fell as much as 5.8% and 5.7% within four hours on the two 0.3% pools, past their 4% and 5% triggers, to $1,430 and $1,434, below the previous week's low of $1,585 and $1,610. Gas was not the cause (0.4 to 1.5 gwei as the fall began). The cause is where R1 puts its range. The engine's default, `entry.place: zone`, enters only a range price crossed within the shortest zone lookback (seven days), the one crossed most among those within a width of the price. At a new low no range below the price qualifies. Later that day the four-hour fall was smaller: the regime runs' 3% trigger fired from 20:09 UTC, R1's 4% and 5% did not. Every R1 run so far, S1, S3 and forward, used the default, although R1's card said "next to the price". Would a range right next to the price, crossed or not (`entry.place: nearest`), have done better?

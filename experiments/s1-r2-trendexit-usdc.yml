@@ -1,0 +1,41 @@
+# R2 at S1 (docs/PIPELINE.md, 4 December 2026): R1's trend exit. The
+# campaign is closed once ETH's change over regime.trend_window has fallen
+# below exit.trend_min_pct (docs/DESIGN.md, "trend_exit"): a way out when the
+# trend turns, where R1 has only its 5% stop, its round trip and its hold.
+# On R1's forward region (falls of 4% and 5% within four hours, 600 and 1,200
+# ticks, holds of 7 and 14 days, the range where price crossed most within
+# the week), with no trend exit (null, R1 itself) and exits at -20%, -15%,
+# -10% and -5%, over 30 days and over 7 days. No entry gate. Everything else
+# as at S3: $2,000 a run, gas fixed at 0.9 gwei, swaps through the pool
+# traded, April 2023 to November 2026. On USDC/WETH 0.3%. 80 runs.
+#
+#   LPBOT_DATA_DIR=<a store from 2023> cargo run --release -p lpbot -- run experiments/s1-r2-trendexit-usdc.yml --results-dir runs/s1-r2
+
+experiment: s1-r2-trendexit-usdc
+base: config/mainnet.yml
+mode: backtest
+window: { from: 2023-04-01, to: 2026-11-30 }
+run: { capital_usd: 2000, loss_limit_pct: 50, autonomy: auto }
+strategy: eth-zone-roundtrip
+set:
+  costs.gas: fixed
+  costs.gas_price_gwei: 0.9
+sweep:
+  pool: ["0x8ad599c3A0ff1De082011EFDDc58f1908eb6e6D8"]   # USDC/WETH 0.3%
+  value_token: [USDC]
+  capital_share: [1.0]
+  signal_step: [5m]
+  entry.check_every: [5m]
+  entry.min_gas_multiple: [100]
+  patience.mode: [wait]
+  entry.move_direction: [down]
+  entry.after_move_pct: [4, 5]
+  entry.move_window: [4h]
+  entry.width_ticks: [600, 1200]
+  exit.max_hold: [7d, 14d]
+  exit.after_round_trips: [1]
+  exit.max_loss_pct: [5]
+  entry.cooldown: [1d]
+  entry.reposition: [false]
+  regime: [{ trend_window: 30d }, { trend_window: 7d }]
+  exit.trend_min_pct: [null, -20, -15, -10, -5]
