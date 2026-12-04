@@ -1,0 +1,36 @@
+# Where R1 puts its range, over the forward runs' own days (4 December 2026):
+# the runs of r1place-usdt (falls of 4% and 5%, 600 and 1,200 ticks, holds of
+# 7 and 14 days, each placement: zone and nearest) from 1 December 2026, the
+# day forward-dip-usdt's window opens, to the newest stored block, with gas at
+# each block's price as the forward runs pay it. The zone runs are
+# forward-dip-usdt's own settings and should match its paper runs; the
+# nearest runs show what the other placement would have done in the fall of
+# 3 December. A store reaching past 1 December is on the node only. On
+# WETH/USDT 0.3%. 16 runs.
+#
+#   target/release/lpbot run experiments/r1place-dec-usdt.yml --results-dir runs/r1place-dec
+
+experiment: r1place-dec-usdt
+base: config/mainnet.yml
+mode: backtest
+window: { from: 2026-12-01, to: open }
+run: { capital_usd: 2000, loss_limit_pct: 50, autonomy: auto }
+strategy: eth-zone-roundtrip
+sweep:
+  pool: ["0x4e68Ccd3E89f51C3074ca5072bbAC773960dFa36"]   # WETH/USDT 0.3%
+  value_token: [USDT]
+  capital_share: [1.0]
+  signal_step: [5m]
+  entry.check_every: [5m]
+  entry.min_gas_multiple: [100]
+  patience.mode: [wait]
+  entry.move_direction: [down]
+  entry.after_move_pct: [4, 5]
+  entry.move_window: [4h]
+  entry.width_ticks: [600, 1200]
+  exit.max_hold: [7d, 14d]
+  exit.after_round_trips: [1]
+  exit.max_loss_pct: [5]
+  entry.cooldown: [1d]
+  entry.reposition: [false]
+  entry.place: [zone, nearest]

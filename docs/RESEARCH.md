@@ -2,6 +2,27 @@
 
 What backtests on real history have shown, newest first. Each entry names the experiment files, so every figure can be rerun: `cargo run --release -p lpbot -- run <file>`, then `lpbot load-results` to see the runs in Grafana. All results here are in-sample unless an entry says otherwise.
 
+## 4 December 2026: where R1 places its range
+
+**The question.** R1's forward runs (`forward-dip-*`) entered nothing on 3 December 2026. That morning ETH fell as much as 5.8% and 5.7% within four hours on the two 0.3% pools, past their 4% and 5% triggers, to $1,430 and $1,434, below the previous week's low of $1,585 and $1,610. Gas was not the cause (0.4 to 1.5 gwei as the fall began). The cause is where R1 puts its range. The engine's default, `entry.place: zone`, enters only a range price crossed within the shortest zone lookback (seven days), the one crossed most among those within a width of the price. At a new low no range below the price qualifies. Later that day the four-hour fall was smaller: the regime runs' 3% trigger fired from 20:09 UTC, R1's 4% and 5% did not. Every R1 run so far, S1, S3 and forward, used the default, although R1's card said "next to the price". Would a range right next to the price, crossed or not (`entry.place: nearest`), have done better?
+
+**The test.** `r1place-usdc` and `r1place-usdt`: the forward region (falls of 4% and 5% within four hours, 600 and 1,200 ticks, holds of 7 and 14 days, a 5% stop, a day's wait) with each placement. $2,000 a run, gas fixed at 0.9 gwei, swaps through the pool traded, April 2023 to November 2026, 32 runs. The zone runs at S3's centre reran to S3's figures (+26.3% and +23.0%). Then `r1place-dec-*`: the same 32 runs from 1 December 2026, the forward window's first day, to the newest stored block on 4 December, at each block's gas, on the node.
+
+| Pool | Placement | Average | Above zero | Worst, best | Campaigns | Fees | Gas | Drawdown |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| USDC/WETH 0.3% | zone | +16.7% | 8 of 8 | +1.9%, +36.8% | 15 | 38.7% | 1.7% | 7.2% |
+| USDC/WETH 0.3% | nearest | −30.5% | 0 of 8 | −46.3%, −20.3% | 62 | 105.0% | 6.6% | 37.8% |
+| WETH/USDT 0.3% | zone | +22.1% | 8 of 8 | +9.1%, +48.8% | 17 | 46.1% | 2.0% | 7.2% |
+| WETH/USDT 0.3% | nearest | −34.5% | 0 of 8 | −46.8%, −4.9% | 61 | 106.1% | 6.6% | 42.1% |
+
+- **Next to the price was worse in all 16 pairs,** by 28 to 86 points. It made about four times the campaigns: 33 to 70 a run that zone did not make, the falls zone skips. 43% of those went up, and together they lost 26% to 60% of the capital. Next to the price earned more than twice the fees and paid three to four times the gas, and price took more still.
+- **By period,** averaged over a pool's eight runs, zone against nearest: April 2023 to April 2025 +9.7% and +10.2% against −21.4% and −20.0%; the summer of 2025 +1.8% and +3.5% against +2.0% and +2.4%; September 2025 to November 2026 +5.1% and +8.3% against −11.1% and −17.0%.
+- **Month by month,** next to the price was ahead in 14 and 13 of the 44 months and behind in 21 and 22. It was never more than 2.8 points ahead in a month, and as much as 8.7 behind (USDC/WETH, November 2026, as ETH slid from $2,250 to about $1,650).
+- **The forward days.** From 1 December, the zone runs made no entry, the same as the paper runs, run for run. Next to the price, every run entered at 05:56 to 06:01 UTC on 3 December. On USDC/WETH that was $1,469 to $1,559 at 600 ticks, which went out on its round trip at +6.7%, and $1,383 to $1,559 at 1,200 ticks, still open at +4.3%. On WETH/USDT the figures were +6.6% and +4.1%. The one fall the rule skipped paid; over 44 months such falls did not.
+- **Verdict.** The placement is part of R1's rule, not a detail. Providing below the price only where price has traded within the week skips falls to new lows, and on these pools those kept falling more often than they came back. The forward runs stay as frozen: their quiet on 3 December was the rule doing what it was tested to do. R6, levels instead of next to the price, is answered for R1: R1 has used levels from the start.
+
+**What follows.** R1's card and the pipeline now say where its range goes.
+
 ## 2 December 2026, at the end: R4 at S3, counted in ETH
 
 **The question.** Does R4's screen result hold: WBTC/WETH counted in ETH, a range around the ratio entered after it went sideways?
