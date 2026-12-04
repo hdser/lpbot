@@ -755,6 +755,10 @@ fn row(
 /// it up.
 const RUNNER_CONFIG: &str = "data/codex/panel-runner.yml";
 
+/// Where `deploy/RUNBOOK.md` says how to answer a session that stopped to ask
+/// the owner whether to go on, as agent a did from 1 to 4 December 2026.
+const RUNBOOK_ASKS: &str = "deploy/RUNBOOK.md, \"A session that stops to ask the owner\"";
+
 /// What to do about an agent in `state`, with the commands to type on the
 /// node machine, in `~/lpbot`; empty when nothing needs doing. It holds no
 /// times, so it stays the same while the state does: an alert keyed by it
@@ -775,9 +779,11 @@ pub fn what_to_do(
     };
     let session = |why: &str| {
         format!(
-            "{why} Look at its window: tmux attach -t agent, window {agent}. If its session has ended, \
-             start it again, with the owner's yes: tmux new-window -d -t agent -n {agent} \
-             deploy/agents/start-agent.sh {experiment} {agent}"
+            "{why} Read its window without attaching: tmux capture-pane -p -t agent:{agent}. If its \
+             last reply asks the owner whether to go on, send it the owner's go-ahead \
+             ({RUNBOOK_ASKS}). If its session has ended, start it again, with the owner's yes: \
+             tmux new-window -d -t agent -n {agent} deploy/agents/start-agent.sh {experiment} \
+             {agent}"
         )
     };
     match (state, scheduler) {
