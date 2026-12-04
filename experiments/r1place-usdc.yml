@@ -1,0 +1,40 @@
+# Where R1 puts its range (4 December 2026). The frozen forward runs
+# (forward-dip-*) made no entry in the fall of 3 December 2026: ETH fell 5.4%
+# to 5.8% within four hours, below the previous week's low, and the default
+# placement (entry.place: zone) enters only a range price crossed within the
+# shortest zone lookback (seven days), so at a new low no range below the
+# price qualified. This file runs the forward region (falls of 4% and 5%,
+# 600 and 1,200 ticks, holds of 7 and 14 days) with each placement: zone, and
+# nearest (next to the price, crossed or not). Everything else as at S3:
+# $2,000 a run, gas fixed at 0.9 gwei, swaps through the pool traded, April
+# 2023 to November 2026. On USDC/WETH 0.3%. 16 runs.
+#
+#   LPBOT_DATA_DIR=<a store from 2023> cargo run --release -p lpbot -- run experiments/r1place-usdc.yml --results-dir runs/r1place
+
+experiment: r1place-usdc
+base: config/mainnet.yml
+mode: backtest
+window: { from: 2023-04-01, to: 2026-11-30 }
+run: { capital_usd: 2000, loss_limit_pct: 50, autonomy: auto }
+strategy: eth-zone-roundtrip
+set:
+  costs.gas: fixed
+  costs.gas_price_gwei: 0.9
+sweep:
+  pool: ["0x8ad599c3A0ff1De082011EFDDc58f1908eb6e6D8"]   # USDC/WETH 0.3%
+  value_token: [USDC]
+  capital_share: [1.0]
+  signal_step: [5m]
+  entry.check_every: [5m]
+  entry.min_gas_multiple: [100]
+  patience.mode: [wait]
+  entry.move_direction: [down]
+  entry.after_move_pct: [4, 5]
+  entry.move_window: [4h]
+  entry.width_ticks: [600, 1200]
+  exit.max_hold: [7d, 14d]
+  exit.after_round_trips: [1]
+  exit.max_loss_pct: [5]
+  entry.cooldown: [1d]
+  entry.reposition: [false]
+  entry.place: [zone, nearest]
