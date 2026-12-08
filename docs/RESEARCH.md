@@ -122,7 +122,7 @@ Dollars below the price on USDC/WETH 0.3% and WETH/USDT 0.3%, in a range 3% to 1
 | 2025 and 2026 | ETH fell 3% or more | 451 | $167M | 61.2% | +0.08% | −0.82% | 2.1 |
 | 2025 and 2026 | Otherwise | 753 | $350M | 57.2% | +0.03% | −3.12% | 2.5 |
 
-- The 591 positions that entered roughly as R1 does ended ahead six times in ten and behind on their capital in both halves. The entry by itself is not an edge on the chain's evidence. What R1 adds is when it leaves (after a round trip, or at its limit of days) and the long trend it asks for; the forward run is the test of those.
+- The 591 positions that entered roughly as R1 does ended ahead six times in ten and behind on their capital in both halves. The entry by itself is not an edge on the chain's evidence. What R1 adds is where it places the range (the zone crossed most) and when it leaves (after a round trip, at its stop, or at its limit of days); the forward run is the test of those.
 
 ### 7. Winners do not stay winners
 
