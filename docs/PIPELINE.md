@@ -117,10 +117,10 @@ S4 is judged by family, not run by run (`docs/AUDIT.md`, F1 and F6). The ladder 
 
 | | Study | Needs | What it gives |
 | --- | --- | --- | --- |
-| C1 | Every position closed in the stored history since 2023, on all 24 pools: what it put in, what it took out and collected, priced at the block, against holding its deposit; with its width, placement against the price, holding time, pool, and the regime at entry | Positions rebuilt from the stored Mint, Burn and Collect events (B7); the position book does it already from 2025 | Which kinds of position won, on which pools, in which markets, counted over every position instead of a handful of providers or our guesses. Each cluster of winners becomes an S0 card, and its rule is tested like any other (the winners are known after the fact, so the cluster is a hypothesis, not a result) |
+| C1 | Every position closed in the stored history since 2023, on all 24 pools: what it put in, what it took out and collected, priced at the block, against holding its deposit; with its width, placement against the price, holding time, pool, and the regime at entry | Positions rebuilt from the stored Mint, Burn and Collect events (B7); the position book does it already from 2025 | Which kinds of position won, on which pools, in which markets, counted over every position instead of a handful of providers or our guesses. Each cluster of winners becomes an S0 card, and its rule is tested like any other (the winners are known after the fact, so the cluster is a hypothesis, not a result). **Done on 8 December 2026** (`docs/RESEARCH.md`): 467,622 positions; no kind of position is ahead in both halves of the history, so it gave no card. It gave the base rate a family must beat: 0.15% behind holding a position before gas, 0.6% at our size |
 | C2 | The owner's own past positions (`lpbot lp-positions --account`), priced at the block | The owner's addresses, kept in `data/`, never committed | What a person who makes money by hand actually does, turned into rules (round 4's open question) |
 | C3 | The public vaults' own rebalances on our pools, followed (`strategy.follow`) | B6 to copy them faithfully | Whether their published rules earn on these pools after gas at $2,000 |
-| C4 | Informed flow as an entry filter: skip an entry while the providers who won most in C1 are pulling liquidity on that side of the price | C1's list of providers, and a signal from the stored mints and burns (B10) | Klein and others found such mints and burns predict returns; the watcher already follows every position |
+| C4 | Informed flow as an entry filter: skip an entry while the providers who won most in C1 are pulling liquidity on that side of the price | C1's list of providers, and a signal from the stored mints and burns (B10) | Klein and others found such mints and burns predict returns; the watcher already follows every position. **Dropped as written on 8 December 2026:** C1 found no stable group of winners (of 18 providers ahead in 2023 and 2024 with 20 positions in each half, 3 were ahead in 2025 and 2026). A signal from every provider's mints and burns would be a new card |
 
 ### Agent setups
 
@@ -196,7 +196,7 @@ In order. Each is a pull request with its tests; none changes a stored result un
 | --- | --- | --- | --- |
 | 1 to 2 | R18's corner through S3; R1 to R8, R15 and R16 through S1 at $2,000 and $6,000, R1, R3, R4 and R5 first | A2's mandates on one model, post-cutoff weeks, by hand as the wording tests were | B1 to B4 |
 | 3 to 4 | Survivors through S2 and S3; C1's study | A1 bench; A8 on the bands already recorded | B7, B8 |
-| 5 to 6 | C1's clusters as cards through S1; R9 and R10 once B5 lands; R14 | A3, A5, A6 on the bench | B5, B9 |
+| 5 to 6 | C1's clusters as cards through S1 (C1 gave none); R9 and R10 once B5 lands; R14 | A3, A5, A6 on the bench | B5, B9 |
 | 7 to 8 | Whatever passed S3 goes forward; the first monthly review | The best two setups forward on two models | B6 |
 
 ## What the owner decides

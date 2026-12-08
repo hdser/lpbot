@@ -254,7 +254,7 @@ Eighteen actions over three horizons. Nothing here changes a frozen forward file
 
 | | Action | State |
 | --- | --- | --- |
-| 1 | The scoring pause | Built (pull request 72) and on the node since 8 December 2026, 09:52 UTC. At the first scoring there (10:17, a full pass of 368 scores after the rebuild, 17 minutes) the store's lock was held 1.7 and 2.3 seconds, and no paper run stopped for longer than its usual 68 seconds between log lines. On the laptop an hourly pass replayed 22 of 364 scores |
+| 1 | The scoring pause | Built (pull request 72) and on the node since 8 December 2026, 09:52 UTC. At the first scoring there (10:17, a full pass of 368 scores after the rebuild, 17 minutes) the store's lock was held 1.7 and 2.3 seconds, and no paper run stopped for longer than its usual 68 seconds between log lines. On the laptop an hourly pass replayed 22 of 364 scores. The next hourly pass on the node (11:17) took 3 minutes, replayed 10 of 152 and 12 of 216 scores, and held the lock 3.5 and 8.9 seconds |
 | 2 | The ladder's nightly job | In the node's crontab since 8 December 2026 (05:13 UTC, on `selection/ladder.proposed.yml`). Run by hand there that morning: the six twin files and the ladder in 3 minutes 21 seconds, 60 rows into `standings`, nothing passed |
 | 3 | The cards and plans | Done (pull request 69) |
 | 4 | Passing and dropping forward | Proposed in the pipeline (pull request 69) and in `selection/ladder.proposed.yml` (pull request 70). The owner sets the numbers |
@@ -267,7 +267,7 @@ Eighteen actions over three horizons. Nothing here changes a frozen forward file
 | 11 | S2 for one setting, and the holdout | Proposed in the pipeline (pull request 69) |
 | 12 | Honest fills | Built (`sim.fill: block_end`, pull request 73) and run on both candidates and on the forward days |
 | 13 | Lending | Done: Aave v3 read from the node's archive. R3 is dropped against it |
-| 14 | The study of every closed position | Not started. It needs the position manager's logs from before 2025, which are not stored, and a build of its own |
+| 14 | The study of every closed position | Done. `lpbot position-outcomes` is built (pull request 76) and ran on the node on 8 December 2026 in 30 minutes: 467,622 positions emptied since January 2023, every one adding up to the unit. The study is in the research log. Held an hour or more on the volatile pools, positions earned 1.02% in fees and ended 0.15% behind holding, 0.6% behind at our size, before gas; no kind of position is ahead in both halves of the history, and the providers ahead in the first half were not ahead in the second. It gave no S0 card, and the pipeline's C4 is dropped as written |
 | 15 | R14 | Done: the placement is built (`entry.min_gap_ticks`) and R14 failed S1 the same day, at both gas prices on both pools |
 | 16 | The executor's exits | Built (pull request 71). All ten fork tests pass on a fork of mainnet, four of them through a Safe with the roles module. A round trip through the Safe used 1.64 million gas against the 930,000 the engine charges |
 | 17 | A dust trial | The owner's |

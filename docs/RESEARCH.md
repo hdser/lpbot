@@ -2,6 +2,165 @@
 
 What backtests on real history have shown, newest first. Each entry names the experiment files, so every figure can be rerun: `cargo run --release -p lpbot -- run <file>`, then `lpbot load-results` to see the runs in Grafana. All results here are in-sample unless an entry says otherwise.
 
+## 8 December 2026, last: every position emptied on the 24 pools since 2023
+
+**The question.** Everything else in this log is our own rules replayed on one price path. The audit's action 14 (the pipeline's C1) asks the chain instead: of every position anyone opened and emptied on the stored pools, which kinds ended ahead of holding their deposit, on which pools and in which markets, and do the providers who won keep winning? Its clusters of winners were to become S0 cards.
+
+**How it was run.** `lpbot position-outcomes` on the node, 8 December 2026, 11:14 to 11:44 UTC: 22 minutes to fetch and store the position manager's 780 days before 2025 (the store now holds it from 1 January 2023), then under 7 minutes to replay 1,437 days block by block, the node's archive saying what each position first met held the block before. It wrote 467,622 positions emptied and followed from nothing (255,292 NFTs, 212,330 positions held in a pool directly), 13,994 emptied that began before 2023 (not counted), 987 emptied and not collected, and 13,345 still open. No event failed to add up, and for every one of the 467,622 what was collected equals what was withdrawn plus the fees, to the unit. The queries behind every table are in `docs/research/position-outcomes.sql`.
+
+**How to read it.** "Against holding" is what a position paid out over its deposit, both valued at its closing price, minus one: the fees less what the price moving through the range cost. "Ahead" is the share of positions above zero. "Weighted" weighs each position by the dollars it deposited, and the dollar column applies the percentage to the deposit. The base token is the one that is not the dollar (WBTC in WBTC/WETH); the other is the quote token: dollars, or WETH in WBTC/WETH. Everything is before gas, and holding earns nothing here, where lending the dollars paid about 5% a year (the entry below). Nothing was fitted, but a cluster picked out of these tables is as mined as a corner of a grid, so each table is read in two halves, by the year a position opened.
+
+### 1. Nearly all the dollars go in and out within one block
+
+| Held | Kind | Positions | Deposited | Ahead | Median | Weighted | Against holding |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| The same block | NFT | 11,331 | $270.7 bn | 99.1% | +0.0003% | +0.0005% | +$1.3M |
+| The same block | Pool | 199,692 | $1,453.2 bn | 99.0% | +0.0003% | +0.0014% | +$20.8M |
+| Under an hour | NFT | 36,314 | $16.8 bn | 43.5% | 0.0% | −0.010% | −$1.7M |
+| An hour to a day | NFT | 62,134 | $26.6 bn | 54.6% | +0.002% | −0.043% | −$11.4M |
+| A day to a week | NFT | 64,550 | $15.4 bn | 53.0% | +0.009% | −0.125% | −$19.3M |
+| A week to a month | NFT | 45,175 | $7.3 bn | 54.9% | +0.087% | −0.323% | −$23.6M |
+| One to three months | NFT | 22,289 | $3.4 bn | 54.1% | +0.208% | −0.713% | −$24.2M |
+| Over three months | NFT | 13,499 | $1.9 bn | 56.4% | +0.705% | +0.864% | +$16.2M |
+
+- 211,023 positions (45%) and $1,724 bn of the $1,800 bn deposited went in and out in one block: liquidity placed in front of a single swap. 99% end ahead, by a thousandth of a percent a time, $22M in all. It needs the block builder's seat and is not a strategy of ours.
+- Positions held in a pool directly for an hour or more are ahead 61% to 65% of the time and above zero weighted, on $4 bn; they are contracts, not people.
+- From an hour to three months the typical NFT is ahead and the capital is behind: a position wins a little most of the time and loses several times that when it loses.
+
+From here the tables leave out what was held under an hour and the stable pair: 200,502 positions on the volatile pools, $45.0 bn deposited.
+
+### 2. The base rate: fees of 1.02%, and 0.15% behind holding
+
+| Opened | Positions | Deposited | Ahead | Median | Weighted | Fees | Against holding |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 2023 to 2026 | 200,502 | $45.0 bn | 52.5% | +0.004% | −0.149% | 1.021% | −$67.1M |
+| 2023 and 2024 | 66,603 | $27.1 bn | 55.9% | +0.016% | −0.038% | 1.020% | −$10.2M |
+| 2025 and 2026 | 133,899 | $17.9 bn | 50.8% | +0.001% | −0.318% | 1.023% | −$56.9M |
+
+| Opened | Positions | Deposited | Ahead | Weighted | Fees |
+| --- | --- | --- | --- | --- | --- |
+| 2023 | 32,989 | $13.4 bn | 56.9% | −0.011% | 0.76% |
+| 2024 | 33,614 | $13.8 bn | 54.8% | −0.063% | 1.27% |
+| 2025 | 61,945 | $12.4 bn | 53.9% | −0.293% | 1.15% |
+| 2026 | 71,954 | $5.5 bn | 48.0% | −0.375% | 0.74% |
+
+- Providers earned 1.02% of their deposits in fees and the price moving through their ranges cost 1.17%. The fees are the same in both halves; the cost rose from 1.06% to 1.34%.
+- Every year is worse than the one before, while the positions doubled and the capital in them more than halved.
+- By pool, weighted: USDC/WETH 0.05% −0.02% on $15.3 bn; WETH/USDT 0.3% −0.38% (−$23M); WBTC/WETH 0.05% −0.37%; WBTC/WETH 0.3% −0.67%; USDC/WETH 0.3% −0.41%; WETH/USDT 0.05% −0.14%. Ahead: WBTC/USDC 0.3% +0.26% and WBTC/USDT 0.3% +0.30%, on $3.9 bn and $1.6 bn. The stable pair USDC/USDT 0.01%, left out above, is ahead 80% of the time and +0.03% a position.
+
+### 3. What decides a position: whether the price was still there at the end
+
+Weighted result, with the share ahead, by what the base token did between the opening and the emptying:
+
+| Placed | Fell over 10% | Fell 3% to 10% | Within 3% | Rose 3% to 10% | Rose over 10% |
+| --- | --- | --- | --- | --- | --- |
+| Around the price | −1.72% (21%) | +0.07% (43%) | +0.29% (75%) | +0.21% (46%) | −2.48% (26%) |
+| Base token above the price | +1.09% (80%) | +0.54% (79%) | +0.23% (63%) | −0.92% (30%) | −4.95% (16%) |
+| Quote token below the price | −9.61% (12%) | −1.13% (30%) | +0.35% (71%) | +0.90% (80%) | +2.16% (79%) |
+
+| Share of its life in range | Positions | Deposited | Ahead | Weighted |
+| --- | --- | --- | --- | --- |
+| All of it | 60,748 | $7.7 bn | 70.0% | +0.231% |
+| Most of it | 65,971 | $13.9 bn | 45.3% | −0.186% |
+| A quarter to three quarters | 42,592 | $11.9 bn | 45.2% | −0.200% |
+| Under a quarter | 31,191 | $11.5 bn | 43.5% | −0.306% |
+
+- A position that ends with the price within 3% of where it opened is ahead in 63% to 75% of cases, by 0.2% to 0.35%. One the price ran away from by over 10% loses 1.7% to 9.6%: six to thirty times the gain.
+- The quote token below the price is a bet that the base token does not keep falling, and the base token above it a bet that it does not keep rising. Round 1 found this for our own runs ("a directional bet that earns fees"); it holds for every provider on the chain.
+
+### 4. Placement, width and size
+
+| Placed | Positions | Deposited | Ahead | Weighted | In range |
+| --- | --- | --- | --- | --- | --- |
+| Around the price | 161,403 | $22.4 bn | 50.0% | −0.223% | 82% |
+| Quote token below the price | 21,210 | $11.9 bn | 65.0% | +0.010% | 34% |
+| Base token above the price | 17,889 | $10.7 bn | 59.9% | −0.171% | 35% |
+
+| Width | Positions | Deposited | Ahead | Weighted | Against holding |
+| --- | --- | --- | --- | --- | --- |
+| Under 0.5% | 5,569 | $2.7 bn | 56.0% | −0.059% | −$1.6M |
+| 0.5% to 2% | 16,729 | $4.1 bn | 53.1% | −0.066% | −$2.7M |
+| 2% to 6% | 28,548 | $8.2 bn | 51.3% | +0.033% | +$2.7M |
+| 6% to 20% | 68,069 | $15.6 bn | 47.5% | −0.269% | −$41.9M |
+| 20% to 100% | 63,426 | $11.3 bn | 54.5% | −0.239% | −$27.0M |
+| Over 100% | 18,161 | $3.1 bn | 64.4% | +0.112% | +$3.5M |
+
+| Deposited | Positions | Capital | Ahead | Weighted | Against holding |
+| --- | --- | --- | --- | --- | --- |
+| Under $1,000 | 47,741 | $0.02 bn | 49.5% | −0.808% | −$0.1M |
+| $1,000 to $10,000 | 59,051 | $0.25 bn | 49.8% | −0.613% | −$1.5M |
+| $10,000 to $100,000 | 56,954 | $2.1 bn | 53.4% | −0.351% | −$7.3M |
+| $100,000 to $1M | 29,293 | $9.3 bn | 58.0% | −0.185% | −$17.1M |
+| Over $1M | 7,463 | $33.4 bn | 63.2% | −0.122% | −$40.9M |
+
+- Around the price holds half the capital and does worst. The quote token below the price is ahead most often and flat on its capital.
+- All of the loss is in ranges 6% to 100% wide, where two positions in three sit.
+- The larger the position, the more often it is ahead and the less it loses. At our size, $1,000 to $10,000, half the positions are ahead and the capital ends 0.6% behind, before gas.
+
+### 5. No kind of position is ahead in both halves
+
+Weighted result by where the range was placed and what the base token had done in the week before, positions opened in 2023 and 2024, then in 2025 and 2026:
+
+| Placed | Fell over 10% | Fell 3% to 10% | Within 3% | Rose 3% to 10% | Rose over 10% |
+| --- | --- | --- | --- | --- | --- |
+| Around the price | +0.08%, −0.55% | −0.38%, −0.40% | −0.26%, −0.34% | −0.12%, −0.63% | +0.57%, 0.00% |
+| Base token above the price | +0.02%, +0.38% | −0.21%, −0.08% | −0.47%, +0.08% | −0.25%, −0.11% | −0.51%, +0.12% |
+| Quote token below the price | +0.38%, −0.14% | +0.14%, −0.39% | +0.29%, −0.31% | +0.21%, −0.96% | +0.45%, −0.29% |
+
+- The quote token below the price (dollars, on the ETH pools), the family R1 belongs to, was ahead in every market of the first half and behind in every market of the second. What it earned was 2023 and 2024.
+- Around the price is ahead in two cells of ten, both in the first half.
+- One cell of fifteen is ahead in both halves: the base token above the price after it fell over 10% in a week (+0.02% on 569 positions, +0.38% on 2,919). One in fifteen is what chance gives. It is not a card.
+
+### 6. The positions nearest R1
+
+Dollars below the price on USDC/WETH 0.3% and WETH/USDT 0.3%, in a range 3% to 15% wide:
+
+| Opened | The week before | Positions | Deposited | Ahead | Median | Weighted | Median days held |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 2023 and 2024 | ETH fell 3% or more | 140 | $63M | 57.1% | +0.08% | −0.41% | 9.8 |
+| 2023 and 2024 | Otherwise | 324 | $288M | 67.3% | +0.11% | −0.46% | 2.7 |
+| 2025 and 2026 | ETH fell 3% or more | 451 | $167M | 61.2% | +0.08% | −0.82% | 2.1 |
+| 2025 and 2026 | Otherwise | 753 | $350M | 57.2% | +0.03% | −3.12% | 2.5 |
+
+- The 591 positions that entered roughly as R1 does ended ahead six times in ten and behind on their capital in both halves. The entry by itself is not an edge on the chain's evidence. What R1 adds is when it leaves (after a round trip, or at its limit of days) and the long trend it asks for; the forward run is the test of those.
+
+### 7. Winners do not stay winners
+
+43,811 addresses held these positions. The 1,399 with 20 or more hold 77% of the capital ($34.5 bn), and 35% of them are ahead in total. The 20 best made $32M against holding and the 20 worst lost $47M, of a net −$67M.
+
+| Owners with, in each half | Owners | Ahead in 2023–24 | Ahead in 2025–26 | Ahead in both | Correlation of the weighted result | Correlation of the share ahead |
+| --- | --- | --- | --- | --- | --- | --- |
+| 20 positions or more | 53 | 34.0% | 30.2% | 5.7% | −0.13 | 0.55 |
+| 5 positions or more | 314 | 44.3% | 40.8% | 18.2% | 0.00 | 0.35 |
+
+| Owners with, in each half | In 2023–24 | Owners | Ahead in 2025–26 | Median later | Later against holding |
+| --- | --- | --- | --- | --- | --- |
+| 20 positions or more | Ahead | 18 | 16.7% | −0.40% | −$2.0M |
+| 20 positions or more | Behind | 35 | 37.1% | −0.05% | −$1.2M |
+| 5 positions or more | Ahead | 139 | 41.0% | −0.10% | −$5.0M |
+| 5 positions or more | Behind | 175 | 40.6% | −0.17% | −$8.7M |
+
+- Being ahead in the first half says nothing about the second: 3 of the 18 ahead in 2023–24 were ahead again, and 13 of the 35 behind.
+- What does carry is the habit. The share of an owner's positions that end ahead correlates 0.55 between the halves, and 0.73 between an owner's odd and even positions in time order (535 owners with 20 of each), where the weighted result correlates 0.34 in that split and not at all across time. How often a provider is ahead is its style; whether its capital is ahead is the market it met.
+- So a list of "the providers who won most" is not a signal. Round 3's 18 providers from revert.finance did not beat holding either.
+
+### What it leaves out
+
+- **Positions still open.** 12,020 followed from nothing on the volatile pools. Under $10,000: 10,095 positions, a median 314 days old, 50.6% ahead, 4.4% behind on their capital. $10,000 to $1M: 1,867, 46.5% ahead, 3.2% behind. Over $1M there are 58, with $3.9 bn of deposits counted each time they were made, most of it three positions filled and emptied hundreds of times. The positions nobody closed do not hide the winners.
+- **Gas.** None is charged. A round trip through the Safe measured 1.64 million gas: 0.0015 ETH at 0.9 gwei, about $2.50 with ETH near $1,700, a further 0.12% of $2,000 a position.
+- **Positions from before 2023** that were emptied in the history (13,994): what they first put in is not known.
+- **A position used again** counts once per emptying, and a vault or a manager contract is one owner.
+- **Prices** are each pool's own, at the block of each movement.
+
+### What follows
+
+- **No S0 card comes out of the study.** No kind of position, by placement, width, size, pool or the week before, is ahead in both halves by more than chance gives. That is a result: sorted by what a provider could know at the opening, no group of positions on the chain made money in both halves.
+- **It sets the bar instead.** The average position held an hour or more ends 0.15% behind holding before gas, and 0.6% behind at our size. A family goes forward against that, which is why its gates compare it with its random-entry twins and with lending, not with zero.
+- **Staying in range is the whole game, and nobody on the chain shows a way to know it in advance.** Seven in ten win when the price is still there; the rest lose several times as much. Our candidates are bets that it stays or comes back (R1 on a bounce, R18 on a sideways market), and the scorecard already says how much of each result is fees and how much is direction.
+- **C4 as written is dropped:** it filters entries on what "the providers who won most in C1" do, and there is no such stable group. A flow signal from all providers' mints and burns (B10) would be a different idea and needs its own card.
+- **Nearly all the liquidity deposited is there for one block.** It takes the best swaps before a resting range sees them, which may be why every year since 2023 is worse. Not measured here.
+- **The files stay for checks, not for mining.** A card can now say what the chain's positions of its kind did (section 6 for R1), next to its random twins.
+
 ## 8 December 2026, later: lending, the scorecard, the stop, the twins and R14
 
 **The question.** The audit (`docs/AUDIT.md`) left four things unmeasured for the two candidates forward at the owner's size, R1 and band farming (R18): what lending the same dollars paid, what they make at the gas actually paid and at $6,000, whether they earn fees or a bet on direction, what the stop costs, and how they stand against random-entry twins of every forward setting. All of it is in sample, April 2023 to November 2026, on the laptop's store.
