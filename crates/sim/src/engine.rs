@@ -43,6 +43,9 @@ use crate::agent::{
     pct_to_ticks, ticks_to_pct, AgentAction, AgentDecision, AgentPlan, Observation, PositionView,
     ScaleView, SCALES,
 };
+use crate::trace::{
+    ActionTrace, At, Blocker, BlockerKind, Candidate, Ended, Measure, Range, Trace, What,
+};
 use alloy_primitives::{I256, U256};
 use lpbot_core::metrics::{tenor_days, theta_share, ticks_to_log_price};
 use lpbot_core::{Campaign, EntrySide, PoolId, Step, StepRecord, Tick};
@@ -1207,6 +1210,72 @@ impl OpenCampaign {
     }
 }
 
+/// What a flat run's look at the pool comes to: the range to enter, or the
+/// first condition that stops an entry, in the order they are checked.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum EntryLook {
+    Enter(Tick, Tick),
+    /// The volatility gates.
+    Volatility,
+    /// The move signal.
+    Move,
+    /// A long-timeframe gate.
+    Regime,
+    /// No range qualifies.
+    NoRange,
+    /// The random-entry twin's draw.
+    Random,
+    /// The gas cap on entries.
+    GasCap,
+}
+
+/// Why an entry that landed was not made. Kept for the trace only: nothing
+/// decides on it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Refusal {
+    /// The run had stopped trading or already held a position.
+    NotFlat,
+    /// The entry's gas is more than the free capital.
+    GasOverCapital,
+    /// Price is on or past a one-sided range, or out of one around it.
+    PriceMoved,
+    /// The share cap left nothing: no liquidity in part of the range.
+    NoLiquidity,
+    /// The amount buys no liquidity in the range.
+    BuysNothing,
+    /// It would put in less than `min_gas_multiple` asks: what it would
+    /// have put in and the least asked, in the value token's smallest unit,
+    /// and whether the share cap had shrunk it.
+    TooSmall {
+        used: U256,
+        needed: U256,
+        capped: bool,
+    },
+}
+
+/// The trace a run keeps when asked, with what it is waiting to learn.
+#[derive(Debug, Clone, Default)]
+struct Tracing {
+    trace: Trace,
+    /// The action waiting to be carried out: the block end it was decided
+    /// at, and what was measured there.
+    decided: Option<(At, Vec<Measure>)>,
+    /// When the next look the cooldown holds back is counted: one every
+    /// `check_every`, as looks are paced.
+    cooldown_next: u64,
+}
+
+/// How the run stood before an action was carried out, for the trace.
+struct Before {
+    steps: usize,
+    campaigns: usize,
+    capped_entries: u32,
+    cash: U256,
+    campaign: u32,
+    filled: At,
+    gas_gwei: f64,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 enum Action {
     Open {
@@ -1323,6 +1392,13 @@ struct Engine<'a> {
     /// A copy carrying out an option not taken: it scores nothing itself
     /// and reads the price path of the run it was copied from.
     is_branch: bool,
+    /// The time of the block being ended, for what is decided there.
+    now: u64,
+    /// Why the last entry that landed was not made, if it was not.
+    refusal: Option<Refusal>,
+    /// The trace, when one is kept (`Stream::traced`). Nothing above reads
+    /// it: a run decides and counts the same with it and without.
+    tracing: Option<Box<Tracing>>,
 }
 
 /// An option not taken at a patience decision, carried out on a copy of
@@ -1385,18 +1461,26 @@ impl<'a> Engine<'a> {
         }
     }
 
+    /// How far the volatile token's price moved over the move window, in
+    /// ticks, a rise positive: close to close on the buckets that have
+    /// ended. `None` without that much history.
+    fn moved_ticks(&self, now: u64) -> Option<Tick> {
+        // The volatile token's price rises with the tick when it is counted
+        // in token1, and falls with it when it is counted in token0.
+        self.buckets
+            .move_ticks(now, self.s.move_window)
+            .map(|moved| self.rise_sign() * moved)
+    }
+
     /// Whether price has moved far enough lately for the entry signal.
     /// Without a signal, always; without the history to measure, never.
     fn moved_enough(&self, now: u64) -> bool {
         let Some(needed) = self.s.after_move_ticks else {
             return true;
         };
-        let Some(moved) = self.buckets.move_ticks(now, self.s.move_window) else {
+        let Some(up) = self.moved_ticks(now) else {
             return false;
         };
-        // The volatile token's price rises with the tick when it is counted
-        // in token1, and falls with it when it is counted in token0.
-        let up = self.rise_sign() * moved;
         match self.s.move_direction {
             MoveDirection::Any => up.abs() >= needed,
             MoveDirection::Up => up >= needed,
@@ -1422,54 +1506,91 @@ impl<'a> Engine<'a> {
     /// Whether the long-timeframe gates let a campaign start now. A gate
     /// with no history to measure keeps the bot out.
     fn regime_allows(&self, now: u64) -> bool {
+        self.regime_block(now).is_none()
+    }
+
+    /// The first long-timeframe gate that keeps a campaign from starting
+    /// now, in the order trend, chop, band, with what it measured against
+    /// its limits (`None` without the history to measure). `None` when
+    /// every gate that is set lets a campaign start.
+    fn regime_block(&self, now: u64) -> Option<(BlockerKind, Measure)> {
         let regime = &self.s.regime;
         if regime.trend_min_ticks.is_some() || regime.trend_max_ticks.is_some() {
-            let Some(trend) = self.trend_ticks(now) else {
-                return false;
-            };
-            if regime.trend_min_ticks.is_some_and(|min| trend < min)
-                || regime.trend_max_ticks.is_some_and(|max| trend > max)
-            {
-                return false;
+            let trend = self.trend_ticks(now);
+            if trend.is_none_or(|trend| {
+                regime.trend_min_ticks.is_some_and(|min| trend < min)
+                    || regime.trend_max_ticks.is_some_and(|max| trend > max)
+            }) {
+                return Some((BlockerKind::Trend, self.trend_measure(trend)));
             }
         }
         if regime.min_efficiency.is_some() || regime.max_efficiency.is_some() {
-            let Some(straight) = self
+            let straight = self
                 .buckets
-                .efficiency(now, regime.chop_window, EFFICIENCY_STEPS)
-            else {
-                return false;
-            };
-            if regime.min_efficiency.is_some_and(|min| straight < min)
-                || regime.max_efficiency.is_some_and(|max| straight > max)
-            {
-                return false;
+                .efficiency(now, regime.chop_window, EFFICIENCY_STEPS);
+            if straight.is_none_or(|straight| {
+                regime.min_efficiency.is_some_and(|min| straight < min)
+                    || regime.max_efficiency.is_some_and(|max| straight > max)
+            }) {
+                return Some((BlockerKind::Chop, self.chop_measure(straight)));
             }
         }
         if regime.band_min.is_some() || regime.band_max.is_some() {
-            let Some((low, high, close)) = self.buckets.band_ticks(now, regime.band_window) else {
-                return false;
-            };
-            // Where the volatile token's price sits in its band: with the
-            // tick when it rises with it, against it otherwise. A band of
-            // no height puts the price in its middle.
-            let along = if high > low {
-                f64::from(close - low) / f64::from(high - low)
-            } else {
-                0.5
-            };
-            let place = if self.rise_sign() > 0 {
-                along
-            } else {
-                1.0 - along
-            };
-            if regime.band_min.is_some_and(|min| place < min)
-                || regime.band_max.is_some_and(|max| place > max)
-            {
-                return false;
+            let place = self.band_place(now);
+            if place.is_none_or(|place| {
+                regime.band_min.is_some_and(|min| place < min)
+                    || regime.band_max.is_some_and(|max| place > max)
+            }) {
+                return Some((BlockerKind::Band, self.band_measure(place)));
             }
         }
-        true
+        None
+    }
+
+    /// The trend gate's reading, in percent against its limits.
+    fn trend_measure(&self, trend_ticks: Option<f64>) -> Measure {
+        let regime = &self.s.regime;
+        Measure::new(What::Trend, trend_ticks.map(ticks_to_pct))
+            .between(
+                regime.trend_min_ticks.map(ticks_to_pct),
+                regime.trend_max_ticks.map(ticks_to_pct),
+            )
+            .over(regime.trend_window)
+    }
+
+    /// The chop gate's reading against its limits.
+    fn chop_measure(&self, straight: Option<f64>) -> Measure {
+        let regime = &self.s.regime;
+        Measure::new(What::Straightness, straight)
+            .between(regime.min_efficiency, regime.max_efficiency)
+            .over(regime.chop_window)
+    }
+
+    /// The band gate's reading against its limits.
+    fn band_measure(&self, place: Option<f64>) -> Measure {
+        let regime = &self.s.regime;
+        Measure::new(What::Band, place)
+            .between(regime.band_min, regime.band_max)
+            .over(regime.band_window)
+    }
+
+    /// Where the volatile token's price sits between the lowest (0) and
+    /// the highest (1) it traded at over the band window. `None` without
+    /// that much history.
+    fn band_place(&self, now: u64) -> Option<f64> {
+        let (low, high, close) = self.buckets.band_ticks(now, self.s.regime.band_window)?;
+        // With the tick when the price rises with it, against it otherwise.
+        // A band of no height puts the price in its middle.
+        let along = if high > low {
+            f64::from(close - low) / f64::from(high - low)
+        } else {
+            0.5
+        };
+        Some(if self.rise_sign() > 0 {
+            along
+        } else {
+            1.0 - along
+        })
     }
 
     /// Whether the trend has turned far enough against the open campaign
@@ -1680,8 +1801,8 @@ impl<'a> Engine<'a> {
         let sqrt_upper = get_sqrt_ratio_at_tick(upper)?;
         let price = self.pool.sqrt_price_x96();
         let bought = match token {
-            Token::Zero if price > sqrt_lower => return Ok(None),
-            Token::One if price < sqrt_upper => return Ok(None),
+            Token::Zero if price > sqrt_lower => return Ok(self.refuse(Refusal::PriceMoved)),
+            Token::One if price < sqrt_upper => return Ok(self.refuse(Refusal::PriceMoved)),
             Token::Zero => get_liquidity_for_amount0(sqrt_lower, sqrt_upper, amount)?,
             Token::One => get_liquidity_for_amount1(sqrt_lower, sqrt_upper, amount)?,
         };
@@ -1694,7 +1815,18 @@ impl<'a> Engine<'a> {
             Token::One => get_amount1_delta(sqrt_lower, sqrt_upper, liquidity, true)?,
         };
         if liquidity == 0 || used > amount || used < min_used {
-            return Ok(None);
+            let why = if liquidity != 0 && used <= amount {
+                Refusal::TooSmall {
+                    used,
+                    needed: min_used,
+                    capped,
+                }
+            } else if capped {
+                Refusal::NoLiquidity
+            } else {
+                Refusal::BuysNothing
+            };
+            return Ok(self.refuse(why));
         }
         if self.pool.watch_tick(lower).is_err() {
             return Ok(None);
@@ -1725,6 +1857,13 @@ impl<'a> Engine<'a> {
             amount1,
         });
         Ok(Some(Opened { used, capped }))
+    }
+
+    /// Notes why an entry is not made, for the trace, and gives the `None`
+    /// that says it was not.
+    fn refuse<T>(&mut self, why: Refusal) -> Option<T> {
+        self.refusal = Some(why);
+        None
     }
 
     /// Whether the pool price is strictly inside `[lower, upper)`, so a
@@ -1762,7 +1901,7 @@ impl<'a> Engine<'a> {
         let ref_other = self.other_in_value(ref_other)?;
         let ref_total = ref_value + ref_other;
         if ref_total.is_zero() {
-            return Ok(None);
+            return Ok(self.refuse(Refusal::BuysNothing));
         }
 
         let (mut value_in, mut other_in, mut capped) = (value, other, false);
@@ -1781,7 +1920,18 @@ impl<'a> Engine<'a> {
         let held_other = self.other_in_value(other_in)?;
         let total_in = value_in + held_other;
         if total_in.is_zero() || total_in < limits.min_used {
-            return Ok(None);
+            let why = if !total_in.is_zero() {
+                Refusal::TooSmall {
+                    used: total_in,
+                    needed: limits.min_used,
+                    capped,
+                }
+            } else if capped {
+                Refusal::NoLiquidity
+            } else {
+                Refusal::BuysNothing
+            };
+            return Ok(self.refuse(why));
         }
 
         // Swap whichever token is over the mix.
@@ -2084,7 +2234,34 @@ impl<'a> Engine<'a> {
         });
     }
 
+    /// Carries out an action in `block`, on the pool as it stands; with a
+    /// trace kept, notes what came of it.
     fn execute(&mut self, action: Action, time: u64, block: u64) -> Result<(), SimError> {
+        if self.tracing.is_none() {
+            return self.carry_out(action, time, block);
+        }
+        // The block the action lands in sets its gas price.
+        self.block = block;
+        self.refusal = None;
+        let before = Before {
+            steps: self.out.steps.len(),
+            campaigns: self.out.campaigns.len(),
+            capped_entries: self.out.summary.capped_entries,
+            cash: self.cash,
+            campaign: self
+                .campaign
+                .as_ref()
+                .map_or(self.campaigns_opened + 1, |c| c.id),
+            filled: self.at(time, block),
+            gas_gwei: to_f64(self.wei_per_gas()) / WEI_PER_GWEI,
+        };
+        let traced = action.clone();
+        self.carry_out(action, time, block)?;
+        self.trace_filled(&traced, &before);
+        Ok(())
+    }
+
+    fn carry_out(&mut self, action: Action, time: u64, block: u64) -> Result<(), SimError> {
         self.block = block;
         self.acting = (
             match action {
@@ -2103,6 +2280,7 @@ impl<'a> Engine<'a> {
                 follow,
             } => {
                 if self.leg.is_some() || self.halted {
+                    self.refusal = Some(Refusal::NotFlat);
                     return Ok(());
                 }
                 let around = self.s.shape == Shape::AroundPrice;
@@ -2114,6 +2292,7 @@ impl<'a> Engine<'a> {
                 let swap_units = if mixed { self.s.gas.swap_units } else { 0 };
                 let gas = self.gas_cost(self.s.gas.open_units + swap_units);
                 if gas >= self.cash {
+                    self.refusal = Some(Refusal::GasOverCapital);
                     return Ok(());
                 }
                 let budget = share_of(self.cash - gas, self.capital_ppm);
@@ -2135,6 +2314,7 @@ impl<'a> Engine<'a> {
                 let (used, capped, swapped) = if mixed {
                     // A price on or past a bound has no range around it.
                     if around && follow.is_none() && !self.holds_both(lower, upper)? {
+                        self.refusal = Some(Refusal::PriceMoved);
                         return Ok(());
                     }
                     let Some(mixed) = self.open_mixed(budget, U256::ZERO, lower, upper, limits)?
@@ -2778,7 +2958,10 @@ impl<'a> Engine<'a> {
         let branches = std::mem::take(&mut self.branches);
         let new_branches = std::mem::take(&mut self.new_branches);
         let own_scores = std::mem::take(&mut self.own_scores);
+        // A copy keeps no trace: what it does is not what the run did.
+        let tracing = self.tracing.take();
         let mut copy = self.clone();
+        self.tracing = tracing;
         self.out = out;
         self.path = path;
         self.branches = branches;
@@ -3241,15 +3424,10 @@ impl<'a> Engine<'a> {
         {
             return Some("max_hold");
         }
-        // Only the campaign changes the equity while it is open, gas
-        // included, so its value is the equity less what stayed outside.
-        let amount = to_f64(campaign.amount_in);
-        if amount > 0.0 {
-            let loss = (to_f64(campaign.cash_before) - equity) / amount * 100.0;
+        if let Some((loss, fall)) = self.campaign_falls(equity) {
             if self.s.max_loss_pct.is_some_and(|limit| loss >= limit) {
                 return Some("stop_loss");
             }
-            let fall = (campaign.best - equity) / amount * 100.0;
             if self.s.max_drawdown_pct.is_some_and(|limit| fall >= limit) {
                 return Some("trailing_stop");
             }
@@ -3271,16 +3449,589 @@ impl<'a> Engine<'a> {
         None
     }
 
+    /// A flat run's look for an entry at `now`: the range to enter, or the
+    /// first condition that stops one, in the order they are checked. The
+    /// volatility gates, the move signal and the long-timeframe gates come
+    /// before any range is looked for. The random-entry twin draws only at
+    /// a look with a range to enter, so its rate is a share of the looks at
+    /// which the strategy could have started. Over the gas cap no entry is
+    /// decided; the next look tries again.
+    fn entry_look(&mut self, now: u64) -> EntryLook {
+        if !self.calm_enough(now) {
+            return EntryLook::Volatility;
+        }
+        if !self.moved_enough(now) {
+            return EntryLook::Move;
+        }
+        if !self.regime_allows(now) {
+            return EntryLook::Regime;
+        }
+        let Some((lower, upper)) = self.best_entry(now) else {
+            return EntryLook::NoRange;
+        };
+        if !self.random_allows(now) {
+            return EntryLook::Random;
+        }
+        if self.gas_over_cap() {
+            return EntryLook::GasCap;
+        }
+        EntryLook::Enter(lower, upper)
+    }
+
+    /// How far the open campaign is below what went in, and below its best
+    /// since entry, in percent of what went in, with the run's equity at
+    /// `equity`. `None` with no campaign open, or one nothing went into.
+    fn campaign_falls(&self, equity: f64) -> Option<(f64, f64)> {
+        let campaign = self.campaign.as_ref()?;
+        // Only the campaign changes the equity while it is open, gas
+        // included, so its value is the equity less what stayed outside.
+        let amount = to_f64(campaign.amount_in);
+        (amount > 0.0).then(|| {
+            (
+                (to_f64(campaign.cash_before) - equity) / amount * 100.0,
+                (campaign.best - equity) / amount * 100.0,
+            )
+        })
+    }
+
     /// Keeps `action`, decided at the end of `block`, for the first block
     /// with an event of the pool at least `latency_blocks` later: always a
     /// later block than the one it was decided on.
     fn schedule(&mut self, block: u64, action: Action) {
+        if self.tracing.is_some() {
+            let decided = (self.at(self.now, block), self.decision_why(&action));
+            if let Some(tracing) = &mut self.tracing {
+                tracing.decided = Some(decided);
+            }
+        }
         self.pending = Some((block + self.s.latency_blocks.max(1), action));
+    }
+
+    // --- the trace: what `lpbot explain` shows --------------------------
+    //
+    // Everything from here to `on_block_end` only reads the run and writes
+    // the trace. None of it is called without one.
+
+    /// The volatile token's price, in whole tokens of the token it is
+    /// counted in, where one smallest unit of token0 is worth `ratio` of
+    /// token1's.
+    fn volatile_price_from(&self, ratio: f64) -> f64 {
+        let whole = ratio * 10f64.powi(i32::from(self.s.decimals0) - i32::from(self.s.decimals1));
+        // Counted in token1 the volatile token is token0, and the other
+        // way round.
+        if self.s.dollar.numeraire(self.s.value) == Token::One {
+            whole
+        } else {
+            1.0 / whole
+        }
+    }
+
+    /// The volatile token's price at the pool price.
+    fn volatile_price(&self) -> f64 {
+        let sqrt = to_f64(self.pool.sqrt_price_x96()) / 2f64.powi(96);
+        self.volatile_price_from(sqrt * sqrt)
+    }
+
+    /// A moment of the run, with the pool as it stands.
+    fn at(&self, time: u64, block: u64) -> At {
+        At {
+            time,
+            block,
+            tick: self.pool.tick(),
+            price: self.volatile_price(),
+        }
+    }
+
+    /// A range as ticks and as the volatile token's prices.
+    fn range_of(&self, lower: Tick, upper: Tick) -> Range {
+        let a = self.volatile_price_from(1.0001f64.powi(lower));
+        let b = self.volatile_price_from(1.0001f64.powi(upper));
+        Range {
+            lower,
+            upper,
+            price_low: a.min(b),
+            price_high: a.max(b),
+        }
+    }
+
+    /// A move in ticks as the percentage its setting counts it in: the
+    /// same size either way, a fall negative (`pct_to_ticks` reads 4% as
+    /// 392 ticks, up or down).
+    fn move_pct(ticks: Tick) -> f64 {
+        f64::from(ticks.signum()) * ticks_to_pct(f64::from(ticks.abs()))
+    }
+
+    /// The move signal's reading against what it asks; `None` without one.
+    fn move_measure(&self, now: u64) -> Option<Measure> {
+        let needed = Self::move_pct(self.s.after_move_ticks?);
+        let (min, max) = match self.s.move_direction {
+            MoveDirection::Any => (Some(needed), Some(-needed)),
+            MoveDirection::Up => (Some(needed), None),
+            MoveDirection::Down => (None, Some(-needed)),
+        };
+        Some(
+            Measure::new(What::Move, self.moved_ticks(now).map(Self::move_pct))
+                .between(min, max)
+                .over(self.s.move_window),
+        )
+    }
+
+    /// The day's volatility against the tighter of the entry gates that
+    /// are set; `None` without one.
+    fn vol_measure(&self, now: u64) -> Option<Measure> {
+        let width = f64::from(self.width_now(now));
+        let limit = [
+            self.s.max_vol_to_width.map(|ratio| ratio * width),
+            self.s.max_daily_vol_ticks,
+        ]
+        .into_iter()
+        .flatten()
+        .reduce(f64::min)?;
+        Some(
+            Measure::new(What::Volatility, self.daily_vol(now).map(ticks_to_pct))
+                .at_most(ticks_to_pct(limit))
+                .over(self.s.vol_window),
+        )
+    }
+
+    /// The gas price of the block being handled against the cap on entries.
+    fn gas_measure(&self) -> Measure {
+        let gwei = |wei: U256| to_f64(wei) / WEI_PER_GWEI;
+        Measure::new(What::Gas, Some(gwei(self.wei_per_gas())))
+            .between(None, self.gas_cap.map(gwei))
+    }
+
+    /// A range's figures as `score` gives them, without keeping or logging
+    /// the look, so asking changes nothing.
+    fn score_unlogged(&self, lower: Tick, upper: Tick, now: u64) -> ZoneScore {
+        let look = |lookback: u64| {
+            let period = now / (lookback / 12).clamp(60, DAY);
+            match self.scores.get(&(lower, upper, lookback)) {
+                Some(look) if look.period == period => (look.passes_per_day, look.observed_seconds),
+                _ => {
+                    let from = now.saturating_sub(lookback);
+                    let stats = zone_stats(&self.path, lower, upper, from, now);
+                    (stats.passes_per_day(), stats.observed_days() * DAY as f64)
+                }
+            }
+        };
+        let shortest = self.s.lookbacks.iter().copied().min().unwrap_or(DAY);
+        let longest = self.s.lookbacks.iter().copied().max().unwrap_or(DAY);
+        let (short, _) = look(shortest);
+        let (long, observed) = look(longest);
+        ZoneScore {
+            passes_per_day_long: long,
+            passes_per_day_short: short,
+            enough_history: observed >= longest.min(DAY) as f64,
+        }
+    }
+
+    /// Every range a look at `now` could enter, with what the zone map
+    /// says of each.
+    fn candidates(&self, now: u64) -> Vec<Candidate> {
+        let width = self.width_now(now);
+        let (tick, spacing) = (self.pool.tick(), self.pool.tick_spacing());
+        let ranges = if self.s.shape == Shape::AroundPrice {
+            around_price(tick, spacing, width).into_iter().collect()
+        } else {
+            entry_candidates(tick, spacing, width, self.side(), self.s.max_gap)
+        };
+        ranges
+            .into_iter()
+            .map(|(lower, upper)| {
+                let score = self.score_unlogged(lower, upper, now);
+                Candidate {
+                    range: self.range_of(lower, upper),
+                    crossed_lately: score.passes_per_day_short > 0.0,
+                    passes_per_day_short: score.passes_per_day_short,
+                    passes_per_day_long: score.passes_per_day_long,
+                    enough_history: score.enough_history,
+                }
+            })
+            .collect()
+    }
+
+    /// What the gates of an entry into `[lower, upper)` read at `now`: each
+    /// gate that is set, the range's passes a day and the gas price.
+    fn entry_signals(&self, lower: Tick, upper: Tick, now: u64) -> Vec<Measure> {
+        let mut read = Vec::new();
+        read.extend(self.vol_measure(now));
+        read.extend(self.move_measure(now));
+        let regime = &self.s.regime;
+        if regime.trend_min_ticks.is_some() || regime.trend_max_ticks.is_some() {
+            read.push(self.trend_measure(self.trend_ticks(now)));
+        }
+        if regime.min_efficiency.is_some() || regime.max_efficiency.is_some() {
+            let straight = self
+                .buckets
+                .efficiency(now, regime.chop_window, EFFICIENCY_STEPS);
+            read.push(self.chop_measure(straight));
+        }
+        if regime.band_min.is_some() || regime.band_max.is_some() {
+            read.push(self.band_measure(self.band_place(now)));
+        }
+        let longest = self.s.lookbacks.iter().copied().max().unwrap_or(DAY);
+        let score = self.score_unlogged(lower, upper, now);
+        read.push(
+            Measure::new(What::Passes, Some(score.passes_per_day_long))
+                .at_least(self.s.min_passes_per_day)
+                .over(longest),
+        );
+        if let Some(random) = self.s.random_entry {
+            read.push(Measure::new(What::Chance, Some(random.rate)));
+        }
+        read.push(self.gas_measure());
+        read
+    }
+
+    /// What stands behind an action as it is decided: the values the rule
+    /// that asked for it compared, read again from the run as it stands.
+    fn decision_why(&self, action: &Action) -> Vec<Measure> {
+        let now = self.now;
+        let seconds = |since: Option<u64>| since.map(|since| now.saturating_sub(since) as f64);
+        let campaign = self.campaign.as_ref();
+        let stranded = Measure::new(
+            What::Stranded,
+            seconds(campaign.and_then(|c| c.other_since)),
+        );
+        let reason = match action {
+            // An entry's gates are read by `trace_look`.
+            Action::Open { .. } => return Vec::new(),
+            Action::Flip { .. } => return vec![stranded],
+            Action::Recenter { .. } => {
+                let out = Measure::new(
+                    What::OutOfRange,
+                    seconds(campaign.and_then(|c| c.out_since)),
+                );
+                return vec![match self.s.recenter_after {
+                    Some(after) => out.at_least(after as f64),
+                    None => out,
+                }];
+            }
+            Action::Close { reason } | Action::Withdraw { reason } => *reason,
+        };
+        let falls = self
+            .equity()
+            .ok()
+            .and_then(|equity| self.campaign_falls(equity));
+        match reason {
+            "max_hold" => {
+                let held = Measure::new(What::Held, seconds(campaign.map(|c| c.opened_time)));
+                vec![match self.s.max_hold {
+                    Some(limit) => held.at_most(limit as f64),
+                    None => held,
+                }]
+            }
+            "stop_loss" => {
+                vec![Measure::new(What::Loss, falls.map(|f| f.0)).between(None, self.s.max_loss_pct)]
+            }
+            "trailing_stop" => vec![Measure::new(What::Drawdown, falls.map(|f| f.1))
+                .between(None, self.s.max_drawdown_pct)],
+            "return_exit" => vec![Measure::new(What::Past, None).between(
+                self.s
+                    .exit_on_return_ticks
+                    .map(|ticks| ticks_to_pct(f64::from(ticks))),
+                None,
+            )],
+            "trend_exit" => {
+                let regime = &self.s.regime;
+                vec![
+                    Measure::new(What::Trend, self.trend_ticks(now).map(ticks_to_pct))
+                        .between(
+                            regime.exit_trend_min_ticks.map(ticks_to_pct),
+                            regime.exit_trend_max_ticks.map(ticks_to_pct),
+                        )
+                        .over(regime.trend_window),
+                ]
+            }
+            "round_trip_exit" => {
+                vec![
+                    Measure::new(What::RoundTrips, campaign.map(|c| f64::from(c.round_trips)))
+                        .between(self.s.after_round_trips.map(f64::from), None),
+                ]
+            }
+            "loss_limit" => {
+                let capital = to_f64(self.s.capital);
+                let loss = self
+                    .equity()
+                    .ok()
+                    .map(|equity| (capital - equity) / capital * 100.0);
+                vec![Measure::new(What::RunLoss, loss).at_most(self.s.loss_limit.limit_pct())]
+            }
+            "patience_timeout" => vec![match self.s.max_seconds_beyond {
+                Some(limit) => stranded.at_most(limit as f64),
+                None => stranded,
+            }],
+            "patience_close" => vec![stranded],
+            "stepped_aside" => {
+                let Some(leg) = &self.leg else {
+                    return Vec::new();
+                };
+                let vol = Measure::new(What::Volatility, self.daily_vol(now).map(ticks_to_pct))
+                    .over(self.s.vol_window);
+                vec![match self.s.exit_vol_to_width {
+                    Some(limit) => {
+                        vol.at_most(ticks_to_pct(limit * f64::from(leg.upper - leg.lower)))
+                    }
+                    None => vol,
+                }]
+            }
+            // A resting range moved: how far price is from it, and how
+            // often it is crossed against the range now preferred.
+            "repositioned" | "round_trip_complete" => {
+                let Some(leg) = self.leg.as_ref().filter(|leg| !leg.flip) else {
+                    return Vec::new();
+                };
+                let own_gap = gap(self.pool.tick(), leg.lower, leg.upper, self.side());
+                let allowed = self.s.max_gap.max(leg.upper - leg.lower);
+                let own = self.score_unlogged(leg.lower, leg.upper, now);
+                vec![
+                    Measure::new(What::Gap, Some(Self::move_pct(own_gap)))
+                        .at_most(Self::move_pct(allowed)),
+                    Measure::new(What::OwnPasses, Some(own.passes_per_day_long)),
+                ]
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    /// Notes what a flat run's look came to: the first condition that
+    /// stopped an entry, with what it measured, or what the gates of the
+    /// entry it scheduled read.
+    fn trace_look(&mut self, look: EntryLook, time: u64, block: u64) {
+        let at = self.at(time, block);
+        let blocker = match look {
+            EntryLook::Enter(lower, upper) => {
+                let read = self.entry_signals(lower, upper, time);
+                if let Some(decided) = self.tracing.as_mut().and_then(|t| t.decided.as_mut()) {
+                    decided.1 = read;
+                }
+                return;
+            }
+            EntryLook::Volatility => Blocker::new(BlockerKind::Volatility, self.vol_measure(time)),
+            EntryLook::Move => Blocker::new(BlockerKind::Move, self.move_measure(time)),
+            EntryLook::Regime => match self.regime_block(time) {
+                Some((kind, measure)) => Blocker::new(kind, Some(measure)),
+                None => return,
+            },
+            EntryLook::NoRange => {
+                let candidates = self.candidates(time);
+                let most = candidates
+                    .iter()
+                    .map(|c| c.passes_per_day_long)
+                    .reduce(f64::max);
+                let longest = self.s.lookbacks.iter().copied().max().unwrap_or(DAY);
+                Blocker {
+                    candidates,
+                    ..Blocker::new(
+                        BlockerKind::NoRange,
+                        Some(
+                            Measure::new(What::Passes, most)
+                                .at_least(self.s.min_passes_per_day)
+                                .over(longest),
+                        ),
+                    )
+                }
+            }
+            EntryLook::Random => Blocker::new(
+                BlockerKind::Random,
+                self.s
+                    .random_entry
+                    .map(|random| Measure::new(What::Chance, Some(random.rate))),
+            ),
+            EntryLook::GasCap => Blocker::new(BlockerKind::GasCap, Some(self.gas_measure())),
+        };
+        if let Some(tracing) = &mut self.tracing {
+            tracing.trace.blocked(at, blocker);
+        }
+    }
+
+    /// Notes a look the cooldown held back: one every `check_every`, as
+    /// looks are paced, though the cooldown is asked at every block.
+    fn trace_cooldown(&mut self, time: u64, block: u64) {
+        let at = self.at(time, block);
+        let since = self
+            .last_closed
+            .map(|closed| time.saturating_sub(closed) as f64);
+        let measure = Measure::new(What::SinceClose, since);
+        let measure = match self.s.cooldown {
+            Some(wait) => measure.at_least(wait as f64),
+            None => measure,
+        };
+        let pace = self.s.check_every.max(1);
+        if let Some(tracing) = &mut self.tracing {
+            if time >= tracing.cooldown_next {
+                tracing.cooldown_next = time + pace;
+                tracing
+                    .trace
+                    .blocked(at, Blocker::new(BlockerKind::Cooldown, Some(measure)));
+            }
+        }
+    }
+
+    /// The price a swap got, as the volatile token's price.
+    fn swap_price(&self, steps: &[StepRecord]) -> Option<f64> {
+        steps.iter().find_map(|record| match record.step {
+            Step::Swap {
+                zero_for_one,
+                amount_in,
+                amount_out,
+            } if !amount_in.is_zero() && !amount_out.is_zero() => {
+                let (token0, token1) = if zero_for_one {
+                    (amount_in, amount_out)
+                } else {
+                    (amount_out, amount_in)
+                };
+                Some(self.volatile_price_from(to_f64(token1) / to_f64(token0)))
+            }
+            _ => None,
+        })
+    }
+
+    /// Notes what came of an action that has just landed. An entry that was
+    /// not made counts as a look that made none, for the reason it met when
+    /// it landed; everything else is an action of its own.
+    fn trace_filled(&mut self, action: &Action, before: &Before) {
+        let steps = &self.out.steps[before.steps..];
+        let unit = self.value_unit;
+        let decided = self.tracing.as_mut().and_then(|t| t.decided.take());
+        // The close at the end of the run is decided where it lands.
+        let (decided_at, why) = decided.unwrap_or((before.filled, Vec::new()));
+        let made = !steps.is_empty();
+        let (name, reason) = match action {
+            Action::Open { .. } => ("open", None),
+            Action::Close { reason } => ("close", Some(*reason)),
+            Action::Withdraw { reason } => ("withdraw", Some(*reason)),
+            Action::Flip { .. } => ("flip", None),
+            Action::Recenter { .. } => ("recenter", None),
+        };
+        if let (Action::Open { .. }, false) = (action, made) {
+            let (kind, measure) = match self.refusal {
+                Some(Refusal::NotFlat) => (BlockerKind::NotFlat, None),
+                Some(Refusal::GasOverCapital) => (BlockerKind::GasOverCapital, None),
+                Some(Refusal::PriceMoved) => (BlockerKind::PriceMoved, None),
+                Some(Refusal::NoLiquidity) => (BlockerKind::NoLiquidity, None),
+                Some(Refusal::TooSmall { used, needed, .. }) => (
+                    BlockerKind::GasMultiple,
+                    Some(
+                        Measure::new(What::PutIn, Some(to_f64(used) / unit))
+                            .at_least(to_f64(needed) / unit),
+                    ),
+                ),
+                Some(Refusal::BuysNothing) | None => (BlockerKind::BuysNothing, None),
+            };
+            let blocker = Blocker {
+                landed: Some(before.filled),
+                capped: matches!(self.refusal, Some(Refusal::TooSmall { capped: true, .. })),
+                ..Blocker::new(kind, measure)
+            };
+            if let Some(tracing) = &mut self.tracing {
+                tracing.trace.blocked(decided_at, blocker);
+            }
+            return;
+        }
+        let range = steps.iter().rev().find_map(|record| match record.step {
+            Step::Mint {
+                tick_lower,
+                tick_upper,
+                ..
+            } => Some(self.range_of(tick_lower, tick_upper)),
+            _ => None,
+        });
+        let opened = matches!(action, Action::Open { .. });
+        let ended = self.out.campaigns.get(before.campaigns).map(|row| Ended {
+            exit_reason: row.exit_reason.clone(),
+            opened_time: row.opened_time,
+            amount_in: row.amount_in,
+            result: row.result,
+            fees: row.fees,
+            gas: row.gas,
+            passes: row.passes,
+        });
+        let traced = ActionTrace {
+            action: name,
+            campaign: before.campaign,
+            reason,
+            why,
+            decided: decided_at,
+            filled: Some(before.filled),
+            gas_gwei: Some(before.gas_gwei),
+            not_made: (!made).then_some(match action {
+                Action::Close { .. } => "there was no position to close",
+                Action::Withdraw { .. } => {
+                    "the position was no longer wholly in the value token, or gone"
+                }
+                Action::Flip { .. } => {
+                    "the position was no longer wholly in the other token, or already next \
+                     to the price"
+                }
+                Action::Recenter { .. } => {
+                    "price was back in the range, or stood on a bound of the range around it"
+                }
+                Action::Open { .. } => "the entry could not be made",
+            }),
+            range,
+            put_in: (opened && made)
+                .then(|| self.campaign.as_ref().map(|c| to_f64(c.amount_in) / unit))
+                .flatten(),
+            free: (opened && made).then(|| to_f64(before.cash) / unit),
+            capped: self.out.summary.capped_entries > before.capped_entries,
+            swap_price: self.swap_price(steps),
+            ended,
+        };
+        if let Some(tracing) = &mut self.tracing {
+            tracing.trace.action(traced);
+        }
+    }
+
+    /// Notes an action the history ended before the block it was due in.
+    fn trace_unfilled(&mut self, action: &Action) {
+        let Some(tracing) = &mut self.tracing else {
+            return;
+        };
+        let Some((decided, why)) = tracing.decided.take() else {
+            return;
+        };
+        let (name, reason) = match action {
+            Action::Open { .. } => ("open", None),
+            Action::Close { reason } => ("close", Some(*reason)),
+            Action::Withdraw { reason } => ("withdraw", Some(*reason)),
+            Action::Flip { .. } => ("flip", None),
+            Action::Recenter { .. } => ("recenter", None),
+        };
+        let campaign = self
+            .campaign
+            .as_ref()
+            .map_or(self.campaigns_opened + 1, |c| c.id);
+        let range = match action {
+            Action::Open { lower, upper, .. } => Some((*lower, *upper)),
+            _ => None,
+        };
+        let traced = ActionTrace {
+            action: name,
+            campaign,
+            reason,
+            why,
+            decided,
+            filled: None,
+            gas_gwei: None,
+            not_made: None,
+            range: range.map(|(lower, upper)| self.range_of(lower, upper)),
+            put_in: None,
+            free: None,
+            capped: false,
+            swap_price: None,
+            ended: None,
+        };
+        if let Some(tracing) = &mut self.tracing {
+            tracing.trace.action(traced);
+        }
     }
 
     /// Everything that happens once a block's events are applied.
     fn on_block_end(&mut self, time: u64, block: u64) -> Result<(), SimError> {
         self.block = block;
+        self.now = time;
         if time < self.s.trade_from {
             return Ok(());
         }
@@ -3436,26 +4187,22 @@ impl<'a> Engine<'a> {
                 .is_some_and(|(wait, closed)| time < closed.saturating_add(wait));
             if time >= self.next_check && !cooling {
                 self.next_check = time + self.s.check_every.max(1);
-                if self.calm_enough(time) && self.moved_enough(time) && self.regime_allows(time) {
-                    // The random-entry twin draws only at a look with a
-                    // range to enter, so its rate is a share of the looks at
-                    // which the strategy could have started.
-                    // Over the gas cap no entry is decided: the next look
-                    // tries again.
-                    if let Some((lower, upper)) = self
-                        .best_entry(time)
-                        .filter(|_| self.random_allows(time) && !self.gas_over_cap())
-                    {
-                        self.schedule(
-                            block,
-                            Action::Open {
-                                lower,
-                                upper,
-                                follow: None,
-                            },
-                        );
-                    }
+                let look = self.entry_look(time);
+                if let EntryLook::Enter(lower, upper) = look {
+                    self.schedule(
+                        block,
+                        Action::Open {
+                            lower,
+                            upper,
+                            follow: None,
+                        },
+                    );
                 }
+                if self.tracing.is_some() {
+                    self.trace_look(look, time, block);
+                }
+            } else if cooling && time >= self.next_check && self.tracing.is_some() {
+                self.trace_cooldown(time, block);
             }
             return Ok(());
         };
@@ -3702,7 +4449,31 @@ pub fn run(
     events: &[TimedEvent],
     settings: &Settings,
 ) -> Result<Output, SimError> {
+    Ok(replay(snapshot, events, settings, false)?.0)
+}
+
+/// [`run`], keeping beside its output the trace of what the run looked at
+/// and did: why it made no entry at each look, and every action with what
+/// stood behind it (`lpbot explain`). The output is the one `run` gives.
+pub fn run_traced(
+    snapshot: PoolSnapshot,
+    events: &[TimedEvent],
+    settings: &Settings,
+) -> Result<(Output, Trace), SimError> {
+    let (out, trace) = replay(snapshot, events, settings, true)?;
+    Ok((out, trace.unwrap_or_default()))
+}
+
+fn replay(
+    snapshot: PoolSnapshot,
+    events: &[TimedEvent],
+    settings: &Settings,
+    traced: bool,
+) -> Result<(Output, Option<Trace>), SimError> {
     let mut stream = Stream::start(snapshot, settings)?;
+    if traced {
+        stream = stream.traced();
+    }
     if let Some(fees) = settings.block_fees.as_deref() {
         let mut traded = events
             .iter()
@@ -3731,7 +4502,7 @@ pub fn run(
             break;
         }
     }
-    stream.finish()
+    stream.end()
 }
 
 /// The engine fed one event at a time, as a run at the chain's head is:
@@ -3969,6 +4740,9 @@ impl<'a> Stream<'a> {
             new_branches: Vec::new(),
             own_scores: Vec::new(),
             is_branch: false,
+            now: settings.trade_from,
+            refusal: None,
+            tracing: None,
         };
         Ok(Self {
             engine,
@@ -4033,8 +4807,26 @@ impl<'a> Stream<'a> {
         self.engine.fees = Some(fees);
     }
 
+    /// Keeps a trace of what the run looks at and does from here on, for
+    /// [`Stream::finish_traced`]. The run itself is not changed by it.
+    pub fn traced(mut self) -> Self {
+        self.engine.tracing = Some(Box::default());
+        self
+    }
+
     /// Ends the run: whatever is open is closed on the last state.
-    pub fn finish(mut self) -> Result<Output, SimError> {
+    pub fn finish(self) -> Result<Output, SimError> {
+        Ok(self.end()?.0)
+    }
+
+    /// [`Stream::finish`], with the trace kept since [`Stream::traced`]
+    /// (empty when none was).
+    pub fn finish_traced(self) -> Result<(Output, Trace), SimError> {
+        let (out, trace) = self.end()?;
+        Ok((out, trace.unwrap_or_default()))
+    }
+
+    fn end(mut self) -> Result<(Output, Option<Trace>), SimError> {
         self.end_block()?;
         let last = self.last;
         let mut engine = self.engine;
@@ -4047,8 +4839,11 @@ impl<'a> Stream<'a> {
                 engine.stopped = true;
             }
         }
-        // The run is over: whatever is open is closed on the last state.
-        engine.pending = None;
+        // The run is over: whatever is open is closed on the last state,
+        // and an action still waiting for its block is not carried out.
+        if let Some((_, waiting)) = engine.pending.take() {
+            engine.trace_unfilled(&waiting);
+        }
         if let Some(plan) = &settings.agent {
             engine.out.unused_decisions = plan.decisions.len().saturating_sub(engine.agent_used);
             if engine.out.pending.is_none() && !engine.halted {
@@ -4121,6 +4916,7 @@ impl<'a> Stream<'a> {
             seconds_flat: traded.saturating_sub(in_campaigns),
             ..engine.out.summary
         };
-        Ok(engine.out)
+        let trace = engine.tracing.take().map(|tracing| tracing.trace);
+        Ok((engine.out, trace))
     }
 }

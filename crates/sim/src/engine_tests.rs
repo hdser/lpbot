@@ -4072,3 +4072,514 @@ fn a_followed_position_is_joined_once_gas_is_under_the_cap_while_it_still_can_be
     let out = run(snapshot, &events, &following(Some(30.0), &too_late)).unwrap();
     assert!(out.campaigns.is_empty());
 }
+
+// --- the trace (`lpbot explain`) --------------------------------------------
+
+use crate::agent::ticks_to_pct;
+use crate::engine::run_traced;
+use crate::trace::{ActionTrace, BlockerKind, Item, Span, Trace, What};
+
+/// A dip buyer on the test pool, with token1 the dollar it holds: dollars
+/// below the price once token0 has fallen 400 ticks (4%) in four hours, out
+/// after one round trip, then two hours' wait. Trading from hour 30.
+fn dip_buyer() -> Settings {
+    Settings {
+        dollar: Dollar::Value,
+        lookbacks: vec![6 * HOUR, DAY],
+        after_move_ticks: Some(400),
+        move_window: 4 * HOUR,
+        move_direction: MoveDirection::Down,
+        after_round_trips: Some(1),
+        cooldown: Some(2 * HOUR),
+        reposition: false,
+        trade_from: T0 + 30 * HOUR,
+        ..settings(FixedRule::Wait)
+    }
+}
+
+/// Hour by hour: quiet around 1,000; a dip of 210 ticks at hours 34 and 35
+/// that comes back; a fall to 520 at hour 41, on to 470 and back to 505,
+/// through the range (480, 500) twice; then down through it to 450, back up
+/// to 510 and quiet.
+fn a_dip_and_a_fall() -> (PoolSnapshot, Vec<TimedEvent>) {
+    let mut ticks: Vec<i32> = (1..=40)
+        .map(|hour| if hour % 2 == 1 { 1_000 } else { 1_002 })
+        .collect();
+    ticks[33] = 792;
+    ticks[34] = 790;
+    ticks.extend([520, 521, 470, 505, 506, 450, 510, 511, 512, 513, 514]);
+    history(&ticks)
+}
+
+fn spans(trace: &Trace) -> Vec<&Span> {
+    trace.spans().collect()
+}
+
+fn actions(trace: &Trace) -> Vec<&ActionTrace> {
+    trace.actions().collect()
+}
+
+#[test]
+fn the_trace_names_what_stopped_each_look_and_then_the_entry() {
+    let (snapshot, events) = a_dip_and_a_fall();
+    let s = dip_buyer();
+    let (out, trace) = run_traced(snapshot.clone(), &events, &s).unwrap();
+    assert_eq!(out, run(snapshot, &events, &s).unwrap());
+    assert_eq!(out.campaigns.len(), 1);
+    let hour = |h: u64| T0 + h * HOUR;
+
+    // In order: the move signal, no range, the entry, the exit, the
+    // cooldown, the move signal again.
+    let order: Vec<String> = trace
+        .items
+        .iter()
+        .map(|item| match item {
+            Item::Blocked(span) => format!("{}x{}", span.blocker.kind.name(), span.looks),
+            Item::Action(action) => action.action.to_string(),
+        })
+        .collect();
+    assert_eq!(
+        order,
+        [
+            "movex12",
+            "no_rangex2",
+            "open",
+            "close",
+            "cooldownx2",
+            "movex2"
+        ]
+    );
+
+    // The move signal kept the run out from its first look, at hour 30, to
+    // the look of hour 41, which could not yet see that hour's fall: twelve
+    // looks in one span. The most price had fallen over four hours was the
+    // dip's 210 ticks, first seen at hour 35; a fall of 400 is asked.
+    let moved = spans(&trace)[0];
+    assert_eq!(moved.blocker.kind, BlockerKind::Move);
+    assert_eq!((moved.first.time, moved.last.time), (hour(30), hour(41)));
+    assert_eq!(moved.first.block, events[29].block);
+    let measure = moved.blocker.measure.unwrap();
+    assert_eq!(measure.what, What::Move);
+    assert_eq!(measure.window, Some(4 * HOUR));
+    assert_eq!(
+        (measure.min, measure.max),
+        (None, Some(-ticks_to_pct(400.0)))
+    );
+    let (fall, when) = moved.low.unwrap();
+    assert!((fall + ticks_to_pct(210.0)).abs() < 1e-9, "{fall}");
+    assert!((fall + 2.12).abs() < 0.01, "about 2.1% of the 4% needed");
+    assert_eq!(when, hour(35));
+    // And the most it had risen, as the dip came back.
+    let (rise, when) = moved.high.unwrap();
+    assert!((rise - ticks_to_pct(210.0)).abs() < 1e-9, "{rise}");
+    assert_eq!(when, hour(39));
+    // The span's blocker is its last look's: nothing moved by hour 41.
+    assert_eq!(measure.value, Some(0.0));
+
+    // Then the fall shows, and there is no range to enter: at hours 42 and
+    // 43 none of the ranges below the price was crossed within six hours.
+    let none = spans(&trace)[1];
+    assert_eq!(none.blocker.kind, BlockerKind::NoRange);
+    assert_eq!((none.first.time, none.last.time), (hour(42), hour(43)));
+    assert_eq!(none.first.tick, 521);
+    assert!(!none.blocker.candidates.is_empty());
+    for candidate in &none.blocker.candidates {
+        assert!(!candidate.crossed_lately, "{candidate:?}");
+        assert_eq!(candidate.passes_per_day_short, 0.0);
+        assert!(candidate.enough_history);
+        assert!(candidate.range.upper <= 470, "below the price at hour 43");
+        // Token0's price rises with the tick: the lower tick is the lower
+        // price.
+        assert!(candidate.range.price_low < candidate.range.price_high);
+        assert!((candidate.range.price_low - 1.0001f64.powi(candidate.range.lower)).abs() < 1e-12);
+    }
+    assert_eq!(none.blocker.measure.unwrap().value, Some(0.0));
+
+    // At hour 44 price is back above (480, 500), crossed twice by then:
+    // the entry is decided there and filled in the next block.
+    let entry = actions(&trace)[0];
+    assert_eq!(
+        (entry.action, entry.campaign, entry.reason),
+        ("open", 1, None)
+    );
+    assert_eq!(entry.decided.time, hour(44));
+    assert_eq!(entry.decided.block, events[43].block);
+    assert_eq!(entry.decided.tick, 505);
+    let filled = entry.filled.unwrap();
+    assert_eq!((filled.time, filled.block), (hour(45), events[44].block));
+    // Filled before that block's events: on the decision's own price.
+    assert_eq!(filled.price, entry.decided.price);
+    assert!((filled.price - 1.0001f64.powi(505)).abs() < 1e-9);
+    let range = entry.range.unwrap();
+    assert_eq!((range.lower, range.upper), (480, 500));
+    assert_eq!(entry.not_made, None);
+    assert!(!entry.capped);
+    assert_eq!(entry.swap_price, None, "one-sided: no swap");
+    assert!((entry.put_in.unwrap() - out.campaigns[0].amount_in).abs() < 1e-12);
+    assert_eq!(entry.free, Some(1.0));
+    assert_eq!(entry.gas_gwei, Some(0.0));
+    // What its gates read: the fall over four hours, from 1,000 to 470, and
+    // the range's two passes over the last day.
+    let read: Vec<What> = entry.why.iter().map(|m| m.what).collect();
+    assert_eq!(read, [What::Move, What::Passes, What::Gas]);
+    assert!((entry.why[0].value.unwrap() + ticks_to_pct(530.0)).abs() < 1e-9);
+    assert!((entry.why[1].value.unwrap() - 2.0).abs() < 1e-9);
+    assert_eq!(entry.why[1].window, Some(DAY));
+
+    // Down through the range at hour 46 and back above it at hour 47: one
+    // round trip, the one asked for. Decided there, carried out at hour 48.
+    let exit = actions(&trace)[1];
+    assert_eq!(
+        (exit.action, exit.campaign, exit.reason),
+        ("close", 1, Some("round_trip_exit"))
+    );
+    assert_eq!((exit.decided.time, exit.decided.tick), (hour(47), 510));
+    assert_eq!(exit.filled.unwrap().time, hour(48));
+    assert_eq!(exit.why.len(), 1);
+    assert_eq!(exit.why[0].what, What::RoundTrips);
+    assert_eq!((exit.why[0].value, exit.why[0].min), (Some(1.0), Some(1.0)));
+    // The fee of the pass down came in token0 and is sold at the close: a
+    // touch under the pool price, by the swap's own fee.
+    let got = exit.swap_price.unwrap();
+    let pool_price = exit.filled.unwrap().price;
+    assert!(got < pool_price && got > pool_price * 0.999, "{got}");
+    let ended = exit.ended.as_ref().unwrap();
+    assert_eq!(ended.exit_reason, "round_trip_exit");
+    assert_eq!(ended.opened_time, hour(45));
+    assert_eq!(ended.result, out.campaigns[0].result);
+    assert!(ended.result > 0.0 && ended.fees > 0.0);
+
+    // Two looks held by the cooldown, then the move signal again.
+    let cooling = spans(&trace)[2];
+    assert_eq!(cooling.blocker.kind, BlockerKind::Cooldown);
+    assert_eq!(
+        (cooling.first.time, cooling.last.time),
+        (hour(48), hour(49))
+    );
+    let since = cooling.blocker.measure.unwrap();
+    assert_eq!(
+        (since.what, since.value, since.min),
+        (What::SinceClose, Some(HOUR as f64), Some(2.0 * HOUR as f64))
+    );
+    let again = spans(&trace)[3];
+    assert_eq!(again.blocker.kind, BlockerKind::Move);
+    assert_eq!((again.first.time, again.last.time), (hour(50), hour(51)));
+}
+
+#[test]
+fn the_trace_gives_a_stop_its_loss_its_decision_price_and_the_price_it_got() {
+    // The stop of `a_stop_is_filled_at_its_decision_price_or_at_the_price_
+    // the_next_block_ends_at`, with token1 the dollar held: token0 falls.
+    let (snapshot, events) = history_at(&[
+        (1_000, 5),
+        (1_001, 6),
+        (1_002, -50),
+        (1_003, -500),
+        (1_004, -499),
+    ]);
+    let price = |tick: i32| 1.0001f64.powi(tick);
+    for (fill, filled_on) in [(Fill::BlockStart, -50), (Fill::BlockEnd, -500)] {
+        let stop = Settings {
+            dollar: Dollar::Value,
+            max_loss_pct: Some(0.2),
+            ..every_block(fill)
+        };
+        let (out, trace) = run_traced(snapshot.clone(), &events, &stop).unwrap();
+        assert_eq!(out, run(snapshot.clone(), &events, &stop).unwrap());
+        let closed = actions(&trace)[1];
+        assert_eq!((closed.action, closed.reason), ("close", Some("stop_loss")));
+        // Decided at the end of block 1,002, with price at -50 and the
+        // campaign about 0.4% under what went in, against a stop at 0.2%.
+        assert_eq!((closed.decided.block, closed.decided.tick), (1_002, -50));
+        assert!((closed.decided.price - price(-50)).abs() < 1e-12);
+        let loss = closed.why[0];
+        assert_eq!((loss.what, loss.max), (What::Loss, Some(0.2)));
+        assert!((0.3..0.5).contains(&loss.value.unwrap()), "{loss:?}");
+        // It landed in block 1,003, on the price before or after that
+        // block's swap, and sold at that price less the swap's fee.
+        let filled = closed.filled.unwrap();
+        assert_eq!((filled.block, filled.tick), (1_003, filled_on));
+        assert!((filled.price - price(filled_on)).abs() < 1e-12, "{fill:?}");
+        let got = closed.swap_price.unwrap();
+        assert!(
+            got < filled.price && got > filled.price * 0.999,
+            "{fill:?}: {got} against {}",
+            filled.price
+        );
+        assert_eq!(closed.ended.as_ref().unwrap().exit_reason, "stop_loss");
+        assert_eq!(
+            closed.ended.as_ref().unwrap().result,
+            out.campaigns[0].result
+        );
+    }
+}
+
+#[test]
+fn an_entry_that_is_not_made_when_it_lands_counts_as_a_look_that_made_none() {
+    // Every look schedules an entry, and every one is too small for its
+    // gas when it lands: one span, not an action a look.
+    let (snapshot, events) = history(&THERE_AND_BACK);
+    let costly = Settings {
+        gas: priced(),
+        min_gas_multiple: Some(200.0),
+        ..settings(FixedRule::Wait)
+    };
+    let (out, trace) = run_traced(snapshot.clone(), &events, &costly).unwrap();
+    assert_eq!(out, run(snapshot.clone(), &events, &costly).unwrap());
+    assert!(out.campaigns.is_empty());
+    assert_eq!(trace.items.len(), 2);
+    let small = spans(&trace)[0];
+    assert_eq!(small.blocker.kind, BlockerKind::GasMultiple);
+    // Decided at every hour from 1 to 7, each landing in the next block,
+    // where the run looks again; the entry decided at the last block never
+    // lands.
+    assert_eq!(small.looks, 7);
+    assert_eq!(
+        (small.first.time, small.last.time),
+        (T0 + HOUR, T0 + 7 * HOUR)
+    );
+    assert_eq!(small.blocker.landed.unwrap().time, T0 + 8 * HOUR);
+    // It would have put in the capital less the open's gas, 0.995, and a
+    // round trip's gas of 0.01 asks for 200 times that.
+    let put_in = small.blocker.measure.unwrap();
+    assert_eq!(put_in.what, What::PutIn);
+    assert!((put_in.value.unwrap() - 0.995).abs() < 1e-6, "{put_in:?}");
+    assert!((put_in.min.unwrap() - 2.0).abs() < 1e-9, "{put_in:?}");
+    let waiting = actions(&trace)[0];
+    assert_eq!((waiting.action, waiting.filled), ("open", None));
+    assert_eq!(waiting.decided.time, T0 + 8 * HOUR);
+
+    // Held by the gas cap instead, at the look itself: the same span, with
+    // the gas price it met.
+    let (snapshot, events) = block_by_block(&[5, 6, 7, 8, 9, 10]);
+    let fees = base_fees(&[50, 40, 29, 10, 10, 10]);
+    let held = capped(Some(30.0), &fees);
+    let (out, trace) = run_traced(snapshot.clone(), &events, &held).unwrap();
+    assert_eq!(out, run(snapshot, &events, &held).unwrap());
+    let over = spans(&trace)[0];
+    assert_eq!((over.blocker.kind, over.looks), (BlockerKind::GasCap, 2));
+    assert_eq!((over.first.block, over.last.block), (1_000, 1_001));
+    assert_eq!(over.high, Some((51.0, T0)));
+    assert_eq!(over.low, Some((41.0, T0 + 12)));
+    let gas = over.blocker.measure.unwrap();
+    assert_eq!((gas.what, gas.max), (What::Gas, Some(30.0)));
+    let entry = actions(&trace)[0];
+    assert_eq!(
+        (entry.decided.block, entry.filled.unwrap().block),
+        (1_002, 1_003)
+    );
+    assert_eq!(entry.gas_gwei, Some(11.0));
+    assert_eq!(entry.why.last().unwrap().value, Some(30.0));
+}
+
+#[test]
+fn the_trace_says_when_the_share_cap_shrank_an_entry() {
+    // The capital buys about a tenth of a percent of the range's liquidity;
+    // at a cap of a hundredth of a percent a tenth of it goes in.
+    let (snapshot, events) = history(&THERE_AND_BACK);
+    let capped = Settings {
+        max_share_of_in_range_liquidity: Some(0.000_1),
+        ..settings(FixedRule::Wait)
+    };
+    let (out, trace) = run_traced(snapshot.clone(), &events, &capped).unwrap();
+    assert_eq!(out, run(snapshot.clone(), &events, &capped).unwrap());
+    let entry = actions(&trace)[0];
+    assert!(entry.capped);
+    assert!((0.099_9..0.100_1).contains(&entry.put_in.unwrap()));
+    assert_eq!(entry.free, Some(1.0));
+
+    // What is left of it is then too small for its gas: a round trip costs
+    // 0.01, and twenty times that is asked.
+    let too_small = Settings {
+        gas: priced(),
+        min_gas_multiple: Some(20.0),
+        ..capped
+    };
+    let (out, trace) = run_traced(snapshot.clone(), &events, &too_small).unwrap();
+    assert!(out.campaigns.is_empty());
+    let small = spans(&trace)[0];
+    assert_eq!(small.blocker.kind, BlockerKind::GasMultiple);
+    assert!(small.blocker.capped);
+    let put_in = small.blocker.measure.unwrap();
+    assert!((0.09..0.11).contains(&put_in.value.unwrap()), "{put_in:?}");
+    assert!((put_in.min.unwrap() - 0.2).abs() < 1e-9);
+    // Without the cap the same entry is large enough.
+    let whole = Settings {
+        max_share_of_in_range_liquidity: None,
+        ..too_small
+    };
+    let (out, trace) = run_traced(snapshot, &events, &whole).unwrap();
+    assert!(!out.campaigns.is_empty());
+    assert!(!actions(&trace)[0].capped);
+}
+
+#[test]
+fn a_trace_changes_nothing_a_run_does() {
+    // Every rule on the synthetic month, with both fills.
+    let (history, all) = month();
+    for s in &all {
+        for fill in [Fill::BlockStart, Fill::BlockEnd] {
+            let s = Settings {
+                fill,
+                gas: priced(),
+                max_loss_pct: Some(2.0),
+                cooldown: Some(HOUR),
+                ..s.clone()
+            };
+            let plain = run_month(&history, &s);
+            let (out, trace) =
+                run_traced(history.snapshot.state.clone(), &history.events, &s).unwrap();
+            assert_eq!(out, plain, "{:?} {fill:?}", s.policy);
+            // And the trace holds every campaign's entry and its end.
+            let opened = trace.actions().filter(|a| a.action == "open").count();
+            assert_eq!(opened, plain.campaigns.len());
+            let ended: Vec<&str> = trace
+                .actions()
+                .filter_map(|a| a.ended.as_ref())
+                .map(|e| e.exit_reason.as_str())
+                .collect();
+            let reasons: Vec<&str> = plain
+                .campaigns
+                .iter()
+                .map(|c| c.exit_reason.as_str())
+                .collect();
+            assert_eq!(ended, reasons);
+            // In the order things happened.
+            let times: Vec<u64> = trace.items.iter().map(|item| item.times().0).collect();
+            assert!(times.windows(2).all(|w| w[0] <= w[1]), "{times:?}");
+
+            // A stream that keeps one is the stream that does not.
+            let mut stream = Stream::start(history.snapshot.state.clone(), &s)
+                .unwrap()
+                .traced();
+            feed(&mut stream, &history.events, s.trade_to);
+            let (streamed, stream_trace) = stream.finish_traced().unwrap();
+            assert_eq!(streamed, plain);
+            assert_eq!(stream_trace, trace);
+        }
+    }
+}
+
+/// The scenarios of the other tests: scored decisions, whose copies keep no
+/// trace; the gates; an agent; a provider followed.
+#[test]
+fn a_trace_changes_nothing_whatever_decides_the_run() {
+    let (snapshot, events) = history(&THERE_AND_BACK);
+    let enter = AgentAction::Enter {
+        lower_pct: 0.1,
+        upper_pct: 1.0,
+    };
+    let mut cases = vec![
+        scored(FixedRule::Flip, 3 * HOUR),
+        scored(FixedRule::Close, 2 * HOUR),
+        around(FixedRule::Wait),
+        Settings {
+            recenter_after: Some(0),
+            ..around(FixedRule::Wait)
+        },
+        Settings {
+            max_loss_pct: Some(0.2),
+            ..settings(FixedRule::Wait)
+        },
+        Settings {
+            loss_limit: LossLimit::new(0.2).unwrap(),
+            ..settings(FixedRule::Wait)
+        },
+        Settings {
+            max_seconds_beyond: Some(HOUR),
+            max_vol_to_width: Some(20.0),
+            ..settings(FixedRule::Wait)
+        },
+        Settings {
+            random_entry: Some(RandomEntry { seed: 7, rate: 0.5 }),
+            max_share_of_in_range_liquidity: Some(0.000_001),
+            ..settings(FixedRule::Wait)
+        },
+        Settings {
+            regime: Regime {
+                trend_min_ticks: Some(-10.0),
+                band_max: Some(0.9),
+                max_efficiency: Some(0.9),
+                trend_window: 2 * HOUR,
+                chop_window: 2 * HOUR,
+                band_window: 2 * HOUR,
+                ..Regime::off()
+            },
+            ..settings(FixedRule::Wait)
+        },
+        agent(vec![
+            decision(T0, enter, 2 * HOUR),
+            decision(T0 + 3 * HOUR, AgentAction::Exit, 30 * DAY),
+        ]),
+        Settings {
+            follow: Some(vec![span(1, Some(4), -20, 20)]),
+            ..settings(FixedRule::Wait)
+        },
+    ];
+    cases.push(Settings {
+        place: Place::Nearest,
+        exit_vol_to_width: Some(0.001),
+        ..settings(FixedRule::Wait)
+    });
+    for s in &cases {
+        let plain = run(snapshot.clone(), &events, s).unwrap();
+        let (out, _) = run_traced(snapshot.clone(), &events, s).unwrap();
+        assert_eq!(out, plain);
+    }
+}
+
+#[test]
+fn the_trace_names_the_gate_that_kept_the_run_out() {
+    // The volatility gate, on the wild day.
+    let (snapshot, events) = wild_then_calm();
+    let gated = Settings {
+        max_vol_to_width: Some(20.0),
+        ..settings(FixedRule::Close)
+    };
+    let (_, trace) = run_traced(snapshot, &events, &gated).unwrap();
+    let wild = spans(&trace)[0];
+    assert_eq!(wild.blocker.kind, BlockerKind::Volatility);
+    let vol = wild.blocker.measure.unwrap();
+    // At most 20 widths of 20 ticks a day: about 4.1%.
+    assert_eq!(vol.what, What::Volatility);
+    assert!((vol.max.unwrap() - ticks_to_pct(400.0)).abs() < 1e-9);
+    assert_eq!(vol.window, Some(DAY));
+    // Over the limit at every look that could measure it.
+    assert!(wild.low.unwrap().0 > vol.max.unwrap());
+
+    // A trend gate that asks for a rise the history does not have, and a
+    // random draw that lets no look through.
+    let (snapshot, events) = history(&THERE_AND_BACK);
+    let rising = Settings {
+        regime: Regime {
+            trend_min_ticks: Some(500.0),
+            trend_window: 2 * HOUR,
+            ..Regime::off()
+        },
+        ..settings(FixedRule::Wait)
+    };
+    let (out, trace) = run_traced(snapshot.clone(), &events, &rising).unwrap();
+    assert!(out.campaigns.is_empty());
+    assert_eq!(trace.items.len(), 1);
+    let trend = spans(&trace)[0];
+    assert_eq!((trend.blocker.kind, trend.looks), (BlockerKind::Trend, 8));
+    let measure = trend.blocker.measure.unwrap();
+    assert_eq!(
+        (measure.what, measure.window),
+        (What::Trend, Some(2 * HOUR))
+    );
+    assert!((measure.min.unwrap() - ticks_to_pct(500.0)).abs() < 1e-9);
+    assert_eq!(measure.max, None);
+
+    let unlucky = Settings {
+        random_entry: Some(RandomEntry {
+            seed: 1,
+            rate: 1e-12,
+        }),
+        ..settings(FixedRule::Wait)
+    };
+    let (_, trace) = run_traced(snapshot, &events, &unlucky).unwrap();
+    let draw = spans(&trace)[0];
+    assert_eq!((draw.blocker.kind, draw.looks), (BlockerKind::Random, 8));
+    assert_eq!(draw.blocker.measure.unwrap().value, Some(1e-12));
+}
