@@ -176,7 +176,7 @@ In order. Each is a pull request with its tests; none changes a stored result un
 | B4 | The live gas cap in the engine: an entry over `risk.max_gas_gwei` waits, in backtests as live | Small | R8, and the same code in every mode |
 | B5 | Several positions in one campaign | Large | R9, R10 |
 | B6 | Runs that hold both tokens between positions and are measured against holding the mix | Medium | R10, R11, C3 |
-| B7 | Position outcomes from the stored events, from 2023, all pools, priced at the block | Medium | C1 |
+| B7 | Position outcomes from the stored events, from 2023, all pools, priced at the block. Built on 8 December 2026: `lpbot position-outcomes` | Medium | C1 |
 | B8 | The agent runner for every model, one fresh call a look, with its cost recorded; post-cutoff weeks as a bench | Medium to large | A1, A7 |
 | B9 | The agent's veto over a rule's entries | Medium | A3 |
 | B10 | A signal from the stored mints and burns: liquidity added or pulled near the price, by all providers and by a list of them | Medium | C4 |

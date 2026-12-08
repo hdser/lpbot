@@ -1184,6 +1184,20 @@ A pool without a dollar stable, such as WBTC/WETH, is priced in dollars through 
 
 The value held by positions leaves out fees earned but not collected, which a pool's token balances include, so it reads somewhat below a TVL taken from balances: on 19 November 2026 the USDC/WETH 0.05% pool held $61.8M in positions against $71.7M on revert.finance a day later, while volume and fees agreed within the difference between the two days.
 
+**What became of every position (a file for study, not a table).** `lpbot position-outcomes` replays every stored pool from its snapshot with the position manager's logs beside it, block by block, and writes one row per position emptied (no liquidity and nothing owed) and one per position still in a pool at the end of the history (`lpbot_data::outcomes`). It is how the pipeline's study C1 gets its data: what every position on the followed pools did, not a handful of providers or our own grids. The rows go to `<out>/position_outcomes/<YYYY-MM>.parquet`, by the month a position was emptied, and `open.parquet` for what was left; `--out` is `data/research` unless given. Nothing loads them into the database and no dashboard reads them: the viewer keeps its sixteen tables.
+
+| A row holds | How it is counted |
+| --- | --- |
+| The pool, the position (an NFT's token, or a pool position's owner), its range, whether it was emptied, left uncollected or still open | From the position book, the same one the watcher keeps |
+| What it deposited, withdrew, collected and earned in fees, and what it still held at the end | Whole tokens. For a position emptied and followed whole, collected is withdrawn plus fees, to the unit |
+| What went in and what came out, counted three ways: all as token0, all as token1, in dollars | Each deposit and each payout at the pool's price after its own block; what is left, at the last price. Dollars as the pool tables have them |
+| `against_holding` | What it took out, and still has, over what it put in, both at the price when its liquidity last went to none (the last price for one still open), less one: the same in either token, fees included |
+| `return_token0`, `return_token1` | What came out over what went in, less one, counted in that token. The two differ by what the price did: a position reads better in the token that fell |
+| Seconds held and seconds in range | Liquidity in place, and of that the time the pool's tick was inside the range, from block to block |
+| The pool's tick a day, a week and thirty days before it opened, and the spread of the pool's hourly tick changes over the week before | From the pool's tick at the first block of each hour, kept during the replay. Empty where the history does not reach |
+
+A position is followed *whole* when the book saw it start from nothing: minted inside the history, or read from the node as empty the block before its first event. A study uses the whole ones. Reading from the node needs its archive, so the full study runs where the node is; it also fetches the position manager's days that are not stored. With `--offline` the manager's days must be there already, and a position first met in a range others hold, or one from before the history, is never counted as whole however often it is used again: the book does not know what an older position holds, so it can look emptied when it is not. In and out within one block is a row of its own with no time held, which sets apart liquidity placed around a single swap. The figures are before gas: the events do not carry it. The command takes no lock on the store. It reads only days stored complete, which nothing rewrites, so it stops no agent and no paper run however long it runs.
+
 **What the watcher writes.** Five live tables, written straight into Postgres by `lpbot watch-pools` rather than as files, each row replaced by its key. Every write is one transaction. Swaps and minute rows are kept seven days and closed positions ninety (`--keep`, `--keep-closed`); the hourly history of a pool stays in `pool_series`.
 
 | Table | One row per | Holds |

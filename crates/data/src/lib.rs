@@ -12,6 +12,7 @@ pub mod live;
 pub mod lp_history;
 pub mod manager;
 pub mod odds;
+pub mod outcomes;
 pub mod pool_stats;
 pub mod positions;
 pub mod snapshot;
