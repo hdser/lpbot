@@ -259,7 +259,7 @@ Eighteen actions over three horizons. Nothing here changes a frozen forward file
 | 3 | The cards and plans | Done (pull request 69) |
 | 4 | Passing and dropping forward | Proposed in the pipeline (pull request 69) and in `selection/ladder.proposed.yml` (pull request 70). The owner sets the numbers |
 | 5 | The cooling | `deploy/host/lpbot-no-turbo.service` is written (pull request 69); the owner installs it. The fan needs a look in person |
-| 6 | The scorecard | The runs and the tables are in the research log. The `select scorecard` command (the pipeline's build B1) is not built |
+| 6 | The scorecard | Done. The runs and the tables are in the research log, and `lpbot select scorecard <family>` (the pipeline's build B1) prints them from the stored runs: on R1 and R18 it gives the log's lines to the tenth. Its periods are read off the equity line, so they differ a little from the log's, which dated a campaign's result at its close (noted there) |
 | 7 | The stop | Done: `docs/RESEARCH.md`, 8 December 2026, later |
 | 8 | The twins | Done for every forward setting of R1 and for R18 on all its pools, R18 against 138 random sets (none reached it; the best came within three points). The forward twin files the ladder's `beat_twins` gate needs are written and the nightly job replays them (pull request 70) |
 | 9 | The gas cap | Built (`entry.max_gas_gwei`, pull request 73) and screened on R1 (R8) |

@@ -200,6 +200,8 @@ By period, a run, at $2,000:
 | R18 at the gas paid | −3.9% | +13.2% | +6.0% |
 | Lending USDC | +12.4% | +1.3% | +4.7% |
 
+This table dates a campaign's whole result at its close, in points of the starting capital. `lpbot select scorecard`, built later the same day, reads a period off each run's equity line instead: a campaign open across a boundary is split at its mark, and a period's change is on the equity it began with, as lending's is. It gives +10.0%, +2.4%, +5.7% for R1 at 0.9 gwei and +1.0%, +1.0%, +5.7% at the gas paid; +15.5%, +12.4%, +8.5% and −3.9%, +10.5%, +7.9% for R18. The lines above it are the command's to the tenth. The reading below stands with either: over the last 15 months R1 is a point above lending, and R18 two to four.
+
 - **At the gas paid, R1 made +7.9% in 44 months, less than half of lending.** Most of the difference is entries that never happened: `entry.min_gas_multiple: 100` keeps a $2,000 run out above about 15 gwei, so before May 2025 a run opened 2.3 campaigns where the 0.9 gwei runs opened 7.9.
 - **Only the last 15 months are at today's gas, and there the candidates are a point or two above lending:** R1 +5.7% to +6.6%, R18 +6.0% to +7.7%, lending +4.3% to +4.7%. That is 5 campaigns a run for R1 and 12 for R18.
 - **R1 earns fees; R18's setting is a bet on direction.** With direction hedged away R1 keeps +14.9 of its +19.4 points. R18 keeps +4.7 of +41.3, and at the gas paid it is below zero. Its dips came back; the fees did not pay for the range.
