@@ -306,6 +306,7 @@ pub const OPTIONAL_SETTINGS: &[(&str, &[&str])] = &[
     ("entry.place", &[]),
     ("entry.random", &["seed", "rate"]),
     ("entry.max_gas_gwei", &[]),
+    ("entry.min_gap_ticks", &[]),
     ("exit.trend_min_pct", &[]),
     ("exit.trend_max_pct", &[]),
     ("agent.mandate", &[]),
@@ -650,7 +651,10 @@ mod tests {
         assert!(base["sim"].get("fill").is_none());
         for strategy in base["strategies"].as_sequence().unwrap() {
             assert!(strategy["entry"].get("max_gas_gwei").is_none());
+            // The distance of an entry from the price, added the same day.
+            assert!(strategy["entry"].get("min_gap_ticks").is_none());
         }
+        assert!(check_optional("entry.min_gap_ticks", &[]).unwrap().is_ok());
 
         // The cap is a strategy setting, swept though the base leaves it out.
         assert!(check_optional("entry.max_gas_gwei", &[]).unwrap().is_ok());

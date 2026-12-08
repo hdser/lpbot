@@ -71,6 +71,7 @@ strategies:
       max_daily_vol_pct: null        # enter only while the day's volatility is at most this, in percent
       min_gas_multiple: null         # an entry must put in this many times the gas of its open, close and swap
       # max_gas_gwei: (optional)     # the gas cap on entries, in gwei: no entry, flip or move to another range is decided at a block whose gas price (base fee plus priority fee, or the fixed price) is above it, and the next look tries again; closes and stops are never held. Set it to risk.max_gas_gwei (`lpbot live --max-gas-gwei`, 30), so a backtest waits as the live trader would. Optional like the settings below: kept out of this file so runs keep their identity; set it in a sweep (`entry.max_gas_gwei: [30]`)
+      # min_gap_ticks: (optional)    # the nearest a one-sided entry may sit to the price, in ticks: 300 is about 3% away, on the entry side. The range is placed ahead of a move and earns nothing until price reaches it; max_gap_ticks then counts from this distance. Left out (or 0), entries are next to the price. Optional like max_gas_gwei above; set it in a sweep (`entry.min_gap_ticks: [300]`)
       after_move_pct: null           # enter only after price moved this many percent within move_window: a fast move up or down
       move_window: 4h
       move_direction: any            # any | up | down, as the volatile token's dollar price

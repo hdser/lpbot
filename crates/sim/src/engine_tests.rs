@@ -111,6 +111,7 @@ fn settings(rule: FixedRule) -> Settings {
         decimals1: 18,
         width: 20,
         max_gap: 20,
+        min_gap: 0,
         capital: U256::from(10u128.pow(18)),
         capital_share: 1.0,
         max_share_of_in_range_liquidity: None,
@@ -485,6 +486,80 @@ fn a_range_next_to_the_price_goes_in_whether_or_not_price_crossed_it() {
         (-20, 0)
     );
     assert_conserved(&nearest);
+}
+
+#[test]
+fn a_range_placed_at_a_distance_waits_for_price_to_come_to_it() {
+    // Price sits between ticks 5 and 6, falls through tick -60 for two
+    // hours and comes back.
+    let (snapshot, events) = history(&[5, 6, 5, 6, -65, -66, 5, 6, 5, 6]);
+    let ahead = |min_gap| Settings {
+        min_gap,
+        place: Place::Nearest,
+        ..settings(FixedRule::Wait)
+    };
+    let range = |out: &Output| (out.campaigns[0].tick_lower, out.campaigns[0].tick_upper);
+
+    // Without a distance, the range right under the price.
+    let near = run(snapshot.clone(), &events, &ahead(0)).unwrap();
+    assert_eq!(range(&near), (-20, 0));
+    // At least 40 ticks away: the nearest range that far below it, placed
+    // at the same look and left there while price stays where it was.
+    let far = run(snapshot.clone(), &events, &ahead(40)).unwrap();
+    assert_eq!(range(&far), (-60, -40));
+    assert_eq!(far.campaigns.len(), 1);
+    let c = &far.campaigns[0];
+    assert_eq!(c.opened_time, near.campaigns[0].opened_time);
+    // Price went down through it and back up: two passes of fees, and the
+    // value token back.
+    assert_eq!((c.passes, c.exit_reason.as_str()), (2, "window_end"));
+    assert!(c.result > 0.0, "{}", c.result);
+    assert_conserved(&far);
+
+    // A distance price never covers: the range rests untouched, and the
+    // run pays only for placing it.
+    let never = run(snapshot.clone(), &events, &ahead(200)).unwrap();
+    assert_eq!(range(&never), (-220, -200));
+    assert_eq!(never.campaigns[0].passes, 0);
+    assert_eq!(never.campaigns[0].seconds_in_range, 0);
+
+    // The zone choice keeps its reach, counted from the distance: every
+    // range it may pick is at least that far from the price.
+    let zone = run(
+        snapshot.clone(),
+        &events,
+        &Settings {
+            min_gap: 40,
+            max_gap: 60,
+            ..settings(FixedRule::Wait)
+        },
+    )
+    .unwrap();
+    let (lower, upper) = range(&zone);
+    assert!(upper <= -40 && lower >= -120, "({lower}, {upper})");
+}
+
+#[test]
+fn a_distance_from_the_price_counts_on_the_entry_side_in_either_token_order() {
+    // The mirror image: value in token0, the range above the price, the
+    // path turned upside down.
+    let (snapshot, events) = history(&[-5, -6, -5, -6, 65, 66, -5, -6, -5, -6]);
+    let out = run(
+        snapshot,
+        &events,
+        &Settings {
+            value: Token::Zero,
+            min_gap: 40,
+            place: Place::Nearest,
+            ..settings(FixedRule::Wait)
+        },
+    )
+    .unwrap();
+    let c = &out.campaigns[0];
+    assert_eq!((c.tick_lower, c.tick_upper), (40, 60));
+    assert_eq!(c.passes, 2);
+    assert!(c.result > 0.0, "{}", c.result);
+    assert_conserved(&out);
 }
 
 #[test]
