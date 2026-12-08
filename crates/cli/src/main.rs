@@ -36,6 +36,7 @@ mod pool_stats_cmd;
 mod rank_cmd;
 mod run_cmd;
 mod select_cmd;
+mod select_family;
 mod select_ops;
 mod supervisor_list;
 mod supervisor_procs;
@@ -2182,14 +2183,14 @@ fn real_main() -> Result<()> {
                 .duration_since(std::time::UNIX_EPOCH)
                 .map_or(0, |since| since.as_secs());
             let (plan, approval) = select_ops::approved_plan(&args.plan, max_age, now)?;
-            let taken: usize = plan
-                .tracks
-                .iter()
-                .map(|t| t.lines.iter().filter(|l| l.share > 0.0).count())
-                .sum();
+            // On a track of families the shares are the families'.
+            let (taken, families) = select_cmd::read_ladder_plan(&args.plan)?.with_a_share();
+            let families = families
+                .map(|count| format!(" and {count} family(ies)"))
+                .unwrap_or_default();
             println!(
-                "The trader takes {}: ladder `{}` as of {}, approved by {}, {taken} candidate(s) \
-                 with a share.",
+                "The trader takes {}: ladder `{}` as of {}, approved by {}, {taken} \
+                 candidate(s){families} with a share.",
                 args.plan.display(),
                 plan.ladder,
                 plan.as_of,

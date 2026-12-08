@@ -8,8 +8,10 @@
 //! and against the best setting chosen with hindsight. `ladder` is the
 //! step to real positions: it reads forward runs (windows open at the end,
 //! rules and agents alike), holds each against the gates of a ladder file,
-//! and shares a track's capital among those that pass. Nothing here sends
-//! a transaction; the plan it writes is what a live run would take.
+//! and shares a track's capital among those that pass. A track that names
+//! families is judged family by family instead (`select_family`). Nothing
+//! here sends a transaction; the plan it writes is what a live run would
+//! take.
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -19,7 +21,9 @@ use anyhow::{anyhow, bail, Context, Result};
 use lpbot_sim::tables::{read_table, table_path, Column, Table};
 use serde::{Deserialize, Serialize};
 
-const DAY: u64 = 86_400;
+use crate::select_family::{self, Family, FamilyGatesGiven, FamilyGiven, FamilyTrack};
+
+pub(crate) const DAY: u64 = 86_400;
 
 /// How far back a pick looks: a number of periods, or every period so far.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -110,7 +114,7 @@ fn cell_text(table: &Table, name: &str) -> Option<String> {
     }
 }
 
-fn cell_float(table: &Table, name: &str) -> Option<f64> {
+pub(crate) fn cell_float(table: &Table, name: &str) -> Option<f64> {
     match table.column(name)? {
         Column::Float(values) => values.first().copied().flatten(),
         Column::Int(values) => values.first().copied().flatten().map(|v| v as f64),
@@ -118,7 +122,7 @@ fn cell_float(table: &Table, name: &str) -> Option<f64> {
     }
 }
 
-fn floats(table: &Table, name: &str) -> Vec<Option<f64>> {
+pub(crate) fn floats(table: &Table, name: &str) -> Vec<Option<f64>> {
     match table.column(name) {
         Some(Column::Float(values)) => values.clone(),
         Some(Column::Int(values)) => values.iter().map(|v| v.map(|v| v as f64)).collect(),
@@ -718,7 +722,8 @@ impl Default for Allocation {
 pub struct Track {
     pub name: String,
     pub value_tokens: Vec<String>,
-    /// Result folders whose forward runs are the track's candidates.
+    /// Result folders whose forward runs are the track's candidates. For a
+    /// track of families, the result folders of all its families.
     pub results: Vec<PathBuf>,
     /// The capital the track shares out, for the plan in dollars.
     #[serde(default)]
@@ -726,22 +731,99 @@ pub struct Track {
 }
 
 /// A ladder file.
-#[derive(Debug, Clone, PartialEq, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct LadderFile {
     pub ladder: String,
     pub gates: Gates,
-    #[serde(default)]
     pub allocation: Allocation,
     pub tracks: Vec<Track>,
+    /// Each track's families, in the order of `tracks`, with their gates
+    /// worked out: none for a track judged run by run.
+    pub families: Vec<Vec<Family>>,
+}
+
+/// A track as a ladder file writes it: `results`, or `families` in their
+/// place.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TrackGiven {
+    name: String,
+    value_tokens: Vec<String>,
+    #[serde(default)]
+    results: Vec<PathBuf>,
+    #[serde(default)]
+    capital_usd: Option<f64>,
+    #[serde(default)]
+    families: Vec<FamilyGiven>,
+}
+
+/// A ladder file as it is written.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LadderGiven {
+    ladder: String,
+    gates: Gates,
+    /// What every family of the file must show, where a family's own
+    /// `gates` do not say otherwise.
+    #[serde(default)]
+    family_gates: FamilyGatesGiven,
+    #[serde(default)]
+    allocation: Allocation,
+    tracks: Vec<TrackGiven>,
 }
 
 /// Reads a ladder file and checks what it asks.
 pub fn parse_ladder(content: &str) -> Result<LadderFile> {
-    let file: LadderFile = serde_yaml::from_str(content).context(
+    let given: LadderGiven = serde_yaml::from_str(content).context(
         "a ladder needs `ladder`, `tracks` and `gates` with min_days, min_campaigns, \
          min_result_pct and max_drawdown_pct: the gates have no defaults",
     )?;
+    let mut tracks = Vec::new();
+    let mut families = Vec::new();
+    for track in given.tracks {
+        if !track.families.is_empty() && !track.results.is_empty() {
+            bail!(
+                "track `{}` names both `results` and `families`: on a track of families only \
+                 families get shares, so give those runs a family or a track of their own",
+                track.name
+            );
+        }
+        let of_track =
+            select_family::resolve_families(&track.name, track.families, given.family_gates)?;
+        // The runs of a track of families are still listed one by one.
+        let mut results = track.results;
+        for folder in of_track.iter().flat_map(|family| &family.results) {
+            if !results.contains(folder) {
+                results.push(folder.clone());
+            }
+        }
+        tracks.push(Track {
+            name: track.name,
+            value_tokens: track.value_tokens,
+            results,
+            capital_usd: track.capital_usd,
+        });
+        families.push(of_track);
+    }
+    let with_families: Vec<&str> = tracks
+        .iter()
+        .zip(&families)
+        .filter(|(_, of_track)| !of_track.is_empty())
+        .map(|(track, _)| track.name.as_str())
+        .collect();
+    if let Some(twice) = with_families
+        .iter()
+        .find(|name| tracks.iter().filter(|track| track.name == **name).count() > 1)
+    {
+        bail!("two tracks are called `{twice}`: a track of families needs a name of its own");
+    }
+    let file = LadderFile {
+        ladder: given.ladder,
+        gates: given.gates,
+        allocation: given.allocation,
+        tracks,
+        families,
+    };
     let share = |value: f64| value.is_finite() && (0.0..=1.0).contains(&value);
     if !share(file.allocation.min_share)
         || !share(file.allocation.max_share)
@@ -768,7 +850,11 @@ pub fn parse_ladder(content: &str) -> Result<LadderFile> {
     }
     for track in &file.tracks {
         if track.value_tokens.is_empty() || track.results.is_empty() {
-            bail!("track `{}` needs `value_tokens` and `results`", track.name);
+            bail!(
+                "track `{}` needs `value_tokens` and `results`, or `families` in place of \
+                 `results`",
+                track.name
+            );
         }
         if track
             .capital_usd
@@ -1082,10 +1168,43 @@ pub fn track_plan(
     }
 }
 
+/// The plan file: the plan and, for each track of families, its families,
+/// its bets and its joint lines. A reader of the plan alone (`Plan`) reads
+/// the same file and passes over what the families add.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LadderPlan {
+    #[serde(flatten)]
+    pub plan: Plan,
+    /// One entry a track that names families; left out when none does.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub family_tracks: Vec<FamilyTrack>,
+}
+
+impl LadderPlan {
+    /// What holds a share of a track's capital: the runs that do, and, when
+    /// the plan has tracks of families, the families that do.
+    pub fn with_a_share(&self) -> (usize, Option<usize>) {
+        let runs = self
+            .plan
+            .tracks
+            .iter()
+            .map(|track| track.lines.iter().filter(|line| line.share > 0.0).count())
+            .sum();
+        let families = (!self.family_tracks.is_empty()).then(|| {
+            self.family_tracks
+                .iter()
+                .map(|track| track.families.iter().filter(|f| f.share > 0.0).count())
+                .sum()
+        });
+        (runs, families)
+    }
+}
+
 /// Reads the forward and practice runs of every track and works out the plan.
-pub fn ladder(file: &LadderFile, as_of: u64) -> Result<Plan> {
+pub fn ladder(file: &LadderFile, as_of: u64) -> Result<LadderPlan> {
     let mut tracks = Vec::new();
-    for track in &file.tracks {
+    let mut family_tracks = Vec::new();
+    for (index, track) in file.tracks.iter().enumerate() {
         let mut candidates = Vec::new();
         let mut empty = Vec::new();
         for results in &track.results {
@@ -1105,22 +1224,38 @@ pub fn ladder(file: &LadderFile, as_of: u64) -> Result<Plan> {
                 candidates.push((candidate, evidence));
             }
         }
-        tracks.push(TrackPlan {
+        let mut plan = TrackPlan {
             empty,
             ..track_plan(track, &candidates, &file.gates, file.allocation)
-        });
+        };
+        let families = file.families.get(index).map_or(&[][..], Vec::as_slice);
+        if !families.is_empty() {
+            let view = select_family::work_out(track, families, file.allocation, &plan.lines)?;
+            select_family::apply_to_runs(&mut plan, &view);
+            family_tracks.push(view);
+        }
+        tracks.push(plan);
     }
-    Ok(Plan {
-        ladder: file.ladder.clone(),
-        as_of,
-        gates: file.gates.clone(),
-        allocation: file.allocation,
-        tracks,
+    Ok(LadderPlan {
+        plan: Plan {
+            ladder: file.ladder.clone(),
+            as_of,
+            gates: file.gates.clone(),
+            allocation: file.allocation,
+            tracks,
+        },
+        family_tracks,
     })
 }
 
 /// The plan as text.
 pub fn plan_text(plan: &Plan) -> String {
+    ladder_text(plan, &[])
+}
+
+/// The plan as text, with the tracks of `family_tracks` shown family by
+/// family.
+pub fn ladder_text(plan: &Plan, family_tracks: &[FamilyTrack]) -> String {
     let mut text = String::new();
     let gates = &plan.gates;
     let _ = writeln!(
@@ -1143,7 +1278,18 @@ pub fn plan_text(plan: &Plan) -> String {
             ),
         }
     );
+    if !family_tracks.is_empty() {
+        let _ = writeln!(
+            text,
+            "On a track of families a run gets nothing by passing them: the family is the \
+             candidate, held against its own gates, which are printed under it."
+        );
+    }
     for track in &plan.tracks {
+        if let Some(view) = family_tracks.iter().find(|v| v.track == track.track) {
+            text.push_str(&select_family::track_text(track, view));
+            continue;
+        }
         let forward = track
             .lines
             .iter()
@@ -1250,6 +1396,10 @@ pub fn gates_text(gates: &Gates) -> String {
 /// owner's limits.
 pub const EXAMPLE_LADDER: &str = "example";
 
+/// The ladder of `selection/ladder.proposed.yml`: gates proposed to the
+/// owner, which are not his until he gives the ladder a name of its own.
+pub const PROPOSED_LADDER: &str = "proposed";
+
 /// The plan as rows of the `standings` table: one a candidate of a track.
 pub fn standing_rows(plan: &Plan) -> Vec<lpbot_sim::plan_tables::StandingRow> {
     let gates = gates_text(&plan.gates);
@@ -1264,7 +1414,8 @@ pub fn standing_rows(plan: &Plan) -> Vec<lpbot_sim::plan_tables::StandingRow> {
             rows.push(lpbot_sim::plan_tables::StandingRow {
                 ladder: plan.ladder.clone(),
                 as_of: plan.as_of as i64,
-                placeholder_gates: plan.ladder == EXAMPLE_LADDER,
+                placeholder_gates: [EXAMPLE_LADDER, PROPOSED_LADDER]
+                    .contains(&plan.ladder.as_str()),
                 gates: gates.clone(),
                 track: track.track.clone(),
                 track_capital_usd: track.capital_usd,
@@ -1293,20 +1444,45 @@ pub fn standing_rows(plan: &Plan) -> Vec<lpbot_sim::plan_tables::StandingRow> {
 }
 
 /// `lpbot select ladder`: prints the plan and writes it under `out`.
-/// Returns the text and the plan.
+/// Returns the text and the plan, whose lines are the runs: the rows of
+/// the `standings` table.
 pub fn run_ladder(file: &Path, out: &Path, as_of: u64) -> Result<(String, Plan)> {
+    let (text, worked) = work_out_ladder(file, out, as_of)?;
+    Ok((text, worked.plan))
+}
+
+/// `run_ladder`, returning the families of the plan too.
+pub fn work_out_ladder(file: &Path, out: &Path, as_of: u64) -> Result<(String, LadderPlan)> {
     let content = std::fs::read_to_string(file)
         .with_context(|| format!("reading the ladder file {}", file.display()))?;
     let ladder_file = parse_ladder(&content).with_context(|| file.display().to_string())?;
-    let plan = ladder(&ladder_file, as_of)?;
+    let worked = ladder(&ladder_file, as_of)?;
     std::fs::create_dir_all(out).with_context(|| format!("creating {}", out.display()))?;
-    let path = out.join(format!("{}.json", plan.ladder));
+    let path = out.join(format!("{}.json", worked.plan.ladder));
     let temporary = path.with_extension("tmp");
-    std::fs::write(&temporary, serde_json::to_string_pretty(&plan)?)
+    std::fs::write(&temporary, serde_json::to_string_pretty(&worked)?)
         .and_then(|()| std::fs::rename(&temporary, &path))
         .with_context(|| format!("writing {}", path.display()))?;
-    let text = format!("{}\nWritten to {}.\n", plan_text(&plan), path.display());
-    Ok((text, plan))
+    // A ladder of runs alone prints what it always has.
+    let standings = if worked.family_tracks.is_empty() {
+        plan_text(&worked.plan)
+    } else {
+        ladder_text(&worked.plan, &worked.family_tracks)
+    };
+    let text = format!("{standings}\nWritten to {}.\n", path.display());
+    Ok((text, worked))
+}
+
+/// The plan file at `path` with what its families add: for a reader that
+/// already holds the plan (`select_ops::approved_plan`) and wants them.
+pub fn read_ladder_plan(path: &Path) -> Result<LadderPlan> {
+    let bytes = std::fs::read(path).with_context(|| format!("reading {}", path.display()))?;
+    serde_json::from_slice(&bytes).with_context(|| {
+        format!(
+            "{} is not a plan `lpbot select ladder` wrote",
+            path.display()
+        )
+    })
 }
 
 #[cfg(test)]

@@ -1,0 +1,36 @@
+# The random-entry twins of the regime family forward (experiments/forward-regime-usdc.yml), for the
+# ladder's `beat_twins` gate (selection/ladder.proposed.yml; docs/AUDIT.md, action 8, 8 December 2026).
+# The family's runs with its move signal and its regimes taken out and a random draw in their place
+# (entry.random: 5 seeds at 2 rates, a five-minute look; the rates of R1's twins on history (experiments/r1twin-fwd-*.yml)):
+# 600 ticks in the zone choice, out after three days, at a 5% loss or on the first round trip, a day's wait, left in place.
+# The same pools, capital and costs. The window opens on the day the ladder counts the family from
+# (the first whole day after its files were committed) and is open at the end: deploy/selection/nightly.sh replays it every
+# night into runs/forward-twins/regime, up to the newest stored block. A baseline, never a candidate:
+# no ladder lists it under `results`. 20 runs.
+#
+#   cargo run --release -p lpbot -- run experiments/forward-twins-regime-usdc.yml --results-dir runs/forward-twins/regime
+
+experiment: forward-twins-regime-usdc
+base: config/mainnet.yml
+mode: backtest
+window: { from: 2026-11-28, to: open }
+run: { capital_usd: 10000, loss_limit_pct: 20, autonomy: auto }
+strategy: eth-zone-roundtrip
+sweep:
+  pool:
+    - "0x88e6A0c2dDD26FEEb64F039a2c41296FcB3f5640"   # USDC/WETH 0.05%
+    - "0x8ad599c3A0ff1De082011EFDDc58f1908eb6e6D8"   # USDC/WETH 0.3%
+  value_token: [USDC]
+  capital_share: [1.0]
+  signal_step: [5m]
+  entry.check_every: [5m]
+  entry.min_gas_multiple: [100]
+  patience.mode: [wait]
+  entry.width_ticks: [600]
+  exit.max_hold: [3d]
+  exit.after_round_trips: [1]
+  exit.max_loss_pct: [5]
+  entry.cooldown: [1d]
+  entry.reposition: [false]
+  entry.random.seed: [1, 2, 3, 4, 5]
+  entry.random.rate: [0.0003, 0.0005]

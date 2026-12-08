@@ -1,0 +1,40 @@
+# The random-entry twins of band farming forward (experiments/forward-band-usdt.yml), for the
+# ladder's `beat_twins` gate (selection/ladder.proposed.yml; docs/AUDIT.md, action 8, 8 December 2026).
+# The family's runs with its sideways gate taken out and a random draw in their place
+# (entry.random: 5 seeds at 2 rates, an hourly look; two of the three rates of its twins on history (experiments/r18twin-*.yml)):
+# 600 ticks in the zone choice over a day and a week, a 6% stop, 14 days, a day's wait, placed or moved.
+# The same pools, capital and costs. The window opens on the day the ladder counts the family from
+# (its window's first day) and is open at the end: deploy/selection/nightly.sh replays it every
+# night into runs/forward-twins/band, up to the newest stored block. A baseline, never a candidate:
+# no ladder lists it under `results`. 80 runs.
+#
+#   cargo run --release -p lpbot -- run experiments/forward-twins-band-usdt.yml --results-dir runs/forward-twins/band
+
+experiment: forward-twins-band-usdt
+base: config/mainnet.yml
+mode: backtest
+window: { from: 2026-12-02, to: open }
+run: { capital_usd: 2000, loss_limit_pct: 50, autonomy: auto }
+strategy: eth-zone-roundtrip
+set:
+  costs.eth_price_usd: 1700       # as its forward files: prices the gas on the WBTC pool, which holds no WETH
+sweep:
+  pool:
+    - "0x11b815efB8f581194ae79006d24E0d814B7697F6"   # WETH/USDT 0.05%
+    - "0x4e68Ccd3E89f51C3074ca5072bbAC773960dFa36"   # WETH/USDT 0.3%
+    - "0xC5aF84701f98Fa483eCe78aF83F11b6C38ACA71D"   # WETH/USDT 1%
+    - "0x9Db9e0e53058C89e5B94e29621a205198648425B"   # WBTC/USDT 0.3%
+  value_token: [USDT]
+  capital_share: [1.0]
+  entry.check_every: [1h]
+  entry.min_gas_multiple: [100]
+  patience.mode: [wait]
+  entry.place: [zone]
+  zone.lookbacks: [[1d, 7d]]
+  entry.width_ticks: [600]
+  exit.max_loss_pct: [6]
+  exit.max_hold: [14d]
+  entry.cooldown: [1d]
+  entry.reposition: [true, false]
+  entry.random.seed: [1, 2, 3, 4, 5]
+  entry.random.rate: [0.02, 0.05]

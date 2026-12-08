@@ -21,6 +21,23 @@ gates:
   min_edge_vs_cash_pct: 0      # agents: mean edge over cash a decision, in percent of the capital
   horizon: 1d                  # the horizon those decisions are judged over (lpbot agent evaluate --horizons next,1d)
 
+# What a family must show on a track that names `families` (the commented
+# track at the end of this file): the runs of one rule, judged as one
+# candidate. Every number here is a placeholder for the owner to set, as the
+# gates above are. None has a default: one left out here must be given under
+# each family's own `gates`. Only `beat_twins` may be left out altogether.
+# This block changes nothing on a track of runs.
+family_gates:
+  min_days: 90                        # placeholder: days the family must have been forward
+  min_campaigns: 10                   # placeholder: days on which any of its runs opened a campaign
+  min_result_pct: 0                   # placeholder: the average result of all its runs over holding the value token, in percent
+  max_drawdown_pct: 10                # placeholder: the worst fall of its equity line from a peak, in percent
+  beat_twins: median                  # also above the median of its random-entry twins over the same days; leave out to not ask
+  drop_below_pct: -15                 # placeholder: dropped once its result was below this at any time
+  drop_negative_after_campaigns: 10   # placeholder: dropped while its result is below zero with this many campaigns
+  park_after_days: 180                # placeholder: parked as untestable with fewer than
+  park_below_campaigns: 5             # placeholder:   this many campaigns after that many days
+
 allocation:
   min_share: 0.1               # the least a run that passed gets, so each keeps being measured
   max_share: 0.5               # the most one run gets; what the caps leave over stays in cash
@@ -32,3 +49,21 @@ tracks:
     results:
       - runs/forward-rules     # every frozen forward rule, replayed nightly by deploy/selection/nightly.sh
       - runs/mandates-forward  # lpbot run experiments/agent-mandates-forward.yml
+
+# A track judged family by family: `families` in the place of `results`.
+# Only families get shares; the families of one bet share one, and the
+# allocation's bounds are then a bet's. To use it, take the comment marks
+# off and put it in the place of the track above (a track has runs or
+# families, not both). selection/ladder.proposed.yml is a whole file of it.
+#
+#  - name: dollars
+#    value_tokens: [USDC, USDT]
+#    capital_usd: 10000
+#    families:
+#      - name: dip-buyer
+#        bet: dollars-below-eth          # families with the same bet share one allocation
+#        since: 2026-12-02               # optional: count days, campaigns and results only from this day (the day the files were frozen)
+#        results: [runs/paper/forward-dip-usdc, runs/paper/forward-dip-usdt]
+#        twins: [runs/forward-twins/dip] # optional: result folders of its random-entry twin runs (the same exits, entry.random)
+#        gates:                          # optional: this family's own gates, over family_gates
+#          max_drawdown_pct: 10
