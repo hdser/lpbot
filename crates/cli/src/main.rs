@@ -40,6 +40,7 @@ mod run_cmd;
 mod select_cmd;
 mod select_family;
 mod select_ops;
+mod select_scorecard;
 mod supervisor_list;
 mod supervisor_procs;
 mod supervisor_status;
@@ -198,6 +199,11 @@ enum SelectCommand {
     /// each track's capital among those that pass. Writes the plan; sends
     /// nothing.
     Ladder(LadderArgs),
+    /// A family's runs on the table every family is read with: by capital
+    /// and gas, the result and what it is made of (fees, gas, price, and
+    /// the part of price a hedge would have offset), how concentrated it
+    /// is, its parts by period, and the benchmarks over the same days.
+    Scorecard(ScorecardArgs),
     /// Every experiment file, rule or agent panel: forward or practice, its
     /// agents, and with --plan where each of its runs stands.
     List(ListArgs),
@@ -265,6 +271,34 @@ struct WalkForwardArgs {
     /// with --experiment so only one value token is in.
     #[arg(long)]
     across_pools: bool,
+}
+
+#[derive(Args)]
+struct ScorecardArgs {
+    /// The family's name, for the heading: R1, or "band farming".
+    family: String,
+    /// Folder the runs were written to. Repeat for several.
+    #[arg(long = "results-dir", default_value = "runs")]
+    results_dirs: Vec<PathBuf>,
+    /// Only experiments whose name starts with this. Repeat for several.
+    #[arg(long = "experiment")]
+    experiments: Vec<String>,
+    /// Only runs with this swept setting, as <setting>=<value>, such as
+    /// exit.max_loss_pct=5. Repeat to ask for several at once.
+    #[arg(long = "where")]
+    settings: Vec<String>,
+    /// The first day of a new period, as YYYY-MM-DD. Repeat for several.
+    #[arg(long = "split")]
+    splits: Vec<String>,
+    /// A benchmark the result tables do not hold, as
+    /// "<name>=<percent>[,<percent of each period>...]", such as
+    /// "Lending USDC=19.2,12.4,1.3,4.7". Repeat for several.
+    #[arg(long = "benchmark")]
+    benchmarks: Vec<String>,
+    /// The family's random-entry twins: experiments whose name starts
+    /// with this. Repeat for several.
+    #[arg(long = "twins")]
+    twins: Vec<String>,
 }
 
 #[derive(Args)]
@@ -2294,6 +2328,21 @@ fn real_main() -> Result<()> {
                     min_fit: args.min_fit,
                     by: args.by.as_deref(),
                     across_pools: args.across_pools,
+                })?
+            );
+            Ok(())
+        }
+        Command::Select(SelectCommand::Scorecard(args)) => {
+            print!(
+                "{}",
+                select_scorecard::scorecard_report(&select_scorecard::ScorecardArgs {
+                    family: &args.family,
+                    results: &args.results_dirs,
+                    experiments: &args.experiments,
+                    settings: &args.settings,
+                    splits: &args.splits,
+                    benchmarks: &args.benchmarks,
+                    twins: &args.twins,
                 })?
             );
             Ok(())

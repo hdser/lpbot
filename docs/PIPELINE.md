@@ -56,7 +56,7 @@ Agents take a cheaper road to S2: a replay of weeks after the model's training c
 
 ## How every candidate is scored
 
-The same scorecard for all, so candidates can be ranked against each other and not only against zero (B1).
+The same scorecard for all, so candidates can be ranked against each other and not only against zero (B1): `lpbot select scorecard <family>` prints it from the stored runs (`docs/DESIGN.md`, "The scorecard, for any family").
 
 - **Counted in token A or token B.** On any pool a candidate is counted in one of the pool's two tokens, the value token it names: dollars or ETH on USDC/WETH, ETH or BTC on WBTC/WETH. A family may be run counted in each. Dollars can size a run ($2,000 converted once at the start) and are reported beside the result; they never rank a candidate (the owner, 2 December 2026).
 - **Benchmarks.** Holding the value token; for a dollar family, lending it (Aave v3 paid +19.2% on USDC from April 2023 to November 2026: `docs/RESEARCH.md`, 8 December 2026, later); holding the other token; holding half of each; and the candidate's random-entry twin: the same exits and the same number of entries, at random looks (B2). The twin answers whether the entry signal adds anything beyond being in the pool as often.
@@ -170,7 +170,7 @@ In order. Each is a pull request with its tests; none changes a stored result un
 
 | | What | Size | Unlocks |
 | --- | --- | --- | --- |
-| B1 | The family card format, the ledger, and `lpbot select scorecard <family>`: the benchmarks, the E6 split, the periods, both capitals and both gas regimes, in one table, from the stored result tables | Medium | Every stage |
+| B1 | The family card format, the ledger, and `lpbot select scorecard <family>`: the benchmarks, the E6 split, the periods, both capitals and both gas regimes, in one table, from the stored result tables. Built: the cards and ledgers on 8 December 2026 (`strategies/`), the command the same day; it gives the research log's tables for R1 and R18 from the stored runs | Medium | Every stage |
 | B2 | Random-entry twins: `entry.random` (a seed and a rate), entering at random looks with the strategy's own exits. Built on 1 December 2026 | Small | S1, S3 |
 | B3 | Capital and gas as sweepable run settings, so one file covers $2,000 and $6,000, with and without today's gas | Small | S1, S2 |
 | B4 | The live gas cap in the engine: an entry over `risk.max_gas_gwei` waits, in backtests as live | Small | R8, and the same code in every mode |

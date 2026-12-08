@@ -12,4 +12,6 @@ A card has these parts, in this order:
 - **Ledger.** Every grid run, with its experiment file and how many settings it tried. The bar at S3 rises with the total.
 - **Stage.** S0 to S5, with the date it got there and the entry in `docs/RESEARCH.md` that says why.
 
+The family's scorecard, the one table every family is read with, comes from its stored runs: `lpbot select scorecard <family> --results-dir <runs> --experiment <prefix>`, with `--split` for the periods, `--benchmark` for lending and `--twins` for its random-entry twins (`docs/DESIGN.md`, "The scorecard, for any family").
+
 Name a card after its family's letter and number in `docs/PIPELINE.md` (`r1-dip-buyer.md`, `a3-agent-filter.md`). An idea that is not on that list gets the next free number and a line there.

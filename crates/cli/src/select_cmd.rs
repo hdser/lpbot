@@ -107,7 +107,7 @@ impl Candidate {
     }
 }
 
-fn cell_text(table: &Table, name: &str) -> Option<String> {
+pub(crate) fn cell_text(table: &Table, name: &str) -> Option<String> {
     match table.column(name)? {
         Column::Text(values) => values.first().cloned().flatten(),
         _ => None,
@@ -402,7 +402,7 @@ pub struct WalkForwardArgs<'a> {
 }
 
 /// A run's swept settings, as the `runs` table holds them: `a=1; b=x`.
-fn sweep_parts(sweep: &str) -> Vec<(&str, &str)> {
+pub(crate) fn sweep_parts(sweep: &str) -> Vec<(&str, &str)> {
     sweep
         .split("; ")
         .filter_map(|part| part.split_once('='))
