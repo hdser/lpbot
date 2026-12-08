@@ -132,8 +132,10 @@ calibration:
   pinned: {}
 
 sim:                                 # backtest and paper runs
-  latency_blocks: 1                  # blocks between a decision and its fill; at least 1
+  latency_blocks: 1                  # blocks between a decision and its fill; at least 1. The fill lands in the first block with an event of the pool that many blocks later or more
   series_every: 1h                   # spacing of the rows in the series table
+  # Optional, read with a default when left out; it stays out of this file so that runs which do not set it keep their identity. Set it in an experiment's `set` block (`sim.fill: block_end`).
+  # fill: (optional)                 # on which state of the pool the action is filled in the block it lands in: block_start (before that block's events, the default: with no event of the pool since the decision, the very price it was decided at) | block_end (after them: the price the block ended at, as a transaction behind the block's swaps gets)
 
 costs:                               # what the simulator charges
   gas: chain                         # chain: each block's base fee plus priority fee, stored by `lpbot gas-history`; fixed: gas_price_gwei on every block

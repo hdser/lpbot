@@ -14,7 +14,7 @@ use lpbot_venues::uniswap_v3::tick_math::get_sqrt_ratio_at_tick;
 
 use crate::agent::{AgentAction, AgentDecision, AgentPlan};
 use crate::engine::{
-    after_protocol, diluted_fee_growth, run, share_of, thinnest_liquidity, to_f64, Dollar,
+    after_protocol, diluted_fee_growth, run, share_of, thinnest_liquidity, to_f64, Dollar, Fill,
     FollowSpan, GasModel, MoveDirection, Output, Place, Policy, RandomEntry, Regime, RoutePool,
     Settings, Shape, SimError, Token, UsdReference,
 };
@@ -119,6 +119,7 @@ fn settings(rule: FixedRule) -> Settings {
         decide_every: HOUR,
         check_every: HOUR,
         latency_blocks: 1,
+        fill: Fill::BlockStart,
         lookbacks: vec![7 * DAY, 30 * DAY],
         signal_step: 600,
         vol_window: DAY,
@@ -1221,16 +1222,29 @@ fn with_price_standing_still_waiting_scores_nothing_and_closing_the_swap_fee() {
 /// decides after it. Over an hour no later decision acts, so each option
 /// scores exactly what the fixed rule that always takes it did; over two,
 /// the decision an hour later can differ, and only the option taken (the
-/// run itself) and closing (which ends the campaign) still must.
+/// run itself) and closing (which ends the campaign) still must. An option
+/// is filled as the run's own actions are, before or after a block's events.
 #[test]
 fn each_option_not_taken_scores_what_the_rule_that_takes_it_did() {
+    for fill in [Fill::BlockStart, Fill::BlockEnd] {
+        each_option_scores_what_its_rule_did(fill);
+    }
+}
+
+fn each_option_scores_what_its_rule_did(fill: Fill) {
     // Down through the range, stranded at hours 3 and 4, back up at 5.
     let (snapshot, events) = history(&THERE_AND_BACK);
     let near = |a: f64, b: f64| (a - b).abs() < 1e-12;
     for horizon in [HOUR, 2 * HOUR] {
         let runs: Vec<Output> = [FixedRule::Wait, FixedRule::Flip, FixedRule::Close]
             .into_iter()
-            .map(|rule| run(snapshot.clone(), &events, &scored(rule, horizon)).unwrap())
+            .map(|rule| {
+                let scored = Settings {
+                    fill,
+                    ..scored(rule, horizon)
+                };
+                run(snapshot.clone(), &events, &scored).unwrap()
+            })
             .collect();
         let decided = runs[0].decisions[0].time;
         // What each rule did over the horizon from the first decision, from
@@ -1282,20 +1296,26 @@ fn scoring_leaves_the_run_itself_unchanged() {
             (snapshot, events, adaptive(params()))
         },
     ] {
-        let plain = run(snapshot.clone(), &events, &settings).unwrap();
-        let with = Settings {
-            score_horizon: Some(3 * HOUR),
-            ..settings.clone()
-        };
-        let mut scored = run(snapshot, &events, &with).unwrap();
-        assert!(scored.decisions.iter().any(|d| d.result_wait.is_some()));
-        for row in &mut scored.decisions {
-            row.score_horizon = None;
-            row.result_wait = None;
-            row.result_flip = None;
-            row.result_close = None;
+        for fill in [Fill::BlockStart, Fill::BlockEnd] {
+            let settings = Settings {
+                fill,
+                ..settings.clone()
+            };
+            let plain = run(snapshot.clone(), &events, &settings).unwrap();
+            let with = Settings {
+                score_horizon: Some(3 * HOUR),
+                ..settings.clone()
+            };
+            let mut scored = run(snapshot.clone(), &events, &with).unwrap();
+            assert!(scored.decisions.iter().any(|d| d.result_wait.is_some()));
+            for row in &mut scored.decisions {
+                row.score_horizon = None;
+                row.result_wait = None;
+                row.result_flip = None;
+                row.result_close = None;
+            }
+            assert_eq!(scored, plain, "{fill:?}");
         }
-        assert_eq!(scored, plain);
     }
 }
 
@@ -2834,6 +2854,11 @@ fn month() -> (lpbot_data::synth::SynthHistory, Vec<Settings>) {
     (history, all)
 }
 
+/// The replay of the synthetic month with `settings`.
+fn run_month(history: &lpbot_data::synth::SynthHistory, settings: &Settings) -> Output {
+    run(history.snapshot.state.clone(), &history.events, settings).unwrap()
+}
+
 /// Feeds `events` to a stream, ending each block as a follower that knows
 /// the block is complete would, and stopping where the replay stops.
 fn feed(stream: &mut Stream<'_>, events: &[TimedEvent], trade_to: u64) {
@@ -2854,7 +2879,17 @@ fn feed(stream: &mut Stream<'_>, events: &[TimedEvent], trade_to: u64) {
 #[test]
 fn a_stream_fed_block_by_block_decides_exactly_as_the_replay_does() {
     let (history, all) = month();
-    for s in &all {
+    // Whether an action is filled before or after its block's events, a
+    // block ends the same way in a stream and in a replay.
+    let both: Vec<Settings> = all
+        .iter()
+        .flat_map(|s| [Fill::BlockStart, Fill::BlockEnd].map(|fill| Settings { fill, ..s.clone() }))
+        .collect();
+    let fills_differ = both
+        .chunks(2)
+        .any(|pair| run_month(&history, &pair[0]) != run_month(&history, &pair[1]));
+    assert!(fills_differ, "the two fills trade the month differently");
+    for s in &both {
         let replay = run(history.snapshot.state.clone(), &history.events, s).unwrap();
         assert!(!replay.campaigns.is_empty() && !replay.steps.is_empty());
 
@@ -3417,4 +3452,330 @@ fn without_a_dollar_prices_are_counted_in_the_value_token() {
         .at(5),
         None
     );
+}
+
+// --- when an action is filled within its block (`sim.fill`) -----------------
+
+/// The deep pool, and a swap to each target tick in its block, in the order
+/// given: blocks 12 seconds apart, block 1,000 at `T0`. A block not named
+/// has no event of the pool.
+fn history_at(moves: &[(u64, i32)]) -> (PoolSnapshot, Vec<TimedEvent>) {
+    let mut pool = Pool::new(500, 10);
+    pool.initialize(get_sqrt_ratio_at_tick(0).unwrap()).unwrap();
+    pool.mint(-10_000, 10_000, DEEP).unwrap();
+    let snapshot = pool.snapshot();
+    let huge = I256::try_from(10u128.pow(32)).unwrap();
+    let mut events = Vec::new();
+    for (log_index, (block, target)) in moves.iter().enumerate() {
+        let limit = get_sqrt_ratio_at_tick(*target).unwrap();
+        let zero_for_one = limit < pool.sqrt_price_x96();
+        let amounts = pool.swap(zero_for_one, huge, limit, &mut ()).unwrap();
+        events.push(TimedEvent {
+            block: *block,
+            time: T0 + (block - 1_000) * 12,
+            log_index: log_index as u32,
+            event: PoolEvent::Swap(SwapEvent {
+                amount0: amounts.amount0,
+                amount1: amounts.amount1,
+                sqrt_price_x96: pool.sqrt_price_x96(),
+                liquidity: pool.liquidity(),
+                tick: pool.tick(),
+            }),
+        });
+    }
+    (snapshot, events)
+}
+
+/// A run that looks, decides and samples at every block.
+fn every_block(fill: Fill) -> Settings {
+    Settings {
+        fill,
+        check_every: 12,
+        decide_every: 12,
+        series_every: 12,
+        ..settings(FixedRule::Wait)
+    }
+}
+
+/// The pool price on `tick`, as the steps record it.
+fn price_on(tick: i32) -> U256 {
+    get_sqrt_ratio_at_tick(tick).unwrap()
+}
+
+/// The records of the first campaign's steps of one action.
+fn steps_of<'a>(out: &'a Output, action: &str) -> Vec<&'a lpbot_core::StepRecord> {
+    out.steps
+        .iter()
+        .filter(|record| record.campaign == 1 && record.action == action)
+        .collect()
+}
+
+#[test]
+fn a_stop_is_filled_at_its_decision_price_or_at_the_price_the_next_block_ends_at() {
+    // In (-20, 0) from block 1,001. Block 1,002 leaves price at -50, about
+    // 0.4% under what went in: the stop is decided there. The next block
+    // gaps to -500.
+    let (snapshot, events) = history_at(&[
+        (1_000, 5),
+        (1_001, 6),
+        (1_002, -50),
+        (1_003, -500),
+        (1_004, -499),
+    ]);
+    let stop = |fill| Settings {
+        max_loss_pct: Some(0.2),
+        ..every_block(fill)
+    };
+    let start = run(snapshot.clone(), &events, &stop(Fill::BlockStart)).unwrap();
+    let end = run(snapshot, &events, &stop(Fill::BlockEnd)).unwrap();
+    for out in [&start, &end] {
+        let first = &out.campaigns[0];
+        assert_eq!(first.exit_reason, "stop_loss");
+        assert_eq!((first.tick_lower, first.tick_upper), (-20, 0));
+        // Decided at the end of block 1,002; it lands in the next block
+        // either way.
+        assert_eq!(first.closed_block, 1_003);
+        assert_eq!(first.closed_time, T0 + 3 * 12);
+        assert_conserved(out);
+    }
+    // Before that block's events the pool is as the decision saw it: the
+    // fill is the decision's price, and the gap costs nothing.
+    let closing = steps_of(&start, "close");
+    assert!(closing.iter().all(|r| r.block == 1_003));
+    assert!(closing.iter().all(|r| r.sqrt_price_x96 == price_on(-50)));
+    let loss = start.campaigns[0].result / start.campaigns[0].amount_in;
+    assert!((-0.005..-0.003).contains(&loss), "{loss}");
+    // After them it is the price the block ended at: about 4.8% under the
+    // range's middle at -10, and the swap's fee.
+    let closing = steps_of(&end, "close");
+    assert!(closing.iter().all(|r| r.block == 1_003));
+    assert!(closing.iter().all(|r| r.sqrt_price_x96 == price_on(-500)));
+    let loss = end.campaigns[0].result / end.campaigns[0].amount_in;
+    assert!((-0.052..-0.045).contains(&loss), "{loss}");
+    assert!(closing_swap_out(&end) < closing_swap_out(&start));
+}
+
+#[test]
+fn a_fill_after_the_blocks_events_moves_with_the_latency_to_the_end_of_the_right_block() {
+    // The stop is decided at the end of block 2,000. After it the pool has
+    // events in blocks 2,001, 2,003, 2,012 (two of them) and 2,013, and none
+    // in between.
+    for (latency, lands_in, before, after) in [
+        // Due in 2,001, which has an event.
+        (1, 2_001, -50, -60),
+        // Due in 2,002, which has none: the next block that has one.
+        (2, 2_003, -60, -70),
+        // Due in 2,012, eight empty blocks after 2,003: after both its swaps.
+        (12, 2_012, -70, -100),
+    ] {
+        let (snapshot, events) = history_at(&[
+            (1_000, 5),
+            // The entry, decided at the end of block 1,000, lands here.
+            (1_000 + latency, 6),
+            (2_000, -50),
+            (2_001, -60),
+            (2_003, -70),
+            (2_012, -90),
+            (2_012, -100),
+            (2_013, -110),
+        ]);
+        let stop = |fill| Settings {
+            max_loss_pct: Some(0.2),
+            latency_blocks: latency,
+            ..every_block(fill)
+        };
+        let end = run(snapshot.clone(), &events, &stop(Fill::BlockEnd)).unwrap();
+        let first = &end.campaigns[0];
+        assert_eq!(first.exit_reason, "stop_loss", "latency {latency}");
+        assert_eq!(first.opened_block, 1_000 + latency);
+        assert_eq!(first.closed_block, lands_in, "latency {latency}");
+        let closing = steps_of(&end, "close");
+        assert!(!closing.is_empty());
+        assert!(
+            closing
+                .iter()
+                .all(|r| r.block == lands_in && r.sqrt_price_x96 == price_on(after)),
+            "latency {latency}: {closing:?}"
+        );
+        assert_conserved(&end);
+
+        // Filled before that block's events, the same block gives the
+        // state the last block with an event left: the decision's own when
+        // there was none in between, whatever the latency.
+        let start = run(snapshot, &events, &stop(Fill::BlockStart)).unwrap();
+        assert_eq!(start.campaigns[0].closed_block, lands_in);
+        assert!(
+            steps_of(&start, "close")
+                .iter()
+                .all(|r| r.block == lands_in && r.sqrt_price_x96 == price_on(before)),
+            "latency {latency}"
+        );
+    }
+}
+
+#[test]
+fn an_entry_filled_after_the_blocks_events_lands_behind_its_swaps() {
+    // The entry into (-20, 0) is decided at the end of block 1,000. In the
+    // block it lands in, price goes down through the range and back above.
+    let (snapshot, events) = history_at(&[
+        (1_000, 5),
+        (1_001, -30),
+        (1_001, 8),
+        (1_002, 9),
+        (1_003, 10),
+    ]);
+    let start = run(snapshot.clone(), &events, &every_block(Fill::BlockStart)).unwrap();
+    let end = run(snapshot, &events, &every_block(Fill::BlockEnd)).unwrap();
+    for (out, price) in [(&start, 5), (&end, 8)] {
+        let first = &out.campaigns[0];
+        assert_eq!((first.tick_lower, first.tick_upper), (-20, 0));
+        assert_eq!(first.opened_block, 1_001);
+        let mint = steps_of(out, "open");
+        assert_eq!(mint.len(), 1);
+        assert!(matches!(mint[0].step, lpbot_core::Step::Mint { .. }));
+        assert_eq!(mint[0].block, 1_001);
+        assert_eq!(mint[0].sqrt_price_x96, price_on(price));
+        assert_conserved(out);
+    }
+    // In place before the block's swaps, the range is paid for both passes;
+    // behind them it earns nothing, and nothing later reaches it.
+    assert!(start.campaigns[0].fees > 0.0);
+    assert_eq!(end.campaigns[0].fees, 0.0);
+    // The block's own row shows the position as the fill left it.
+    let row = |out: &Output| {
+        out.series
+            .iter()
+            .find(|r| r.block == 1_001)
+            .cloned()
+            .unwrap()
+    };
+    assert_eq!(row(&end).state, "resting");
+    assert_eq!(row(&end).fees, 0.0);
+    assert!(row(&start).fees > 0.0);
+
+    // A block that ends inside the range leaves a one-sided entry nothing
+    // to open: behind its swaps the entry is not made, and the run looks
+    // again from there. Before them it went in and the swap filled it.
+    let (snapshot, events) = history_at(&[
+        (1_000, 5),
+        (1_001, -10),
+        (1_002, -9),
+        (1_003, -8),
+        (1_004, -7),
+    ]);
+    let start = run(snapshot.clone(), &events, &every_block(Fill::BlockStart)).unwrap();
+    assert_eq!(start.campaigns[0].opened_block, 1_001);
+    assert_eq!(
+        (start.campaigns[0].tick_lower, start.campaigns[0].tick_upper),
+        (-20, 0)
+    );
+    let end = run(snapshot, &events, &every_block(Fill::BlockEnd)).unwrap();
+    assert!(steps_of(&end, "open").iter().all(|r| r.block > 1_001));
+    let first = &end.campaigns[0];
+    // Looked again at the end of block 1,001, with price at -10: the range
+    // below the price as it then is, filled a block later.
+    assert_eq!(first.opened_block, 1_002);
+    assert_eq!((first.tick_lower, first.tick_upper), (-30, -10));
+}
+
+#[test]
+fn what_is_decided_on_the_state_a_fill_left_lands_in_a_later_block() {
+    // Gas makes the campaign a loss the moment it opens, and the stop is
+    // tighter than that: it is decided at the end of the very block the
+    // entry was filled in, on the state the fill left.
+    let (snapshot, events) = history_at(&[(1_000, 5), (1_001, 6), (1_002, 7), (1_003, 8)]);
+    for fill in [Fill::BlockStart, Fill::BlockEnd] {
+        let tight = Settings {
+            max_loss_pct: Some(0.000_001),
+            gas: GasModel {
+                gas_price_gwei: 10.0,
+                ..gas_units()
+            },
+            ..every_block(fill)
+        };
+        let out = run(snapshot.clone(), &events, &tight).unwrap();
+        let first = &out.campaigns[0];
+        assert_eq!(first.exit_reason, "stop_loss", "{fill:?}");
+        assert_eq!(first.opened_block, 1_001, "{fill:?}");
+        assert_eq!(first.closed_block, 1_002, "{fill:?}");
+        // And the entry that follows the close is a block later again.
+        assert_eq!(out.campaigns[1].opened_block, 1_003, "{fill:?}");
+        assert_conserved(&out);
+    }
+}
+
+#[test]
+fn a_fill_after_the_blocks_events_pays_that_blocks_gas() {
+    let (snapshot, events) = history_at(&[
+        (1_000, 5),
+        (1_001, 6),
+        (1_002, -50),
+        (1_003, -60),
+        (1_004, -61),
+    ]);
+    let fees = rising_fees(&events);
+    let at = |block: u64| {
+        let (base, tip) = fees.at(block).unwrap();
+        (base + tip) as f64 / 1e18
+    };
+    for fill in [Fill::BlockStart, Fill::BlockEnd] {
+        let out = run(
+            snapshot.clone(),
+            &events,
+            &Settings {
+                // The open's gas is 0.6% of what went in; at -50 the
+                // position is another 0.4% down.
+                max_loss_pct: Some(0.8),
+                gas: gas_units(),
+                block_fees: Some(fees.clone()),
+                ..every_block(fill)
+            },
+        )
+        .unwrap();
+        // Open in block 1,001; close and its swap in block 1,003.
+        let c = &out.campaigns[0];
+        assert_eq!(c.exit_reason, "stop_loss");
+        assert_eq!((c.opened_block, c.closed_block), (1_001, 1_003));
+        let expected = 500_000.0 * at(1_001) + 500_000.0 * at(1_003);
+        assert!((c.gas - expected).abs() < 1e-12, "{fill:?}: {}", c.gas);
+    }
+}
+
+#[test]
+fn with_fills_after_the_blocks_events_a_route_is_quoted_after_them_too() {
+    let stopped = |routes: Vec<Arc<RoutePool>>| {
+        let (snapshot, events) = history(&THERE_AND_BACK);
+        let stop = Settings {
+            max_loss_pct: Some(0.2),
+            fill: Fill::BlockEnd,
+            routes,
+            ..settings(FixedRule::Wait)
+        };
+        run(snapshot, &events, &stop).unwrap()
+    };
+    let own = stopped(Vec::new());
+    let closed = own.campaigns[0].closed_block;
+    let plain = || route_pool(100, 1, 10 * DEEP, &THERE_AND_BACK, &[]);
+    assert_eq!(stopped(vec![plain()]).campaigns[0].closed_block, closed);
+    // A swap in the route pool in the block the close lands in is seen: the
+    // run's own pool is quoted after that block's events, so the others are.
+    let same_block = route_pool(100, 1, 10 * DEEP, &THERE_AND_BACK, &[(closed, 2_000)]);
+    assert!(
+        closing_swap_out(&stopped(vec![same_block])) > closing_swap_out(&stopped(vec![plain()]))
+    );
+    // One a block later is not.
+    let later = route_pool(100, 1, 10 * DEEP, &THERE_AND_BACK, &[(closed + 1, 2_000)]);
+    assert_eq!(
+        closing_swap_out(&stopped(vec![later])),
+        closing_swap_out(&stopped(vec![plain()]))
+    );
+}
+
+#[test]
+fn a_fill_is_named_as_the_config_names_it() {
+    for fill in [Fill::BlockStart, Fill::BlockEnd] {
+        assert_eq!(Fill::from_name(fill.name()), Some(fill));
+    }
+    assert_eq!(Fill::default(), Fill::BlockStart);
+    assert_eq!(Fill::from_name("next_block"), None);
 }

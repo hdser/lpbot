@@ -20,8 +20,9 @@ use lpbot_data::store::EventStore;
 use lpbot_risk::LossLimit;
 use lpbot_sim::agent::{AgentAction, AgentDecision, AgentPlan};
 use lpbot_sim::engine::{
-    self, decision_scores, Dollar, FollowSpan, GasModel, MoveDirection, Output, Place, Policy,
-    RandomEntry, Regime, RoutePool, Settings, Shape, Token, UsdReference, DEFAULT_SIGNAL_STEP,
+    self, decision_scores, Dollar, Fill, FollowSpan, GasModel, MoveDirection, Output, Place,
+    Policy, RandomEntry, Regime, RoutePool, Settings, Shape, Token, UsdReference,
+    DEFAULT_SIGNAL_STEP,
 };
 use lpbot_sim::tables::{write_run, PoolRankRow, RunInfo};
 use lpbot_strategy::adaptive::{AdaptiveParams, Conditioning};
@@ -503,6 +504,22 @@ pub fn gas_from_chain(config: &Config) -> Result<bool> {
             "costs.gas is `{other}`; set it to `chain` (each block's price, stored by `lpbot \
              gas-history`) or `fixed` (costs.gas_price_gwei on every block)"
         ),
+    }
+}
+
+/// Which state of the pool an action is filled on in the block it lands in
+/// (`sim.fill`): `block_start`, before that block's events (the default
+/// when left out or null), or `block_end`, after them.
+pub fn fill(config: &Config) -> Result<Fill> {
+    match lookup(&config.extra, &["sim", "fill"]) {
+        None | Some(Value::Null) => Ok(Fill::BlockStart),
+        Some(value) => value.as_str().and_then(Fill::from_name).ok_or_else(|| {
+            anyhow!(
+                "sim.fill must be block_start (an action is filled before the events of the \
+                 block it lands in, the default) or block_end (after them, at the price the \
+                 block ended at)"
+            )
+        }),
     }
 }
 
@@ -1207,6 +1224,7 @@ fn settings(
         decide_every: duration(&strategy.patience.extra, &["decide_every"], 3_600)?,
         check_every: duration(&strategy.extra, &["entry", "check_every"], 3_600)?,
         latency_blocks: number(&config.extra, &["sim", "latency_blocks"]).map_or(1, |v| v as u64),
+        fill: fill(config)?,
         lookbacks: lookbacks(strategy)?,
         signal_step: duration(&strategy.extra, &["signal_step"], DEFAULT_SIGNAL_STEP)?,
         vol_window: duration(&strategy.extra, &["entry", "vol_window"], DAY)?,
@@ -3307,6 +3325,70 @@ pub(crate) mod tests {
         );
         assert!(gas_from_chain(&config).is_err());
         assert!(priority_fee(&config).is_err());
+    }
+
+    /// A run of the demo experiment with one `sim` setting set, as an
+    /// experiment's `set` block sets it.
+    pub(crate) fn with_sim(run: &ResolvedRun, key: &str, value: Value) -> ResolvedRun {
+        let mut run = run.clone();
+        let sim = run
+            .config
+            .extra
+            .get_mut("sim")
+            .and_then(Value::as_mapping_mut)
+            .unwrap();
+        sim.insert(key.into(), value);
+        run
+    }
+
+    #[test]
+    fn an_action_is_filled_before_its_blocks_events_unless_the_run_says_after() {
+        // The base config leaves the setting out: every run that does not
+        // set it is filled as runs always were.
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../config/mainnet.yml");
+        let mut config = crate::chain_cmd::load_base_config(&path).unwrap();
+        assert!(lookup(&config.extra, &["sim", "fill"]).is_none());
+        assert_eq!(fill(&config).unwrap(), Fill::BlockStart);
+        let sim = |yaml: &str| serde_yaml::from_str::<Value>(yaml).unwrap();
+        for (yaml, wanted) in [
+            ("{ fill: block_start }", Fill::BlockStart),
+            ("{ fill: block_end }", Fill::BlockEnd),
+            ("{ fill: null }", Fill::BlockStart),
+        ] {
+            config.extra.insert("sim".into(), sim(yaml));
+            assert_eq!(fill(&config).unwrap(), wanted, "{yaml}");
+        }
+        for yaml in ["{ fill: end }", "{ fill: 1 }", "{ fill: true }"] {
+            config.extra.insert("sim".into(), sim(yaml));
+            let refused = fill(&config).unwrap_err().to_string();
+            assert!(
+                refused.contains("block_start") && refused.contains("block_end"),
+                "{refused}"
+            );
+        }
+
+        // An experiment sets it with `set`, and it reaches the engine: the
+        // demo run trades the same blocks to another result.
+        let (root, runs, _) = demo("fill", 11);
+        let lake = root.join("lake");
+        let mut caches = Caches::default();
+        let plain = setup(&runs[1], &lake, "ethereum", &mut caches, "backtest").unwrap();
+        assert_eq!(plain.settings.fill, Fill::BlockStart);
+        let after = with_sim(&runs[1], "fill", Value::String("block_end".into()));
+        let ready = setup(&after, &lake, "ethereum", &mut caches, "backtest").unwrap();
+        assert_eq!(ready.settings.fill, Fill::BlockEnd);
+        let result = |ready: &RunSetup| {
+            engine::run(
+                ready.history.snapshot.state.clone(),
+                &ready.history.events,
+                &ready.settings,
+            )
+            .unwrap()
+        };
+        let (before, behind) = (result(&plain), result(&ready));
+        assert!(!before.steps.is_empty() && !behind.steps.is_empty());
+        assert_ne!(before.steps, behind.steps);
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

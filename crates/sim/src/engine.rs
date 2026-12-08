@@ -10,9 +10,31 @@
 //! amounts are exact integers throughout; floating point is used only for
 //! decisions and reporting.
 //!
-//! Decisions are taken at the end of a block and carried out at a later
-//! block, on the state then, so nothing is ever decided and filled on the
-//! same information.
+//! Decisions are taken at the end of a block, on the pool as that block left
+//! it, and carried out in a later block: the first block with an event of
+//! the pool whose number is at least the decision's block plus
+//! `sim.latency_blocks` (the due block). No signal reads anything from that
+//! block or after it. Which state of the pool the action is filled on is
+//! `sim.fill` ([`Fill`]):
+//!
+//! - `block_start` (the default): before that block's events. Whenever the
+//!   pool had no event between the decision and the due block, which with a
+//!   latency of one block is always, that is the very state the decision was
+//!   taken on: a stop is filled at the price it was decided at, less the
+//!   swap's fee and its own impact. Only the block number, the time and the
+//!   gas price are the later block's.
+//! - `block_end`: after all of that block's events and before its own
+//!   end-of-block decisions, as a transaction that lands behind the block's
+//!   swaps. The action gets the price the block ended at, and a decision
+//!   taken on the state it leaves is carried out in a later block, never in
+//!   the same one.
+//!
+//! The engine sees a block only through the pool's events. When the due
+//! block has none, a transaction landing in it would still get the price
+//! the pool was left at, which is what `block_start` fills on; `block_end`
+//! waits for the next block that has an event and fills after it. On a pool
+//! that does not trade in every block the two fills are therefore the early
+//! and the late side of what a transaction in the due block gets.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -429,6 +451,42 @@ fn splitmix64(x: u64) -> u64 {
     z ^ (z >> 31)
 }
 
+/// Which state of the pool an action is filled on, in the block it lands in
+/// (`sim.fill`). That block is the same either way: the first one with an
+/// event of the pool whose number is at least the decision's block plus
+/// `Settings::latency_blocks`. So are its time and its gas price.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Fill {
+    /// Before the block's events (`block_start`, and the setting left out).
+    /// With no event of the pool between the decision and that block, the
+    /// state the decision was taken on: the action gets the decision's price.
+    #[default]
+    BlockStart,
+    /// After all the block's events and before its end-of-block decisions
+    /// (`block_end`): the action gets the price the block ended at, as a
+    /// transaction behind the block's swaps does.
+    BlockEnd,
+}
+
+impl Fill {
+    /// The name used in the config.
+    pub fn name(self) -> &'static str {
+        match self {
+            Fill::BlockStart => "block_start",
+            Fill::BlockEnd => "block_end",
+        }
+    }
+
+    /// The fill a config names; `None` for anything else.
+    pub fn from_name(name: &str) -> Option<Self> {
+        match name {
+            "block_start" => Some(Fill::BlockStart),
+            "block_end" => Some(Fill::BlockEnd),
+            _ => None,
+        }
+    }
+}
+
 /// Everything that defines one run.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Settings {
@@ -466,6 +524,9 @@ pub struct Settings {
     pub check_every: u64,
     /// Blocks between a decision and its execution. At least one.
     pub latency_blocks: u64,
+    /// Whether an action is filled before or after the events of the block
+    /// it lands in (`sim.fill`).
+    pub fill: Fill,
     /// How far back the zone figures look, in seconds: the shortest and the
     /// longest are used. Each is measured again every twelfth of its
     /// length, at least every minute and at most once a day.
@@ -571,8 +632,9 @@ pub struct Settings {
     pub gas: GasModel,
     /// The pair's other pools a swap may go through (`costs.swap_route:
     /// best`): each swap is quoted on the run's pool and on each of these
-    /// as they stand before the block, and takes the one that gives most,
-    /// as a router would. Empty swaps only through the run's pool.
+    /// as they stand at the same moment (before the block's events, or after
+    /// them with `Fill::BlockEnd`), and takes the one that gives most, as a
+    /// router would. Empty swaps only through the run's pool.
     pub routes: Vec<Arc<RoutePool>>,
     /// Each block's base fee and median priority fee. `None` charges
     /// `gas.gas_price_gwei` on every block. When given it must cover every
@@ -1175,7 +1237,10 @@ struct Engine<'a> {
     /// event, brought up to the block a swap lands in when one is quoted.
     routes: Vec<(Pool, usize)>,
     /// A swap sees the route pools after every event of the blocks before
-    /// this one: the block an action lands in, before its events.
+    /// this one, so as the run's own pool stands when the action is carried
+    /// out: the block it lands in for a fill before that block's events, the
+    /// block after it for a fill after them (`Fill::BlockEnd`, and the close
+    /// at the end of the run).
     route_through: u64,
     path: Vec<PathPoint>,
     cash: U256,
@@ -1875,8 +1940,9 @@ impl<'a> Engine<'a> {
         Ok(best)
     }
 
-    /// Brings the route pools up to the block a swap lands in, before its
-    /// events, as the run's pool stands when an action is carried out.
+    /// Brings the route pools up to where the run's pool stands when an
+    /// action is carried out: every event of the blocks before
+    /// `route_through`.
     fn advance_routes(&mut self) -> Result<(), SimError> {
         let settings = self.s;
         let through = self.route_through;
@@ -2094,7 +2160,8 @@ impl<'a> Engine<'a> {
                 // The diagnostics at entry, which nothing decides on: the
                 // volatility ranges are sized by, and the range's fee-implied
                 // volatility as the zone map measures it over its longest
-                // lookback, both from the history before this block.
+                // lookback, both from the history the fill has seen: up to
+                // this block, and through it with `Fill::BlockEnd`.
                 let longest = self.s.lookbacks.iter().copied().max().unwrap_or(DAY);
                 let fee = f64::from(self.pool.fee_pips()) / f64::from(MILLION);
                 let entry_zone_iv =
@@ -2575,18 +2642,20 @@ impl<'a> Engine<'a> {
         Ok((action, Some(expected), Some(used)))
     }
 
-    /// Applies one event: the action due first, then the event to the
-    /// pool, with the position's share of its fees.
+    /// Applies one event: with `Fill::BlockStart` the action due first, then
+    /// the event to the pool, with the position's share of its fees.
     fn apply(&mut self, event: &TimedEvent) -> Result<(), SimError> {
         let engine = self;
         engine.out.summary.events += 1;
 
         // An action decided earlier is carried out on the state before
-        // this block's events.
-        if engine
-            .pending
-            .as_ref()
-            .is_some_and(|(due, _)| event.block >= *due)
+        // this block's events, unless it is filled after them
+        // (`fill_at_block_end`).
+        if engine.s.fill == Fill::BlockStart
+            && engine
+                .pending
+                .as_ref()
+                .is_some_and(|(due, _)| event.block >= *due)
         {
             let (_, action) = engine.pending.take().expect("checked");
             engine.route_through = event.block;
@@ -2744,16 +2813,39 @@ impl<'a> Engine<'a> {
         self.apply(event)
     }
 
-    /// Ends a block for the copies, then for the run; scores the options
-    /// whose horizon has passed; and from the next block feeds the copies
-    /// made at this one.
+    /// With `Fill::BlockEnd`, carries out the action due by `block` on the
+    /// pool as the block's events left it, before the block's own
+    /// decisions. `block` has events of the pool, or it would not end here,
+    /// so it is the first such block at or after the due one. What
+    /// `on_block_end` then decides on the state the fill left is scheduled
+    /// for a later block, never this one.
+    fn fill_at_block_end(&mut self, time: u64, block: u64) -> Result<(), SimError> {
+        if self.s.fill != Fill::BlockEnd
+            || self.pending.as_ref().is_none_or(|(due, _)| block < *due)
+        {
+            return Ok(());
+        }
+        let (_, action) = self.pending.take().expect("checked");
+        // The run's pool has taken this block's events; so do the route
+        // pools.
+        self.route_through = block + 1;
+        self.execute(action, time, block)
+    }
+
+    /// Ends a block for the copies, then for the run: the action due is
+    /// filled first when fills come after a block's events, then the
+    /// block's decisions are taken. Scores the options whose horizon has
+    /// passed, and from the next block feeds the copies made at this one.
     fn end_block(&mut self, time: u64, block: u64) -> Result<(), SimError> {
         if !self.branches.is_empty() {
             let mut path = std::mem::take(&mut self.path);
             let mut scored = Vec::new();
             self.branches.retain_mut(|branch| {
                 std::mem::swap(&mut branch.engine.path, &mut path);
-                let ended = branch.engine.on_block_end(time, block);
+                let ended = branch
+                    .engine
+                    .fill_at_block_end(time, block)
+                    .and_then(|()| branch.engine.on_block_end(time, block));
                 let equity = branch.engine.equity();
                 std::mem::swap(&mut branch.engine.path, &mut path);
                 match (ended, equity) {
@@ -2770,6 +2862,7 @@ impl<'a> Engine<'a> {
                 self.record_score(decision, option, change);
             }
         }
+        self.fill_at_block_end(time, block)?;
         self.on_block_end(time, block)?;
         if self
             .own_scores
@@ -3147,6 +3240,9 @@ impl<'a> Engine<'a> {
         None
     }
 
+    /// Keeps `action`, decided at the end of `block`, for the first block
+    /// with an event of the pool at least `latency_blocks` later: always a
+    /// later block than the one it was decided on.
     fn schedule(&mut self, block: u64, action: Action) {
         self.pending = Some((block + self.s.latency_blocks.max(1), action));
     }
@@ -3597,8 +3693,10 @@ pub fn run(
 /// [`run`] is a stream fed the stored history. A block ends when the first
 /// event of the next one arrives, or when [`Stream::end_block`] says it is
 /// complete, so a stream fed the same events decides exactly as a replay
-/// does. A copy ([`Clone`]) can be fed blocks that may still be replaced
-/// while the original keeps only final ones.
+/// does; and fills exactly as it does, since an action filled after its
+/// block's events ([`Fill::BlockEnd`]) is carried out where the block ends.
+/// A copy ([`Clone`]) can be fed blocks that may still be replaced while the
+/// original keeps only final ones.
 #[derive(Clone)]
 pub struct Stream<'a> {
     engine: Engine<'a>,
