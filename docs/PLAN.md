@@ -6,9 +6,9 @@ Written on 28 November 2026 at the owner's request. It covers phases 3 to 5 of t
 
 What exists: the pool maths and replica, the stored history (now kept current by a nightly job), the replay engine, backtests, forward runs of frozen rules, the agent mode with panels and scoring, and `lpbot select` (walk-forward and the ladder). What does not: anything that touches funds. `crates/exec` is one empty trait, `crates/risk` holds two limits, and `lpbot run` refuses every mode but `backtest`.
 
-What the research says, plainly: no rule and no agent has yet earned real positions. The one family that held up out of sample (dollars placed after a fall, only while the month is up) made about a point a year over cash on five to fifteen campaigns a run, and the forward runs are days old. So this plan builds the path to real positions and the measurement that decides who gets on it. It does not assume anything will pass.
+What the research says, plainly: no rule and no agent has yet earned real positions. The one family whose order held up on months it was not chosen on (dollars placed after a fall, only while the month is up) made about a point a year over cash on five to fifteen campaigns a run. Choosing its gate month by month then failed over 38 months, and on 8 December 2026 no forward run passed the example ladder (`docs/AUDIT.md`). So this plan builds the path to real positions and the measurement that decides who gets on it. It does not assume anything will pass.
 
-That is consistent with the design: the path to small live trials is short on purpose, because several things are settled only with real positions (what a fill really costs, how late an action lands, whether the fee share matches). The plan therefore has two tracks that run side by side: the plumbing (milestones M1 to M9) and the evidence (E1 to E5).
+That is consistent with the design: the path to small live trials is short on purpose, because several things are settled only with real positions (what a fill really costs, how late an action lands, whether the fee share matches). The plan therefore has two tracks that run side by side: the plumbing (milestones M1 to M9) and the evidence (E1 to E10).
 
 ## The target
 

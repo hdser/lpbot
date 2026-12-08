@@ -1,0 +1,21 @@
+# Turns Intel turbo off at every start. The node machine sits at 90 to 100 °C
+# and throttles with turbo on, and the kernel switches it off at 105 °C; a
+# restart sets turbo back on (deploy/REMOTE.md, "Heat"; docs/AUDIT.md, F10).
+# The owner installs it once, with sudo:
+#
+#   sudo cp deploy/host/lpbot-no-turbo.service /etc/systemd/system/
+#   sudo systemctl daemon-reload
+#   sudo systemctl enable --now lpbot-no-turbo.service
+#   cat /sys/devices/system/cpu/intel_pstate/no_turbo     # prints 1
+[Unit]
+Description=lpbot: turn Intel turbo off (heat)
+ConditionPathExists=/sys/devices/system/cpu/intel_pstate/no_turbo
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/bin/sh -c 'echo 1 > /sys/devices/system/cpu/intel_pstate/no_turbo'
+ExecStop=/bin/sh -c 'echo 0 > /sys/devices/system/cpu/intel_pstate/no_turbo'
+
+[Install]
+WantedBy=multi-user.target
