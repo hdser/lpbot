@@ -254,8 +254,8 @@ Eighteen actions over three horizons. Nothing here changes a frozen forward file
 
 | | Action | State |
 | --- | --- | --- |
-| 1 | The scoring pause | Built (pull request 72). On the real panel the store's lock was held 2 seconds in place of 936, and an hourly pass replayed 22 of 364 scores. Not yet on the node |
-| 2 | The ladder's nightly job | Waits for pull request 70 on the node, then one cron line with `selection/ladder.proposed.yml` |
+| 1 | The scoring pause | Built (pull request 72) and on the node since 8 December 2026, 09:52 UTC. At the first scoring there (10:17, a full pass of 368 scores after the rebuild, 17 minutes) the store's lock was held 1.7 and 2.3 seconds, and no paper run stopped for longer than its usual 68 seconds between log lines. On the laptop an hourly pass replayed 22 of 364 scores |
+| 2 | The ladder's nightly job | In the node's crontab since 8 December 2026 (05:13 UTC, on `selection/ladder.proposed.yml`). Run by hand there that morning: the six twin files and the ladder in 3 minutes 21 seconds, 60 rows into `standings`, nothing passed |
 | 3 | The cards and plans | Done (pull request 69) |
 | 4 | Passing and dropping forward | Proposed in the pipeline (pull request 69) and in `selection/ladder.proposed.yml` (pull request 70). The owner sets the numbers |
 | 5 | The cooling | `deploy/host/lpbot-no-turbo.service` is written (pull request 69); the owner installs it. The fan needs a look in person |

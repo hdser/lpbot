@@ -199,7 +199,7 @@ crontab -e     # then add these two lines
 - At 17 minutes past each hour, the full refresh scores the decisions, replays each run into `runs/<experiment without "agent-">` and loads the results, the scores and the looks, at low priority. Its full output is in `logs/agent-refresh-last.log`.
 - It replays only the scores that can still change. A score that ended at a look is kept as stored while what it was computed from is unchanged, so each hour replays the decisions that are new and those whose horizon was not over the hour before: over `next,1d`, the last day's, however long the run has been going. A build from before this change (one whose `target/release/lpbot agent evaluate --help` does not list `--full`) replays every score every hour, which took 7 minutes on 28 November 2026 and 17 on 7 December. Each agent's summary in the log ends with how many scores were replayed and how many kept. `target/release/lpbot agent evaluate <experiment> --full` replays them all and writes the same file.
 - The first refresh after a rebuild of the binary replays every score once, since a score is kept only by the build that computed it: that hour's refresh takes as long as every hour's used to. So does the first refresh on the first build with this change, since the scores stored before it do not say what they were computed with.
-- It holds the store's lock only while it reads the history: once in `agent evaluate`, for all the agents of the panel together, and once in `lpbot run`. Each prints how long that was (`The stored history was read in ... s`). A paper run's step, an agent's look or a turn of the Codex runner that falls in those seconds waits for them; none waits for the replays, which used to hold the lock too. How long the two reads take on the node has not been measured: look at those two lines after the first refresh.
+- It holds the store's lock only while it reads the history: once in `agent evaluate`, for all the agents of the panel together, and once in `lpbot run`. Each prints how long that was (`The stored history was read in ... s`). A paper run's step, an agent's look or a turn of the Codex runner that falls in those seconds waits for them; none waits for the replays, which used to hold the lock too. On the node, at the first refresh on this build (8 December 2026, 10:17 UTC), the two reads took 1.7 s and 2.3 s, while the pass itself, replaying all 368 scores once after the rebuild, ran for 17 minutes on two cores; no paper run went longer than 68 s between two lines of its log, its usual pace.
 - Both read only what is stored. The agents bring the store up to the head at each look, so results and scores reach as far as the newest look of any agent on the pool; nothing runs `agent next` for them. The dashboard itself refreshes every minute.
 - A new panel shows on the dashboard from the first full refresh after its first decision: the dashboard lists an experiment once its runs are loaded.
 
@@ -258,7 +258,7 @@ deploy/selection/nightly.sh
 13 5 * * *  $HOME/lpbot/deploy/selection/nightly.sh >> $HOME/lpbot/logs/select-nightly.log 2>&1
 ```
 
-Its log gets a start and an end line (`ok: ...` naming the plan written, or `FAILED: ...`); the output of the last run is in `logs/select-nightly-last.log`. It needs `selection/ladder.yml`, and says so if it is missing. Until the owner has written that file, the cron line names the example instead, whose rows the dashboard marks as placeholder gates:
+Its log gets a start and an end line (`ok: ...` naming the plan written, or `FAILED: ...`); the output of the last run is in `logs/select-nightly-last.log`. It needs `selection/ladder.yml`, and says so if it is missing. Until the owner has written that file, the cron line names another ladder file instead, whose rows the dashboard marks as placeholder gates. On the node it has named `selection/ladder.proposed.yml`, the audit's proposal by family, since 8 December 2026 (the crontab from before is in `logs/crontab-before-1208.txt`); run by hand there that morning it replayed the six twin files and worked out the ladder in 3 minutes 21 seconds. With the example it is:
 
 ```sh
 13 5 * * *  $HOME/lpbot/deploy/selection/nightly.sh selection/ladder.example.yml >> $HOME/lpbot/logs/select-nightly.log 2>&1
@@ -433,7 +433,7 @@ After five tries in a row `lpbot live` prints `error: exit <id> has failed 5 tim
 
 If it has to go now, take the position out and sell from the Safe by hand; the next step finds nothing left to do and closes the exit. `lpbot resume` clears the flag once the exit is done: until then entries are held.
 
-The fork tests of this are `crates/exec/tests/exit_bounds.rs` (as of 8 December 2026 written and not yet run: they need a fork of the node):
+The fork tests of this are `crates/exec/tests/exit_bounds.rs` (run on 8 December 2026 on a fork of mainnet served from the node, where all three passed, with the seven other fork tests of the executor):
 
 ```sh
 anvil --fork-url http://127.0.0.1:8545 --port 18569 --chain-id 31337
