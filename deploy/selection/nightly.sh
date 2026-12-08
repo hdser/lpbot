@@ -9,7 +9,11 @@
 #      file reads the tables of its paper run (runs/paper/<experiment>,
 #      which `lpbot paper` keeps current by itself), and not when the file
 #      does not name runs/forward-rules at all;
-#   2. runs `lpbot select ladder` on the owner's ladder file, which writes
+#   2. replays each family's random-entry twins (experiments/
+#      forward-twins-<family>-<token>.yml) into runs/forward-twins/<family>,
+#      when the ladder file reads that folder: what a family's `beat_twins`
+#      gate is held against, over the same days;
+#   3. runs `lpbot select ladder` on the owner's ladder file, which writes
 #      the plan to data/selection/<ladder>.json and, with a database, the
 #      ladder's rows of the `standings` table (LPBOT_DB_URL, else the one in
 #      deploy/.env, as `make load` does).
@@ -71,8 +75,11 @@ failed=
 rules=0
 paper=0
 unread=0
+twins=0
 {
   for exp in experiments/*.yml; do
+    # A family's twins are a baseline, replayed below into a folder of their own.
+    case "$exp" in experiments/forward-twins-*) continue ;; esac
     grep -qE '\bto:[[:space:]]*open\b' "$exp" || continue
     # An agent's run names its decisions file; deploy/agents/refresh.sh replays those.
     grep -q 'decisions' "$exp" && continue
@@ -93,6 +100,21 @@ unread=0
     echo "== $(stamp) lpbot run $exp"
     nice -n 10 "$lpbot" run "$exp" --results-dir runs/forward-rules || failed="${failed:+$failed, }$exp"
   done
+  for exp in experiments/forward-twins-*.yml; do
+    [ -e "$exp" ] || continue
+    # forward-twins-<family>-<token>.yml goes to runs/forward-twins/<family>.
+    family=$(basename "$exp" .yml)
+    family=${family#forward-twins-}
+    family=${family%-*}
+    if ! reads "runs/forward-twins/$family"; then
+      unread=$((unread + 1))
+      echo "== $(stamp) $exp is not replayed: the ladder does not read runs/forward-twins/$family"
+      continue
+    fi
+    twins=$((twins + 1))
+    echo "== $(stamp) lpbot run $exp"
+    nice -n 10 "$lpbot" run "$exp" --results-dir "runs/forward-twins/$family" || failed="${failed:+$failed, }$exp"
+  done
   echo "== $(stamp) lpbot select ladder $ladder"
   "$lpbot" select ladder "$ladder" $load || failed="${failed:+$failed, }the ladder"
 } >"$last" 2>&1
@@ -104,4 +126,5 @@ fi
 skipped=
 [ "$paper" -gt 0 ] && skipped=", $paper read from their paper runs"
 [ "$unread" -gt 0 ] && skipped="$skipped, $unread the ladder does not read"
+[ "$twins" -gt 0 ] && skipped=", $twins twin experiment(s) replayed$skipped"
 echo "$(stamp) ok: $rules forward rule experiment(s) replayed$skipped; $(grep -m1 -oE 'Written to [^ ]+' "$last" || echo 'no plan written')"

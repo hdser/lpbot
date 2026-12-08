@@ -56,9 +56,11 @@ tracks:
     value_tokens: [USDC, USDT]
     capital_usd: 6000
     families:
-      # The twins' folders do not exist yet (docs/AUDIT.md, action 8): until
-      # each holds the family's random-entry twin runs, no family can pass,
-      # and its standing says which folder is missing.
+      # Each family's random-entry twins are experiments/forward-twins-
+      # <family>-<token>.yml; deploy/selection/nightly.sh replays them into
+      # the folders below every night. Until a folder holds runs, its family
+      # cannot pass, and its standing says which folder is missing. A twin
+      # file's window opens on its family's `since`.
       - name: regime
         bet: dollars-below-eth
         since: 2026-11-28      # the first whole day after its files were committed (27 November 2026, 21:40 UTC)
