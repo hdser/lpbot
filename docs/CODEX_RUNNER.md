@@ -111,11 +111,14 @@ The following are required before cutover:
   also pins each agent's resolved settings in coordinator state; a later base
   configuration change that changes those settings is refused.
 - Heavy evaluation and replay jobs follow the owner's agreed cadence and
-  share the maintenance lock. Check cron auto-discovery too: adding a panel
-  must not silently add hourly evaluation when its policy is daily. The runner
-  marks its panel as managed so the hourly full refresh skips it. The existing
-  `refresh.sh --looks` job still discovers managed panels and loads their
-  decided looks every minute without replaying or scoring them.
+  share the maintenance lock, which the scoring and the replay hold only
+  while they read the stored history, not while they replay
+  (`docs/DESIGN.md`, "What a scoring holds"). Check cron auto-discovery too:
+  adding a panel must not silently add hourly evaluation when its policy is
+  daily. The runner marks its panel as managed so the hourly full refresh
+  skips it. The existing `refresh.sh --looks` job still discovers managed
+  panels and loads their decided looks every minute without replaying or
+  scoring them.
 - `tmux` is available for the runner's own named long jobs. The runner must not
   attach to, type into or stop Claude's existing sessions.
 
@@ -137,10 +140,13 @@ The runner fields are operational settings:
 - `timeout_seconds` defaults to `300` per inference. The coordinator waits for
   an agent's command or model call four times that and two minutes.
 - `daily_timeout_seconds` defaults to `10800` (three hours) for each step of
-  the panel's daily work: scoring, replay and load. Scoring grows with the
-  decisions: on 8 December 2026 it took 27 minutes for about 530, past the 22
-  minutes it was then given, and the day was recorded as failed while the job
-  went on to finish.
+  the panel's daily work: scoring, replay and load. Scoring used to grow with
+  the decisions: on 8 December 2026 it took 27 minutes for about 530, past the
+  22 minutes it was then given, and the day was recorded as failed while the
+  job went on to finish. A build whose `agent evaluate --help` lists `--full`
+  replays only the scores that can still change (the decisions since the last
+  scoring and those whose day was not over), and every score once after a
+  rebuild of the binary, which takes as long as before.
 - `codex_exec` is the absolute path of the separately built tools-off host;
   `codex_exec_sha256` pins its exact binary. `codex` continues to select the
   official login CLI. The host checksum is rechecked for each model invocation.
@@ -257,7 +263,13 @@ replay into `results_dir`, and `load-results` once per UTC day. It skips the
 activation day to avoid repeating an earlier coordinator evaluation during
 cutover. Resource deferrals can retry later; once a day is reserved, a failed
 or uncertain job is retained for inspection instead of being relaunched on
-every poll. A `--once` cycle may perform this work too.
+every poll. A `--once` cycle may perform this work too. The scoring keeps the
+stored scores that cannot have changed and writes the file a full scoring
+would; its output says how many scores it replayed. The coordinator starts no
+look while it waits for its own daily job, as before; that wait is now the
+time of the replays that are left. Another panel's hourly refresh puts the
+runner's looks off for the store's lock only while it reads the history, no
+longer for its whole scoring; the load and temperature gates still apply.
 
 The coordinator records complete and unfinished score counts separately.
 It first requires five canonical Solo decisions, including an entry, whose

@@ -1750,10 +1750,12 @@ mod tests {
             ),
         )
         .unwrap();
-        let who = identity_of(&run).unwrap();
-        let horizons = crate::agent_eval::parse_horizons("next,6h").unwrap();
-        let report =
-            crate::agent_eval::evaluate(&run, &who, &lake, "ethereum", &horizons, 2).unwrap();
+        let scoring = crate::agent_eval::Scoring {
+            horizons: crate::agent_eval::parse_horizons("next,6h").unwrap(),
+            jobs: 2,
+            full: false,
+        };
+        let report = crate::agent_eval::evaluate(&run, &lake, "ethereum", &scoring).unwrap();
         assert_eq!(report.scored, 2);
         let scores = agent_log::read_records(&agent_log::scores_path(&decisions)).unwrap();
         let score = |number: u64, horizon: &str| {
