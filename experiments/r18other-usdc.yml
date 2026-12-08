@@ -1,0 +1,33 @@
+# Band farming's frozen setting itself on USDC/WETH 1% and WBTC/USDC 0.3%, over the same window as its twins there
+# (r18twin-other-usdc). 4 runs.
+#
+#   LPBOT_DATA_DIR=<a store from 2023> cargo run --release -p lpbot -- run experiments/r18other-usdc.yml --results-dir runs/audit
+
+experiment: r18other-usdc
+base: config/mainnet.yml
+mode: backtest
+window: { from: 2023-04-01, to: 2026-11-30 }
+run: { capital_usd: 2000, loss_limit_pct: 50, autonomy: auto }
+strategy: eth-zone-roundtrip
+set:
+  costs.gas: fixed
+  costs.gas_price_gwei: 0.9
+  costs.eth_price_usd: 1700       # prices the gas on the WBTC pool, which holds no WETH
+sweep:
+  pool:
+    - "0x7BeA39867e4169DBe237d55C8242a8f2fcDcc387"   # USDC/WETH 1%
+    - "0x99ac8cA7087fA4A2A1FB6357269965A2014ABc35"   # WBTC/USDC 0.3%
+  value_token: [USDC]
+  capital_share: [1.0]
+  entry.check_every: [1h]
+  entry.min_gas_multiple: [100]
+  patience.mode: [wait]
+  entry.place: [zone]
+  zone.lookbacks: [[1d, 7d]]
+  entry.width_ticks: [600]
+  exit.max_hold: [14d]
+  entry.cooldown: [1d]
+  entry.reposition: [true, false]
+  exit.max_loss_pct: [6]
+  regime:
+    - { chop_window: 3d, max_efficiency: 0.2 }

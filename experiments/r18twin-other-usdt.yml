@@ -1,0 +1,34 @@
+# The audit's action 8 (docs/AUDIT.md, 8 December 2026): random-entry twins of band farming's frozen
+# setting on the pools its forward files trade and its first twins left out. Ten seeds at three rates,
+# placed or moved, with its exits. On WETH/USDT 1% and WBTC/USDT 0.3%. 120 runs.
+#
+#   LPBOT_DATA_DIR=<a store from 2023> cargo run --release -p lpbot -- run experiments/r18twin-other-usdt.yml --results-dir runs/audit
+
+experiment: r18twin-other-usdt
+base: config/mainnet.yml
+mode: backtest
+window: { from: 2023-04-01, to: 2026-11-30 }
+run: { capital_usd: 2000, loss_limit_pct: 50, autonomy: auto }
+strategy: eth-zone-roundtrip
+set:
+  costs.gas: fixed
+  costs.gas_price_gwei: 0.9
+  costs.eth_price_usd: 1700       # prices the gas on the WBTC pool, which holds no WETH
+sweep:
+  pool:
+    - "0xC5aF84701f98Fa483eCe78aF83F11b6C38ACA71D"   # WETH/USDT 1%
+    - "0x9Db9e0e53058C89e5B94e29621a205198648425B"   # WBTC/USDT 0.3%
+  value_token: [USDT]
+  capital_share: [1.0]
+  entry.check_every: [1h]
+  entry.min_gas_multiple: [100]
+  patience.mode: [wait]
+  entry.place: [zone]
+  zone.lookbacks: [[1d, 7d]]
+  entry.width_ticks: [600]
+  exit.max_hold: [14d]
+  entry.cooldown: [1d]
+  entry.reposition: [true, false]
+  exit.max_loss_pct: [6]
+  entry.random.seed: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+  entry.random.rate: [0.02, 0.05, 0.1]

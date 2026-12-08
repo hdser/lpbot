@@ -541,6 +541,38 @@ pub fn gas_from_chain(config: &Config) -> Result<bool> {
     }
 }
 
+/// The nearest a one-sided entry may sit to the price, in ticks
+/// (`entry.min_gap_ticks`): left out, null or 0 for next to the price. A
+/// distance that cannot be read is refused, since a run meant to wait for
+/// price below would otherwise go in next to it.
+pub fn min_gap_ticks(strategy: &StrategyConfig) -> Result<Tick> {
+    let refused = || {
+        anyhow!(
+            "entry.min_gap_ticks must be a whole number of ticks from 0 to {MAX_MIN_GAP_TICKS}, \
+             such as 300 (about 3% from the price), or left out for an entry next to the price"
+        )
+    };
+    let ticks = match lookup(&strategy.extra, &["entry", "min_gap_ticks"]) {
+        None | Some(Value::Null) => return Ok(0),
+        Some(value) => value
+            .as_i64()
+            .filter(|ticks| (0..=i64::from(MAX_MIN_GAP_TICKS)).contains(ticks))
+            .ok_or_else(refused)?,
+    };
+    if ticks > 0 && entry_shape(strategy)? == Shape::AroundPrice {
+        bail!(
+            "entry.min_gap_ticks places a one-sided range away from the price, and entry.shape \
+             is around_price; leave one of them out"
+        );
+    }
+    Ok(ticks as Tick)
+}
+
+/// The furthest `entry.min_gap_ticks` may place a range: a price about a
+/// fifth or five times the current one. Beyond that it is a mistake in the
+/// file, not a placement.
+pub const MAX_MIN_GAP_TICKS: Tick = 16_000;
+
 /// The gas cap on entries, in gwei (`entry.max_gas_gwei`): left out or
 /// null for none. Anything that is not a number above 0 is refused, since a
 /// cap read as no cap would let a run in where it was told to wait.
@@ -1267,6 +1299,7 @@ fn settings(
         decimals1,
         width,
         max_gap: number(&strategy.extra, &["entry", "max_gap_ticks"]).map_or(width, |v| v as Tick),
+        min_gap: min_gap_ticks(strategy)?,
         capital,
         capital_share: number(&strategy.extra, &["capital_share"]).unwrap_or(1.0),
         max_share_of_in_range_liquidity: number(
@@ -3468,6 +3501,49 @@ pub(crate) mod tests {
         );
         assert!(gas_from_chain(&config).is_err());
         assert!(priority_fee(&config).is_err());
+    }
+
+    #[test]
+    fn the_distance_of_an_entry_from_the_price_is_whole_ticks_or_left_out() {
+        assert_eq!(min_gap_ticks(&strategy(BASE)).unwrap(), 0);
+        let with = |entry: &str| strategy(&format!("{BASE}entry: {entry}\n"));
+        assert_eq!(min_gap_ticks(&with("{ min_gap_ticks: null }")).unwrap(), 0);
+        assert_eq!(min_gap_ticks(&with("{ min_gap_ticks: 0 }")).unwrap(), 0);
+        assert_eq!(min_gap_ticks(&with("{ min_gap_ticks: 300 }")).unwrap(), 300);
+        // One that cannot be read is refused, never taken for none.
+        for bad in ["3%", "-60", "1.5", "true", "[300]", "20000"] {
+            let refused = min_gap_ticks(&with(&format!("{{ min_gap_ticks: {bad} }}")))
+                .unwrap_err()
+                .to_string();
+            assert!(refused.contains("entry.min_gap_ticks"), "{bad}: {refused}");
+        }
+        // Around the price there is no side to place it on.
+        let around = min_gap_ticks(&with("{ shape: around_price, min_gap_ticks: 300 }"))
+            .unwrap_err()
+            .to_string();
+        assert!(around.contains("around_price"), "{around}");
+        assert_eq!(
+            min_gap_ticks(&with("{ shape: around_price, min_gap_ticks: 0 }")).unwrap(),
+            0
+        );
+
+        // Set in an experiment, it reaches the engine; left out, entries
+        // are next to the price, as in every run before it existed.
+        let (root, runs, _) = demo("min-gap", 11);
+        let lake = root.join("lake");
+        let mut caches = Caches::default();
+        let plain = setup(&runs[1], &lake, "ethereum", &mut caches, "backtest").unwrap();
+        assert_eq!(plain.settings.min_gap, 0);
+        let mut ahead = runs[1].clone();
+        let entry = ahead.config.strategies[0]
+            .extra
+            .get_mut("entry")
+            .and_then(Value::as_mapping_mut)
+            .unwrap();
+        entry.insert("min_gap_ticks".into(), Value::from(300));
+        let ready = setup(&ahead, &lake, "ethereum", &mut caches, "backtest").unwrap();
+        assert_eq!(ready.settings.min_gap, 300);
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

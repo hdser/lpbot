@@ -507,8 +507,13 @@ pub struct Settings {
     pub decimals1: u8,
     /// Width of the ranges, in ticks. A multiple of the tick spacing.
     pub width: Tick,
-    /// How far from the price an entry range may sit, in ticks.
+    /// How far from the price an entry range may sit, in ticks: counted
+    /// from `min_gap` when that is set.
     pub max_gap: Tick,
+    /// The nearest a one-sided entry range may sit to the price, in ticks
+    /// (`entry.min_gap_ticks`): 0 is next to the price. A range placed
+    /// ahead of a move, which price has to travel to before it earns.
+    pub min_gap: Tick,
     /// Capital of the run in the value token, smallest unit.
     pub capital: U256,
     /// Share of the free capital put into a campaign, between 0 and 1.
@@ -2640,6 +2645,31 @@ impl<'a> Engine<'a> {
         look
     }
 
+    /// The one-sided ranges of `width` a look may enter, nearest first:
+    /// those on the entry side whose near edge is at least `min_gap` ticks
+    /// from the price and at most `max_gap` further.
+    fn one_sided(&self, width: Tick) -> Vec<(Tick, Tick)> {
+        let tick = self.pool.tick();
+        let from = match self.side() {
+            EntrySide::Above => tick + self.s.min_gap,
+            EntrySide::Below => tick - self.s.min_gap,
+        };
+        entry_candidates(
+            from,
+            self.pool.tick_spacing(),
+            width,
+            self.side(),
+            self.s.max_gap,
+        )
+    }
+
+    /// How far price may be from a resting one-sided range before the
+    /// range moves: as far as an entry may be placed, and at least the
+    /// range's own width past the nearest placement.
+    fn allowed_gap(&self, width: Tick) -> Tick {
+        self.s.min_gap + self.s.max_gap.max(width)
+    }
+
     /// The range to enter now. Around the price there is one, the range
     /// centred on it; with history, it must have been crossed at least
     /// `min_passes_per_day` times a day on the long lookback. One-sided,
@@ -2654,13 +2684,7 @@ impl<'a> Engine<'a> {
                 || score.passes_per_day_long >= self.s.min_passes_per_day)
                 .then_some(range);
         }
-        let candidates = entry_candidates(
-            self.pool.tick(),
-            self.pool.tick_spacing(),
-            self.width_now(now),
-            self.side(),
-            self.s.max_gap,
-        );
+        let candidates = self.one_sided(self.width_now(now));
         if self.s.place == Place::Nearest {
             return candidates.first().copied();
         }
@@ -3634,7 +3658,7 @@ impl<'a> Engine<'a> {
         let ranges = if self.s.shape == Shape::AroundPrice {
             around_price(tick, spacing, width).into_iter().collect()
         } else {
-            entry_candidates(tick, spacing, width, self.side(), self.s.max_gap)
+            self.one_sided(width)
         };
         ranges
             .into_iter()
@@ -3783,7 +3807,7 @@ impl<'a> Engine<'a> {
                     return Vec::new();
                 };
                 let own_gap = gap(self.pool.tick(), leg.lower, leg.upper, self.side());
-                let allowed = self.s.max_gap.max(leg.upper - leg.lower);
+                let allowed = self.allowed_gap(leg.upper - leg.lower);
                 let own = self.score_unlogged(leg.lower, leg.upper, now);
                 vec![
                     Measure::new(What::Gap, Some(Self::move_pct(own_gap)))
@@ -4294,7 +4318,7 @@ impl<'a> Engine<'a> {
                             && score.passes_per_day_long
                                 > own.passes_per_day_long * self.s.move_margin
                             && score.passes_per_day_long > 0.0;
-                        (own_gap > self.s.max_gap.max(leg.upper - leg.lower) || busier)
+                        (own_gap > self.allowed_gap(leg.upper - leg.lower) || busier)
                             .then_some(range)
                     }
                     _ => None,

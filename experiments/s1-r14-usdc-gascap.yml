@@ -1,0 +1,31 @@
+# R14 at S1, the gas cap (docs/PIPELINE.md; the audit's action 15, docs/AUDIT.md, 8 December 2026):
+# the setting named before the runs (a range of dollars 300 ticks below the price, 600 wide, a 14-day
+# hold, no gate and no stop; experiments/s1-r14-usdc-chain.yml) placed only while gas is at most 3 or
+# 5 gwei (entry.max_gas_gwei). $2,000 a run, gas at each block's price, April 2023 to November 2026.
+# On USDC/WETH 0.3%. 2 runs.
+#
+#   LPBOT_DATA_DIR=<a store from 2023> cargo run --release -p lpbot -- run experiments/s1-r14-usdc-gascap.yml --results-dir runs/audit
+
+experiment: s1-r14-usdc-gascap
+base: config/mainnet.yml
+mode: backtest
+window: { from: 2023-04-01, to: 2026-11-30 }
+run: { capital_usd: 2000, loss_limit_pct: 50, autonomy: auto }
+strategy: eth-zone-roundtrip
+sweep:
+  pool:
+    - "0x8ad599c3A0ff1De082011EFDDc58f1908eb6e6D8"   # USDC/WETH 0.3%
+  value_token: [USDC]
+  capital_share: [1.0]
+  signal_step: [5m]
+  entry.check_every: [5m]
+  entry.min_gas_multiple: [100]
+  patience.mode: [wait]
+  entry.place: [nearest]
+  entry.min_gap_ticks: [300]
+  entry.width_ticks: [600]
+  exit.max_hold: [14d]
+  exit.after_round_trips: [1]
+  entry.cooldown: [1d]
+  entry.reposition: [false]
+  entry.max_gas_gwei: [3, 5]

@@ -1,0 +1,32 @@
+# The audit's action 8 (docs/AUDIT.md, 8 December 2026), a pilot: random-entry twins of R1's forward
+# shapes at five rates and two seeds, to find the rates at which a twin opens as many campaigns as the
+# rule (5 to 30 a run). Not a result. On WETH/USDT 0.3%. 40 runs.
+#
+#   LPBOT_DATA_DIR=<a store from 2023> cargo run --release -p lpbot -- run experiments/r1twin-pilot-usdt.yml --results-dir runs/audit
+
+experiment: r1twin-pilot-usdt
+base: config/mainnet.yml
+mode: backtest
+window: { from: 2023-04-01, to: 2026-11-30 }
+run: { capital_usd: 2000, loss_limit_pct: 50, autonomy: auto }
+strategy: eth-zone-roundtrip
+set:
+  costs.gas: fixed
+  costs.gas_price_gwei: 0.9
+sweep:
+  pool:
+    - "0x4e68Ccd3E89f51C3074ca5072bbAC773960dFa36"   # WETH/USDT 0.3%
+  value_token: [USDT]
+  capital_share: [1.0]
+  signal_step: [5m]
+  entry.check_every: [5m]
+  entry.min_gas_multiple: [100]
+  patience.mode: [wait]
+  entry.width_ticks: [600, 1200]
+  exit.max_hold: [7d, 14d]
+  exit.after_round_trips: [1]
+  entry.cooldown: [1d]
+  entry.reposition: [false]
+  exit.max_loss_pct: [5]
+  entry.random.seed: [1, 2]
+  entry.random.rate: [0.00003, 0.0001, 0.0003, 0.0005, 0.001]

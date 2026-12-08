@@ -1,0 +1,33 @@
+# R8 at S1 (docs/PIPELINE.md; the audit's action 9, docs/AUDIT.md, 8 December 2026): R1's forward
+# region with a cap on the gas an entry may pay (entry.max_gas_gwei: none, 5, 10 and 20 gwei), at each
+# block's gas price, $2,000 a run. The cap is what the live trader enforces and the backtests never
+# had. The gas multiple (entry.min_gas_multiple: 100) already keeps a $2,000 run out above about
+# 15 gwei and a $6,000 run out above about 45. April 2023 to November 2026. On WETH/USDT 0.3%. 32 runs.
+#
+#   LPBOT_DATA_DIR=<a store from 2023> cargo run --release -p lpbot -- run experiments/s1-r8-gascap-usdt-2k.yml --results-dir runs/audit
+
+experiment: s1-r8-gascap-usdt-2k
+base: config/mainnet.yml
+mode: backtest
+window: { from: 2023-04-01, to: 2026-11-30 }
+run: { capital_usd: 2000, loss_limit_pct: 50, autonomy: auto }
+strategy: eth-zone-roundtrip
+sweep:
+  pool:
+    - "0x4e68Ccd3E89f51C3074ca5072bbAC773960dFa36"   # WETH/USDT 0.3%
+  value_token: [USDT]
+  capital_share: [1.0]
+  signal_step: [5m]
+  entry.check_every: [5m]
+  entry.min_gas_multiple: [100]
+  patience.mode: [wait]
+  entry.width_ticks: [600, 1200]
+  exit.max_hold: [7d, 14d]
+  exit.after_round_trips: [1]
+  entry.cooldown: [1d]
+  entry.reposition: [false]
+  entry.move_direction: [down]
+  entry.after_move_pct: [4, 5]
+  entry.move_window: [4h]
+  exit.max_loss_pct: [5]
+  entry.max_gas_gwei: [null, 5, 10, 20]
