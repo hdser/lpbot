@@ -660,11 +660,16 @@ fn trader<'a>(c: &Custodied, node: &'a dyn Node, journal: Journal) -> Trader<'a>
             max_swap_impact_ppm: 10_000,
             exit_max_swap_impact_ppm: 50_000,
             max_actions_per_day: 10_000,
+            exit_slippage_ppm: 3_000,
+            max_price_gap_ppm: 10_000,
+            exit_max_deviation_ppm: 30_000,
         },
         fees: fees(),
         gas_cap: 500_000_000_000,
         journal,
         actions: ActionLog::new(),
+        watch: lpbot_exec::trader::PriceWatch::default(),
+        outside: lpbot_exec::trader::Outside::default(),
     }
 }
 
@@ -785,6 +790,16 @@ fn safe_positions(node: &RpcNode<'_>, safe: Address) -> Vec<(U256, u128, u128, u
 
 fn snapshot() -> Value {
     result("evm_snapshot", json!([]))
+}
+
+/// The gas the transactions of one action used, from their receipts: what
+/// the engine's `costs.gas_units` (450,000 to open, 300,000 to close,
+/// 180,000 a swap) are to be set against.
+fn gas_used(landed: &[lpbot_exec::submit::Landed]) -> u128 {
+    landed
+        .iter()
+        .map(|l| quantity(&result("eth_getTransactionReceipt", json!([l.hash]))["gasUsed"]))
+        .sum()
 }
 
 fn revert_to(id: &Value) {
@@ -1125,6 +1140,12 @@ fn a_campaign_runs_through_the_safe_and_the_watchdog_can_only_end_a_position() {
         used,
         "WETH the mint took"
     );
+    println!(
+        "gas through the Safe: the open used {} in {} transaction(s), its approval included \
+         (the engine counts 450,000)",
+        gas_used(&acted.landed),
+        acted.landed.len()
+    );
     // Every transaction the keeper sent went to the modifier.
     for landed in &acted.landed {
         let tx = result("eth_getTransactionByHash", json!([landed.hash]));
@@ -1267,6 +1288,12 @@ fn a_campaign_runs_through_the_safe_and_the_watchdog_can_only_end_a_position() {
     assert_eq!(acted.outcome, reconcile::Outcome::Adopt(None));
     assert!(t.book().unwrap().position.is_none());
     assert_eq!(balance(USDC, c.safe), U256::ZERO, "all the USDC sold");
+    println!(
+        "gas through the Safe: the close used {} in {} transaction(s), its swap and the swap's \
+         approval included (the engine counts 300,000 and 180,000 for the swap)",
+        gas_used(&acted.landed),
+        acted.landed.len()
+    );
     assert!(
         safe_positions(&node, c.safe)
             .iter()

@@ -6,8 +6,14 @@
 //! manager's and the router's calls, with the approvals they need, batches
 //! them in one `multiSend` that the Safe makes, and wraps that in the roles
 //! module's call the keeper sends. Every amount is bounded by what the
-//! engine recorded, less the slippage tolerance, so the transaction reverts
+//! records say, less the slippage tolerance, so the transaction reverts
 //! when the pool has moved: integer maths, rounded toward the safe side.
+//!
+//! The planner bounds by the records it is given, whatever they hold. The
+//! live trader does not give it the engine's own: it gives them anchored
+//! on the chain (`lpbot_exec::trader::anchor`), and for an exit the swap's
+//! amount is then the pool's price when it is planned less the pool's
+//! fee, not the engine's rate.
 //!
 //! The Safe is the only recipient of anything. [`verify`] reads every call
 //! of a plan back and refuses one that pays anyone else or calls a contract
