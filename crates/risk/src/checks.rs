@@ -4,7 +4,10 @@
 //! chain, so each can be tested on its own. A check can only let an action
 //! through, put it off, shrink it or refuse it; none makes an action
 //! bigger. Exits pass every check that is not about whether the chain can
-//! be trusted: a position is never kept open because gas is dear.
+//! be trusted: a position is never kept open because gas is dear. The one
+//! check that holds an exit's swap is its floor ([`check_exit_price`]): a
+//! pool far from a reference that is not its own price now is not sold
+//! into, and the exit is tried again.
 
 use std::collections::{BTreeMap, VecDeque};
 
@@ -80,6 +83,58 @@ pub fn check_price(
                  ({other}), more than the {max_ticks} allowed; waiting for them to agree"
             ));
         }
+    }
+    Verdict::Allow
+}
+
+/// How many ticks a price change of `ppm` parts per million is, rounded
+/// down: a tick is a step of 0.01% in price, so 10,000 ppm (1%) is 99
+/// ticks. A threshold for the price checks, which compare ticks; nothing
+/// that decides an amount.
+pub fn ticks_of_ppm(ppm: u32) -> i32 {
+    let ticks = (f64::from(ppm) / 1e6).ln_1p() / 1.0001f64.ln();
+    // Guards the rounding of the division at an exact multiple.
+    (ticks + 1e-9).floor() as i32
+}
+
+/// The floor under an exit's swap: the pool's price against a reference
+/// that is not its own price now. The other pool of the pair when there
+/// is one (to move both, the whole market has to move), else the pool's
+/// own time-weighted price. Further than `max_ticks` from it, the swap is
+/// put off and tried again: a pool pushed away from the market is not
+/// sold into at whatever it shows. With no reference at all the floor
+/// cannot be applied and the swap passes.
+///
+/// It takes the twin alone when there is one, and not the average as
+/// well: in a real fall the pool is far below its own average while both
+/// pools agree, and that is when an exit must go through.
+pub fn check_exit_price(
+    tick: i32,
+    twap_tick: Option<i32>,
+    other_pool_tick: Option<i32>,
+    max_ticks: i32,
+) -> Verdict {
+    let (reference, name, then) = match (other_pool_tick, twap_tick) {
+        (Some(other), _) => (
+            other,
+            "the other pool of the pair",
+            "it is tried again at the next step, and goes through once the two pools agree",
+        ),
+        (None, Some(twap)) => (
+            twap,
+            "its own time-weighted tick",
+            "it is tried again at the next step, and goes through once the price has stayed \
+             where it is for about the averaging time",
+        ),
+        (None, None) => return Verdict::Allow,
+    };
+    let off = (i64::from(tick) - i64::from(reference)).abs();
+    if off > i64::from(max_ticks) {
+        return Verdict::Defer(format!(
+            "the pool's tick {tick} is {off} ticks from {name} ({reference}), more than the \
+             {max_ticks} an exit's swap is allowed (--exit-max-deviation-ppm): the exit is not \
+             sold into a pool this far from its reference; {then}"
+        ));
     }
     Verdict::Allow
 }
@@ -311,6 +366,48 @@ mod tests {
         );
         assert!(
             check_price(i32::MAX, i32::MIN, None, 20) != Verdict::Allow,
+            "no overflow"
+        );
+    }
+
+    #[test]
+    fn a_tolerance_in_parts_per_million_is_this_many_ticks() {
+        assert_eq!(ticks_of_ppm(0), 0);
+        // One tick is 100 ppm: just under it is none, at it one.
+        assert_eq!(ticks_of_ppm(99), 0);
+        assert_eq!(ticks_of_ppm(100), 1);
+        // 1.0001^99 = 1.00995, 1.0001^100 = 1.01005: 1% is 99 ticks.
+        assert_eq!(ticks_of_ppm(10_000), 99);
+        // 1.0001^295 = 1.02994, 1.0001^296 = 1.03004: 3% is 295 ticks.
+        assert_eq!(ticks_of_ppm(30_000), 295);
+        assert_eq!(ticks_of_ppm(1_000_000), 6_931, "a doubling");
+    }
+
+    #[test]
+    fn an_exits_swap_is_held_to_the_twin_pool_or_else_to_the_pools_own_average() {
+        // No reference: the floor cannot be applied.
+        assert!(check_exit_price(100, None, None, 295).allowed());
+        // The twin decides when there is one, whatever the average says: a
+        // real fall leaves the pool far under its average with both pools
+        // agreeing.
+        assert!(check_exit_price(-900, Some(0), Some(-880), 295).allowed());
+        let refused = check_exit_price(-900, Some(-890), Some(-500), 295);
+        assert!(
+            matches!(&refused, Verdict::Defer(r) if r.contains("other pool") && r.contains("400 ticks")),
+            "{refused:?}"
+        );
+        // Without a twin, the pool's own average.
+        assert!(check_exit_price(-200, Some(0), None, 295).allowed());
+        assert!(check_exit_price(-295, Some(0), None, 295).allowed());
+        let refused = check_exit_price(-296, Some(0), None, 295);
+        assert!(
+            matches!(&refused, Verdict::Defer(r) if r.contains("time-weighted") && r.contains("tried again")),
+            "{refused:?}"
+        );
+        // Above the reference counts as far as below.
+        assert!(!check_exit_price(296, Some(0), None, 295).allowed());
+        assert!(
+            !check_exit_price(i32::MAX, None, Some(i32::MIN), 295).allowed(),
             "no overflow"
         );
     }

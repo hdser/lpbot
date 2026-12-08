@@ -386,11 +386,49 @@ target/release/lpbot exit-all --reason "<why>"
 target/release/lpbot resume
 ```
 
-`pause` holds new entries; `exit-all` also asks every position to be taken out; both write `data/pause.json`, and `resume` clears it. A flag that cannot be read counts as paused. Paper mode only reports it; `lpbot live` acts on it at its next step. `lpbot live` also sets it to exit by itself when the holder's value falls through the run's loss limit (the automatic exit): its reason says so, and it stays set until `resume`.
+`pause` holds new entries; `exit-all` also asks every position to be taken out; both write `data/pause.json`, and `resume` clears it. A flag that cannot be read counts as paused. Paper mode only reports it; `lpbot live` acts on it at its next step. `lpbot live` also sets it to exit by itself in two cases, and its reason says which: when the holder's value falls through the run's loss limit (the automatic exit), and when an exit has failed five times in a row ("An exit that keeps failing", below). Either way it stays set until `resume`.
 
 ## Live mode, on a fork only for now
 
 `lpbot live <experiment> --run <id> --rpc <where transactions go> --data-rpc <the node> --test-account` follows the run as paper mode does and carries out each of the engine's new actions on the chain: on a local fork only (`anvil --fork-url http://127.0.0.1:8545 --chain-id 31337`), with Anvil's public development account standing in for the Safe. Its journal and state are in `data/live/<experiment>/`. An action a stop left open (the process killed, the machine switched off) is settled first on the next start, by the same command: what was sent is waited for or found dropped, and what the action still has to do is read from the chain, so a mint that landed is not sent again and a position half taken out is finished. If the open action belongs to a run the experiment does not have, it refuses to start and says which. With a Safe (`--safe`, `--roles`, `--role-key`, `--keeper`, `--signer`) it first checks that the roles modifier runs Roles v2.1.1, is the Safe's only module and has only plain accounts as members. It refuses every chain but a local fork (chain id 31337) until M7 (`docs/PLAN.md`).
+
+When a run starts it prints, one line each, what its exits are held to and which checks run on its pool; a check that lacks what it needs is said to be left out. Read them once: a line that says an exit's swap has NO FLOOR means neither reference below was found.
+
+| Flag | Default | What it does |
+| --- | --- | --- |
+| `--exit-slippage-ppm` | `--slippage-ppm` (3000, 0.3%) | An exit's swap must give at least the amount at the pool's price when it is sent, less the pool's fee, less this. At most `--max-slippage-ppm` |
+| `--exit-max-deviation-ppm` | 30000 (3%) | The floor: an exit's swap is put off while the pool is further than this from the pair's other pool, or with none from its own average |
+| `--max-price-gap-ppm` | 10000 (1%) | An entry is not made while the pool is further than this from its own average or from the pair's other pool |
+| `--price-average-window` | `5m` | The time the pool's own average is taken over, from its oracle. `0s` leaves it out |
+| `--twin-fees` | `500,3000` | The fee tiers the pair's other pool is looked for in; the first that is not the run's own and has at least a hundredth of its liquidity at the price. `none` leaves it out |
+| `--public-rpc` | none | A public endpoint whose head the node's is compared with before an entry; without it that check is left out |
+| `--max-head-lag-blocks` | 2 | Behind the public head by more than this, entries wait and exits go |
+| `--max-exit-failures` | 5 | Tries in a row after which the pause flag is set to exit |
+
+### An exit that keeps failing
+
+An exit (a close, a withdrawal, `exit-all`, the automatic exit) that cannot be carried out is not given up. It stays open in the journal and is tried again at every step, and nothing else of the run is sent meanwhile. Each try is a line of the log, `put off (try N in a row)`, with the reason, and a `put_off` line in `data/live/<experiment>/journal.jsonl`. A stop in the middle changes nothing: the same command goes on with the same exit.
+
+After five tries in a row `lpbot live` prints `error: exit <id> has failed 5 time(s) in a row`, sets the pause flag to exit and goes on trying. Under that flag an engine's exit gives way to the exit-all, which takes out whatever position the chain holds and sells. What to do depends on the reason:
+
+| The reason says | What it means | What to do |
+| --- | --- | --- |
+| the pool's tick is N ticks from the other pool of the pair, or from its own time-weighted tick | The floor: the pool is over 3% from its reference. The liquidity is out already; the other token is held | Usually nothing: it sells by itself once they agree. If the other pool is the one that is wrong (no trading in it), start again with `--twin-fees none` or another tier |
+| the transaction would fail, Too little received | The price moved more than the tolerance between reading it and simulating | Nothing for a few tries. If it goes on, start again with a wider `--exit-slippage-ppm` (at most `--max-slippage-ppm`) |
+| reverted | The same, on the chain: the try cost its gas | As above |
+| is still pending, or may still land | A transaction of the exit is in the mempool | Nothing: it is waited for, and nothing else is sent before it lands or is dropped |
+| gas is over the cap | The base fee is over five times `--max-gas-gwei` | Start again with a higher `--max-gas-gwei` |
+
+If it has to go now, take the position out and sell from the Safe by hand; the next step finds nothing left to do and closes the exit. `lpbot resume` clears the flag once the exit is done: until then entries are held.
+
+The fork tests of this are `crates/exec/tests/exit_bounds.rs` (as of 8 December 2026 written and not yet run: they need a fork of the node):
+
+```sh
+anvil --fork-url http://127.0.0.1:8545 --port 18569 --chain-id 31337
+LPBOT_FORK_RPC=http://127.0.0.1:18569 cargo test -p lpbot-exec --test exit_bounds -- --ignored --test-threads 1 --nocapture
+```
+
+They print the gas an open and a close used with a test account. `safe_fork.rs` prints the same through the Safe and the roles modifier, which is what the engine's `costs.gas_units` are to be set against.
 
 ## The roles policy
 

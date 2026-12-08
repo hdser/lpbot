@@ -215,6 +215,14 @@ pub fn rows(
                 row.state = "abandoned".into();
                 row.note = Some(reason.clone());
             }
+            // An exit still to do: its last try and why it failed. A later
+            // entry of the action (its read-back) says when it is done.
+            Entry::PutOff {
+                attempt, reason, ..
+            } => {
+                row.state = "put_off".into();
+                row.note = Some(format!("try {attempt}: {reason}"));
+            }
         }
     }
     Ok((rows, runs))
@@ -406,6 +414,44 @@ mod tests {
         assert_eq!(rows[0].gas_used, None);
         assert_eq!(rows[0].steps, "");
         assert_eq!(rows[0].decided_block, None);
+    }
+
+    /// An exit that was put off shows as that, with its last try and why,
+    /// until its read-back says it is done.
+    #[test]
+    fn an_exit_put_off_shows_its_last_try_until_it_is_done() {
+        let put_off = |attempt: u32, reason: &str| Entry::PutOff {
+            id: "200-1-close".into(),
+            attempt,
+            reason: reason.into(),
+        };
+        let mut entries = vec![
+            Entry::Intent {
+                id: "200-1-close".into(),
+                run: "r".into(),
+                campaign: 1,
+                action: "close".into(),
+                steps: Vec::new(),
+            },
+            put_off(1, "the transaction would fail"),
+            put_off(2, "the pool is far from the pair's other pool"),
+        ];
+        let (rows, _) = rows(&entries, "e", "j", None).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].state, "put_off");
+        assert_eq!(
+            rows[0].note.as_deref(),
+            Some("try 2: the pool is far from the pair's other pool")
+        );
+        entries.push(Entry::Reconciled {
+            id: "200-1-close".into(),
+            token_id: None,
+            liquidity: 0,
+            note: "as planned".into(),
+        });
+        let (rows, _) = super::rows(&entries, "e", "j", None).unwrap();
+        assert_eq!(rows[0].state, "reconciled");
+        assert_eq!(rows[0].note.as_deref(), Some("as planned"));
     }
 
     #[test]

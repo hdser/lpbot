@@ -104,6 +104,29 @@ pub struct Landed {
     pub sent: usize,
 }
 
+/// Why a transaction is not in, where that is not a fault of the executor
+/// or the node: it would fail on the chain's latest state, gas is over the
+/// cap, or it was sent and has not landed yet. In the first two nothing was
+/// sent and the chain is as it was. The trader tells these from every other
+/// error (`anyhow::Error::downcast_ref`): an exit they stop is put off and
+/// tried again, where any other error stops the executor.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum NotIn {
+    #[error("the transaction would fail ({0}); nothing was sent")]
+    WouldFail(String),
+    #[error("gas is over the cap ({base_gwei} gwei base fee); nothing was sent, the action waits")]
+    OverCap { base_gwei: u128 },
+    #[error(
+        "transaction {hash} (nonce {nonce}) is not in after {rounds} waits; it may still land. \
+         The journal holds every hash sent; the executor waits for it on its next start"
+    )]
+    Pending {
+        hash: String,
+        nonce: u64,
+        rounds: usize,
+    },
+}
+
 /// One transaction to send: the call, and whether it is an exit.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Order {
@@ -138,7 +161,7 @@ pub fn submit(
                 ok: false,
                 note: format!("{e:#}"),
             })?;
-            anyhow::bail!("the transaction would fail ({e:#}); nothing was sent");
+            return Err(NotIn::WouldFail(format!("{e:#}")).into());
         }
     };
     journal.append(&Entry::Simulated {
@@ -148,11 +171,8 @@ pub fn submit(
     })?;
     let nonce = node.next_nonce(order.from)?;
     let base = node.base_fee()?;
-    let mut fees = policy.first(base, order.exit).ok_or_else(|| {
-        anyhow::anyhow!(
-            "gas is over the cap ({} gwei base fee); nothing was sent, the action waits",
-            base / 1_000_000_000
-        )
+    let mut fees = policy.first(base, order.exit).ok_or(NotIn::OverCap {
+        base_gwei: base / 1_000_000_000,
     })?;
     let mut hashes = Vec::new();
     let mut sent_at = node.block_number()?;
@@ -217,11 +237,12 @@ pub fn submit(
             }
         }
     }
-    anyhow::bail!(
-        "transaction {} (nonce {nonce}) is not in after {max_rounds} waits; it may still land. \
-         The journal holds every hash sent; the executor waits for it on its next start",
-        hashes.last().map(|h| h.to_string()).unwrap_or_default()
-    )
+    Err(NotIn::Pending {
+        hash: hashes.last().map(|h| h.to_string()).unwrap_or_default(),
+        nonce,
+        rounds: max_rounds,
+    }
+    .into())
 }
 
 /// A node over JSON-RPC.
@@ -328,6 +349,10 @@ mod tests {
         include_from_tip: u128,
         sent: RefCell<Vec<(B256, u128)>>,
         landed: RefCell<Option<(B256, u64)>>,
+        /// The base fee it reports, in wei.
+        base_fee: u128,
+        /// Whether the call fails on the latest state.
+        would_fail: bool,
     }
 
     impl Mock {
@@ -337,6 +362,8 @@ mod tests {
                 include_from_tip,
                 sent: RefCell::new(Vec::new()),
                 landed: RefCell::new(None),
+                base_fee: 10_000_000_000,
+                would_fail: false,
             }
         }
 
@@ -362,7 +389,7 @@ mod tests {
             Ok(7)
         }
         fn base_fee(&self) -> anyhow::Result<u128> {
-            Ok(10_000_000_000)
+            Ok(self.base_fee)
         }
         fn block_number(&self) -> anyhow::Result<u64> {
             Ok(*self.block.borrow())
@@ -389,6 +416,9 @@ mod tests {
             Ok(if self.landed.borrow().is_some() { 8 } else { 7 })
         }
         fn estimate_gas(&self, _: Address, _: Address, _: &[u8]) -> anyhow::Result<u64> {
+            if self.would_fail {
+                anyhow::bail!("execution reverted: Too little received");
+            }
             Ok(200_000)
         }
         fn call(&self, _: Address, _: Address, _: &[u8]) -> anyhow::Result<Vec<u8>> {
@@ -523,8 +553,19 @@ mod tests {
             &mut wait,
             30,
         )
-        .unwrap_err()
-        .to_string();
+        .unwrap_err();
+        assert!(
+            matches!(
+                error.downcast_ref::<NotIn>(),
+                Some(NotIn::Pending {
+                    nonce: 7,
+                    rounds: 30,
+                    ..
+                })
+            ),
+            "{error:?}"
+        );
+        let error = error.to_string();
         assert!(error.contains("may still land"), "{error}");
         let fees: Vec<u128> = journal
             .read()
@@ -539,6 +580,78 @@ mod tests {
             .collect();
         assert!(fees.iter().all(|f| *f <= policy().cap_wei), "{fees:?}");
         assert!(fees.windows(2).all(|w| w[1] > w[0]));
+        std::fs::remove_file(journal.path()).unwrap();
+    }
+
+    /// The two ways a transaction is not sent at all are told from a fault,
+    /// so that the trader can put an exit off and try it again: the call
+    /// would fail on the latest state (journaled as the simulation), and
+    /// gas over the cap.
+    #[test]
+    fn what_would_fail_and_gas_over_the_cap_send_nothing_and_say_which() {
+        let key = lpbot_signer::Key::from_secret(&hex::decode(DEV_KEY).unwrap()).unwrap();
+        let mut sign = |tx: &Eip1559Tx| key.sign(tx).map_err(anyhow::Error::from);
+        let failing = Mock {
+            would_fail: true,
+            ..Mock::new(0)
+        };
+        let journal = Journal::new(temp("would-fail"));
+        let error = submit(
+            &failing,
+            &mut sign,
+            &order(true),
+            &policy(),
+            &journal,
+            &mut || failing.mine(),
+            5,
+        )
+        .unwrap_err();
+        assert!(
+            matches!(error.downcast_ref::<NotIn>(), Some(NotIn::WouldFail(why)) if why.contains("Too little received")),
+            "{error:?}"
+        );
+        assert!(error.to_string().contains("nothing was sent"), "{error}");
+        assert!(failing.sent.borrow().is_empty());
+        let entries = journal.read().unwrap();
+        assert!(
+            matches!(entries.as_slice(), [Entry::Simulated { ok: false, note, .. }] if note.contains("Too little received")),
+            "{entries:?}"
+        );
+        std::fs::remove_file(journal.path()).unwrap();
+
+        // A base fee over an entry's cap: nothing sent. An exit has its own
+        // ceiling and goes.
+        let dear = Mock {
+            base_fee: 50_000_000_000,
+            ..Mock::new(0)
+        };
+        let journal = Journal::new(temp("over-cap"));
+        let error = submit(
+            &dear,
+            &mut sign,
+            &order(false),
+            &policy(),
+            &journal,
+            &mut || dear.mine(),
+            5,
+        )
+        .unwrap_err();
+        assert_eq!(
+            error.downcast_ref::<NotIn>(),
+            Some(&NotIn::OverCap { base_gwei: 50 })
+        );
+        assert!(dear.sent.borrow().is_empty());
+        let landed = submit(
+            &dear,
+            &mut sign,
+            &order(true),
+            &policy(),
+            &journal,
+            &mut || dear.mine(),
+            5,
+        )
+        .unwrap();
+        assert!(landed.success);
         std::fs::remove_file(journal.path()).unwrap();
     }
 }

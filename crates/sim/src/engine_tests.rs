@@ -2914,6 +2914,60 @@ fn a_stream_fed_block_by_block_decides_exactly_as_the_replay_does() {
     }
 }
 
+/// What a live run holds against the chain: the stream's pool is the
+/// replica of the chain's events alone, whatever the engine traded on it.
+#[test]
+fn a_streams_pool_is_what_the_chains_events_alone_make_it() {
+    let (history, all) = month();
+    let s = &all[0];
+    let mut stream = Stream::start(history.snapshot.state.clone(), s).unwrap();
+    let mut replica = Pool::from_snapshot(history.snapshot.state.clone());
+    assert_eq!(
+        stream.pool_state(),
+        (
+            replica.sqrt_price_x96(),
+            replica.tick(),
+            replica.liquidity()
+        )
+    );
+    let mut moved = false;
+    for (i, event) in history.events.iter().enumerate() {
+        if event.time >= s.trade_to {
+            break;
+        }
+        stream.push(event).unwrap();
+        let before = replica.sqrt_price_x96();
+        replica
+            .apply_event(&event.event, Replay::Tolerant, &mut ())
+            .unwrap();
+        moved |= replica.sqrt_price_x96() != before;
+        if history
+            .events
+            .get(i + 1)
+            .is_none_or(|next| next.block != event.block)
+        {
+            stream.end_block().unwrap();
+        }
+        assert_eq!(
+            stream.pool_state(),
+            (
+                replica.sqrt_price_x96(),
+                replica.tick(),
+                replica.liquidity()
+            ),
+            "after the event at block {} log {}",
+            event.block,
+            event.log_index
+        );
+        assert_eq!(stream.last(), (event.time, event.block));
+    }
+    assert!(moved, "the price moved");
+    assert!(
+        !stream.steps().is_empty(),
+        "the engine traded, and its trades left the replica as the chain's events make it"
+    );
+}
+
 #[test]
 fn a_stream_stops_where_the_replay_stops_for_an_agent() {
     let (snapshot, events) = history(&THERE_AND_BACK);
