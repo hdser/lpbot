@@ -517,6 +517,8 @@ Catching up keeps several cores busy for hours on a machine that runs hot. Check
 echo 1 | sudo tee /sys/devices/system/cpu/intel_pstate/no_turbo
 ```
 
+To keep it off across restarts, install `deploy/host/lpbot-no-turbo.service` once (its opening comment has the commands).
+
 ## Switch it off on purpose
 
 ```sh

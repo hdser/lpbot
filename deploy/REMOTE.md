@@ -31,7 +31,7 @@ Everything is done over SSH. No service on the node machine is open to the netwo
   ```
 
   About 15,000 read and 5,000 write IOPS is comfortable; 10,000 and 2,500 is the floor.
-- **Heat:** look at `sensors` (package `lm-sensors`) on the idle machine. A small box with a quiet fan profile can idle above 60 °C and push the NVMe past its warning temperature under load; the drive then slows itself down. Set the BIOS fan profile to its coolest setting and check that the drive's thermal pad makes contact.
+- **Heat:** look at `sensors` (package `lm-sensors`) on the idle machine. A small box with a quiet fan profile can idle above 60 °C and push the NVMe past its warning temperature under load; the drive then slows itself down. Set the BIOS fan profile to its coolest setting and check that the drive's thermal pad makes contact. If the CPU itself runs hot (the owner's box sits at 90 to 100 °C with turbo on), turn turbo off for good with `deploy/host/lpbot-no-turbo.service`: its opening comment has the three commands.
 - **Memory:** 32 GB is comfortable. 16 GB is the floor.
 - **Network:** a wired connection. The first download is about 2 TB.
 - **Power:** set the BIOS to power on after a power loss, so the machine comes back by itself. A short press of the power button switches Ubuntu off in an orderly way, which on a box within reach can happen by accident and ends every job that was running. To make a short press do nothing:

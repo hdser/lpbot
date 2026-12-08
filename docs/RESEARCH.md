@@ -2,6 +2,18 @@
 
 What backtests on real history have shown, newest first. Each entry names the experiment files, so every figure can be rerun: `cargo run --release -p lpbot -- run <file>`, then `lpbot load-results` to see the runs in Grafana. All results here are in-sample unless an entry says otherwise.
 
+## 8 December 2026: the audit, and corrections to this log
+
+The first full audit of the strategies is in `docs/AUDIT.md`: the forward results to 8 December, the evidence behind each family, twelve findings and an action plan. It found the statements below wrong, or stronger than their evidence. The entries are left as they were written; read them with these.
+
+- **"Next to the price"** (the entries of 20 and 27 November and of 1 to 4 December, for the anchored, regime, R1 and R5 runs). Every one of those runs used the default placement, `entry.place: zone`: the range crossed most over 90 days among those crossed within the last 7. Right next to the price is `entry.place: nearest`, and on R1 it lost in all 16 runs (4 December).
+- **R1's random twins** (2 December, later): "2 of the 50 random sets did as well", read as about one in twenty-five. Thirty of those 50 sets trade two to eight times as often as R1 and were already known to lose more. Among the 20 sets at R1's own number of campaigns, 2 did as well: one in ten, as the entry of 2 December first said. The best random set made +43.2% against the setting's +24.6%.
+- **"The one family that held up"** (20 November, the fast-move entry). Three of its four chosen settings were below zero in the second half (+1.6%, −3.3%, −0.7% and −1.5%), and the four were the best of 96 in sample.
+- **"Forward since 1 November"** for the regime files. They were committed on 27 November, so 1 to 27 November is a replay of days already past.
+- **R18's "plateau at holds of one and two weeks"** (1 December, late). Among the 48 neighbours, 14-day holds averaged +28.1%, 7-day holds +7.0% and 30-day holds −1.0%; at 14 days, 450 and 600 ticks averaged about +40% and 900 and 1,200 ticks about +16%. It is a ridge at 14 days and the two narrower widths; the median of all 48 is +8.5%.
+- **"Pools it was not chosen on"** (R1 and R18 at S3). They share ETH's price path with the pools the setting was chosen on, so they are not an independent test.
+- **"Three blocks of latency"** (every S3). The engine fills an action on the pool's state before the first event of its due block. With no pool event in between, the fill is the decision price at one block or at three, so those rows test little (`docs/AUDIT.md`, F7).
+
 ## 4 December 2026, later: R2, R1's trend exit, at S1
 
 **The question.** R2 (`docs/PIPELINE.md`): does R1 do better with a way out when the trend turns? The trend exit (`exit.trend_min_pct`) closes a campaign once ETH's change over `regime.trend_window` has fallen below a threshold. In the regime family's runs without a gate, the 5% stops made 78% of the losses.
