@@ -70,6 +70,7 @@ strategies:
       max_vol_to_width: null         # enter only while the day's volatility is at most this many range widths
       max_daily_vol_pct: null        # enter only while the day's volatility is at most this, in percent
       min_gas_multiple: null         # an entry must put in this many times the gas of its open, close and swap
+      # max_gas_gwei: (optional)     # the gas cap on entries, in gwei: no entry, flip or move to another range is decided at a block whose gas price (base fee plus priority fee, or the fixed price) is above it, and the next look tries again; closes and stops are never held. Set it to risk.max_gas_gwei (`lpbot live --max-gas-gwei`, 30), so a backtest waits as the live trader would. Optional like the settings below: kept out of this file so runs keep their identity; set it in a sweep (`entry.max_gas_gwei: [30]`)
       after_move_pct: null           # enter only after price moved this many percent within move_window: a fast move up or down
       move_window: 4h
       move_direction: any            # any | up | down, as the volatile token's dollar price
@@ -132,8 +133,10 @@ calibration:
   pinned: {}
 
 sim:                                 # backtest and paper runs
-  latency_blocks: 1                  # blocks between a decision and its fill; at least 1
+  latency_blocks: 1                  # blocks between a decision and its fill; at least 1. The fill lands in the first block with an event of the pool that many blocks later or more
   series_every: 1h                   # spacing of the rows in the series table
+  # Optional, read with a default when left out; it stays out of this file so that runs which do not set it keep their identity. Set it in an experiment's `set` block (`sim.fill: block_end`).
+  # fill: (optional)                 # on which state of the pool the action is filled in the block it lands in: block_start (before that block's events, the default: with no event of the pool since the decision, the very price it was decided at) | block_end (after them: the price the block ended at, as a transaction behind the block's swaps gets)
 
 costs:                               # what the simulator charges
   gas: chain                         # chain: each block's base fee plus priority fee, stored by `lpbot gas-history`; fixed: gas_price_gwei on every block

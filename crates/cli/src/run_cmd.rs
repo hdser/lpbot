@@ -20,8 +20,9 @@ use lpbot_data::store::EventStore;
 use lpbot_risk::LossLimit;
 use lpbot_sim::agent::{AgentAction, AgentDecision, AgentPlan};
 use lpbot_sim::engine::{
-    self, decision_scores, Dollar, FollowSpan, GasModel, MoveDirection, Output, Place, Policy,
-    RandomEntry, Regime, RoutePool, Settings, Shape, Token, UsdReference, DEFAULT_SIGNAL_STEP,
+    self, decision_scores, Dollar, Fill, FollowSpan, GasModel, MoveDirection, Output, Place,
+    Policy, RandomEntry, Regime, RoutePool, Settings, Shape, Token, UsdReference,
+    DEFAULT_SIGNAL_STEP,
 };
 use lpbot_sim::tables::{write_run, PoolRankRow, RunInfo};
 use lpbot_strategy::adaptive::{AdaptiveParams, Conditioning};
@@ -503,6 +504,42 @@ pub fn gas_from_chain(config: &Config) -> Result<bool> {
             "costs.gas is `{other}`; set it to `chain` (each block's price, stored by `lpbot \
              gas-history`) or `fixed` (costs.gas_price_gwei on every block)"
         ),
+    }
+}
+
+/// The gas cap on entries, in gwei (`entry.max_gas_gwei`): left out or
+/// null for none. Anything that is not a number above 0 is refused, since a
+/// cap read as no cap would let a run in where it was told to wait.
+pub fn max_gas_gwei(strategy: &StrategyConfig) -> Result<Option<f64>> {
+    match lookup(&strategy.extra, &["entry", "max_gas_gwei"]) {
+        None | Some(Value::Null) => Ok(None),
+        Some(value) => value
+            .as_f64()
+            .filter(|gwei| gwei.is_finite() && *gwei > 0.0)
+            .map(Some)
+            .ok_or_else(|| {
+                anyhow!(
+                    "entry.max_gas_gwei must be a number of gwei above 0, such as 30 (the most \
+                     the gas price, base fee and priority fee, may be for an entry), or left \
+                     out for no cap"
+                )
+            }),
+    }
+}
+
+/// Which state of the pool an action is filled on in the block it lands in
+/// (`sim.fill`): `block_start`, before that block's events (the default
+/// when left out or null), or `block_end`, after them.
+pub fn fill(config: &Config) -> Result<Fill> {
+    match lookup(&config.extra, &["sim", "fill"]) {
+        None | Some(Value::Null) => Ok(Fill::BlockStart),
+        Some(value) => value.as_str().and_then(Fill::from_name).ok_or_else(|| {
+            anyhow!(
+                "sim.fill must be block_start (an action is filled before the events of the \
+                 block it lands in, the default) or block_end (after them, at the price the \
+                 block ended at)"
+            )
+        }),
     }
 }
 
@@ -1207,6 +1244,7 @@ fn settings(
         decide_every: duration(&strategy.patience.extra, &["decide_every"], 3_600)?,
         check_every: duration(&strategy.extra, &["entry", "check_every"], 3_600)?,
         latency_blocks: number(&config.extra, &["sim", "latency_blocks"]).map_or(1, |v| v as u64),
+        fill: fill(config)?,
         lookbacks: lookbacks(strategy)?,
         signal_step: duration(&strategy.extra, &["signal_step"], DEFAULT_SIGNAL_STEP)?,
         vol_window: duration(&strategy.extra, &["entry", "vol_window"], DAY)?,
@@ -1217,6 +1255,7 @@ fn settings(
         max_daily_vol_ticks: number(&strategy.extra, &["entry", "max_daily_vol_pct"])
             .map(|pct| (1.0 + pct / 100.0).ln() / 1.0001f64.ln()),
         min_gas_multiple: number(&strategy.extra, &["entry", "min_gas_multiple"]),
+        max_gas_gwei: max_gas_gwei(strategy)?,
         max_seconds_beyond: optional_duration(&strategy.patience.extra, &["max_wait"])?,
         exit_vol_to_width: number(&strategy.extra, &["exit", "max_vol_to_width"]),
         recenter_after: optional_wait(&strategy.extra, &["exit", "recenter_after"])?,
@@ -3307,6 +3346,110 @@ pub(crate) mod tests {
         );
         assert!(gas_from_chain(&config).is_err());
         assert!(priority_fee(&config).is_err());
+    }
+
+    #[test]
+    fn the_gas_cap_on_entries_is_a_number_of_gwei_or_left_out() {
+        assert_eq!(max_gas_gwei(&strategy(BASE)).unwrap(), None);
+        let with = |entry: &str| strategy(&format!("{BASE}entry: {entry}\n"));
+        assert_eq!(max_gas_gwei(&with("{ max_gas_gwei: null }")).unwrap(), None);
+        assert_eq!(
+            max_gas_gwei(&with("{ max_gas_gwei: 30 }")).unwrap(),
+            Some(30.0)
+        );
+        assert_eq!(
+            max_gas_gwei(&with("{ max_gas_gwei: 0.5 }")).unwrap(),
+            Some(0.5)
+        );
+        // A cap that cannot be read is refused, never taken for no cap.
+        for bad in ["30 gwei", "0", "-1", "true", "[30]"] {
+            let refused = max_gas_gwei(&with(&format!("{{ max_gas_gwei: {bad} }}")))
+                .unwrap_err()
+                .to_string();
+            assert!(refused.contains("entry.max_gas_gwei"), "{bad}: {refused}");
+        }
+
+        // Swept in an experiment, it reaches the engine; left out, it is
+        // off, as in every run before it existed.
+        let (root, runs, _) = demo("gas-cap", 11);
+        let lake = root.join("lake");
+        let mut caches = Caches::default();
+        let plain = setup(&runs[1], &lake, "ethereum", &mut caches, "backtest").unwrap();
+        assert_eq!(plain.settings.max_gas_gwei, None);
+        let mut capped = runs[1].clone();
+        let entry = capped.config.strategies[0]
+            .extra
+            .get_mut("entry")
+            .and_then(Value::as_mapping_mut)
+            .unwrap();
+        entry.insert("max_gas_gwei".into(), Value::from(30));
+        let ready = setup(&capped, &lake, "ethereum", &mut caches, "backtest").unwrap();
+        assert_eq!(ready.settings.max_gas_gwei, Some(30.0));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A run of the demo experiment with one `sim` setting set, as an
+    /// experiment's `set` block sets it.
+    pub(crate) fn with_sim(run: &ResolvedRun, key: &str, value: Value) -> ResolvedRun {
+        let mut run = run.clone();
+        let sim = run
+            .config
+            .extra
+            .get_mut("sim")
+            .and_then(Value::as_mapping_mut)
+            .unwrap();
+        sim.insert(key.into(), value);
+        run
+    }
+
+    #[test]
+    fn an_action_is_filled_before_its_blocks_events_unless_the_run_says_after() {
+        // The base config leaves the setting out: every run that does not
+        // set it is filled as runs always were.
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../config/mainnet.yml");
+        let mut config = crate::chain_cmd::load_base_config(&path).unwrap();
+        assert!(lookup(&config.extra, &["sim", "fill"]).is_none());
+        assert_eq!(fill(&config).unwrap(), Fill::BlockStart);
+        let sim = |yaml: &str| serde_yaml::from_str::<Value>(yaml).unwrap();
+        for (yaml, wanted) in [
+            ("{ fill: block_start }", Fill::BlockStart),
+            ("{ fill: block_end }", Fill::BlockEnd),
+            ("{ fill: null }", Fill::BlockStart),
+        ] {
+            config.extra.insert("sim".into(), sim(yaml));
+            assert_eq!(fill(&config).unwrap(), wanted, "{yaml}");
+        }
+        for yaml in ["{ fill: end }", "{ fill: 1 }", "{ fill: true }"] {
+            config.extra.insert("sim".into(), sim(yaml));
+            let refused = fill(&config).unwrap_err().to_string();
+            assert!(
+                refused.contains("block_start") && refused.contains("block_end"),
+                "{refused}"
+            );
+        }
+
+        // An experiment sets it with `set`, and it reaches the engine: the
+        // demo run trades the same blocks to another result.
+        let (root, runs, _) = demo("fill", 11);
+        let lake = root.join("lake");
+        let mut caches = Caches::default();
+        let plain = setup(&runs[1], &lake, "ethereum", &mut caches, "backtest").unwrap();
+        assert_eq!(plain.settings.fill, Fill::BlockStart);
+        let after = with_sim(&runs[1], "fill", Value::String("block_end".into()));
+        let ready = setup(&after, &lake, "ethereum", &mut caches, "backtest").unwrap();
+        assert_eq!(ready.settings.fill, Fill::BlockEnd);
+        let result = |ready: &RunSetup| {
+            engine::run(
+                ready.history.snapshot.state.clone(),
+                &ready.history.events,
+                &ready.settings,
+            )
+            .unwrap()
+        };
+        let (before, behind) = (result(&plain), result(&ready));
+        assert!(!before.steps.is_empty() && !behind.steps.is_empty());
+        assert_ne!(before.steps, behind.steps);
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

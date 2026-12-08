@@ -17,6 +17,7 @@ pub mod plan_tables;
 pub mod supervisor_db;
 pub mod supervisor_tables;
 pub mod tables;
+pub mod trace;
 
 pub use live_tables::LIVE_TABLES;
 
