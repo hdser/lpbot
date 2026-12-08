@@ -267,7 +267,9 @@ pub fn next_look_due(decisions: &[AgentDecision], start: u64) -> u64 {
 
 /// A run's history and settings, read once, to be replayed: what `lpbot
 /// agent next` replays at every step, and what `lpbot agent evaluate` runs
-/// every alternative on, each with a plan of its own.
+/// every alternative on, each with a plan of its own. Once it exists
+/// nothing more is read from the store: a replay works on what is in
+/// memory, so the store's lock is needed only while it is made.
 pub struct Prepared {
     pub run_id: String,
     pub pool_name: String,
@@ -276,7 +278,17 @@ pub struct Prepared {
     pub open: bool,
     /// The newest stored event the history holds, as block and time.
     pub newest: Option<(u64, u64)>,
-    history: History,
+    history: Arc<History>,
+}
+
+/// What the runs of one command share while they are prepared: a panel's
+/// agents trade the same pool over the same window, so its history and its
+/// gas prices are read once for all of them.
+#[derive(Default)]
+pub struct PreparedCache {
+    histories: HashMap<(Address, Day, Day, u32), Arc<History>>,
+    fees: FeeCache,
+    shared: Shared,
 }
 
 impl Prepared {
@@ -296,6 +308,11 @@ impl Prepared {
         &self.history.events
     }
 
+    /// The pool's stored state the history starts from.
+    pub fn snapshot(&self) -> &StoredSnapshot {
+        &self.history.snapshot
+    }
+
     /// The time of a block of the history, if it has events in it.
     pub fn block_time(&self, block: u64) -> Option<u64> {
         let events = &self.history.events;
@@ -306,6 +323,17 @@ impl Prepared {
 
 /// Reads a run's history and works out its settings, without running it.
 pub fn prepare_one(run: &ResolvedRun, root: &Path, chain: &str) -> Result<Prepared> {
+    prepare_with(run, root, chain, &mut PreparedCache::default())
+}
+
+/// [`prepare_one`] for one of several runs: what `cache` already holds for
+/// the same pool and window is not read again.
+pub fn prepare_with(
+    run: &ResolvedRun,
+    root: &Path,
+    chain: &str,
+    cache: &mut PreparedCache,
+) -> Result<Prepared> {
     let config = &run.config;
     let strategy = config
         .strategies
@@ -324,7 +352,13 @@ pub fn prepare_one(run: &ResolvedRun, root: &Path, chain: &str) -> Result<Prepar
         None => stored_end(root, chain, pool)?,
     };
     let longest = history_days(strategy)?;
-    let history = load_history(root, chain, pool, from, to, longest)?;
+    let history = match cache.histories.entry((pool, from, to, longest)) {
+        Entry::Occupied(entry) => Arc::clone(entry.get()),
+        Entry::Vacant(entry) => {
+            let loaded = load_history(root, chain, pool, from, to, longest)?;
+            Arc::clone(entry.insert(Arc::new(loaded)))
+        }
+    };
     let (mut settings, pool_name, _) = run_settings(
         run,
         strategy,
@@ -334,7 +368,7 @@ pub fn prepare_one(run: &ResolvedRun, root: &Path, chain: &str) -> Result<Prepar
         (root, chain),
         (from, to, longest),
         "agent",
-        &mut Shared::default(),
+        &mut cache.shared,
     )?;
     settings.agent_forward = end.is_none();
     settings.block_fees = block_fees(
@@ -344,7 +378,7 @@ pub fn prepare_one(run: &ResolvedRun, root: &Path, chain: &str) -> Result<Prepar
         &history.events,
         &settings,
         from,
-        &mut FeeCache::new(),
+        &mut cache.fees,
     )?;
     let newest = history.events.last().map(|e| (e.block, e.time));
     Ok(Prepared {
@@ -1320,9 +1354,34 @@ pub(crate) fn window(config: &Config) -> Result<(Day, Day)> {
 
 /// Runs every run of an experiment and writes its tables under `results`.
 pub fn run(runs: &[ResolvedRun], root: &Path, results: &Path, chain: &str) -> Result<()> {
+    run_with(runs, root, results, chain, || {})
+}
+
+/// [`run`], telling the caller when the store has been read. Every run's
+/// history and settings are read first; then `read` is called, and from
+/// there on nothing is read from the store: the replays and the tables work
+/// on what is in memory. `lpbot run` releases the store's lock in `read`, so
+/// a paper run or an agent's look waits for the reading only, not for the
+/// replays.
+pub fn run_with(
+    runs: &[ResolvedRun],
+    root: &Path,
+    results: &Path,
+    chain: &str,
+    read: impl FnOnce(),
+) -> Result<()> {
     // A history depends on the pool, the window and how far back the run
     // looks; a pool on what `pool_key` holds. Runs share what they agree on.
     let mut caches = Caches::default();
+    let mut setups = Vec::with_capacity(runs.len());
+    for run in runs {
+        if run.config.mode != Mode::Backtest {
+            bail!("only `mode: backtest` runs so far; paper and live runs are not built yet");
+        }
+        setups.push(setup(run, root, chain, &mut caches, "backtest")?);
+    }
+    drop(caches);
+    read();
     let mut done = 0;
 
     println!(
@@ -1340,11 +1399,9 @@ pub fn run(runs: &[ResolvedRun], root: &Path, results: &Path, chain: &str) -> Re
         "passes",
         "max dd"
     );
-    for run in runs {
-        let config = &run.config;
-        if config.mode != Mode::Backtest {
-            bail!("only `mode: backtest` runs so far; paper and live runs are not built yet");
-        }
+    for (run, ready) in runs.iter().zip(setups) {
+        // Each run's settings go as soon as it is written; its history
+        // once the last run on it is.
         let RunSetup {
             history,
             settings,
@@ -1353,7 +1410,7 @@ pub fn run(runs: &[ResolvedRun], root: &Path, results: &Path, chain: &str) -> Re
             pool_name,
             strategy,
             ..
-        } = setup(run, root, chain, &mut caches, "backtest")?;
+        } = ready;
         let policy_text = info.patience.clone();
         let out = engine::run(history.snapshot.state.clone(), &history.events, &settings)
             .with_context(|| format!("run {} failed", run.run_id))?;
@@ -2708,6 +2765,71 @@ pub(crate) mod tests {
                 && error.contains("lpbot backfill --from 2025-12-25"),
             "{error}"
         );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn runs_prepared_together_share_the_history_and_the_gas_they_agree_on() {
+        let (root, runs, _) = demo("prepared-together", 10);
+        let lake = root.join("lake");
+        let mut cache = PreparedCache::default();
+        let a = prepare_with(&runs[0], &lake, "ethereum", &mut cache).unwrap();
+        let b = prepare_with(&runs[1], &lake, "ethereum", &mut cache).unwrap();
+        assert_ne!(a.run_id, b.run_id);
+        assert!(Arc::ptr_eq(&a.history, &b.history), "read once for both");
+        let fees = |p: &Prepared| p.settings.block_fees.clone().expect("the demo stores gas");
+        assert!(Arc::ptr_eq(&fees(&a), &fees(&b)));
+
+        // Prepared alone, a run reads its own, and it is the same run.
+        let alone = prepare_one(&runs[1], &lake, "ethereum").unwrap();
+        assert!(!Arc::ptr_eq(&alone.history, &b.history));
+        assert_eq!(alone.settings, b.settings);
+        assert_eq!(alone.snapshot(), b.snapshot());
+        assert_eq!(alone.events(), b.events());
+        assert_eq!(
+            alone.replay(&alone.settings).unwrap().summary,
+            b.replay(&b.settings).unwrap().summary
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn every_history_is_read_before_the_first_run_is_replayed_and_nothing_after() {
+        let (root, runs, _) = demo("read-first", 12);
+        let runs = &runs[..3];
+        let lake = root.join("lake");
+        let (plain, early) = (root.join("plain"), root.join("early"));
+        run(runs, &lake, &plain, "ethereum").unwrap();
+
+        // What `lpbot run` releases the store's lock in: no run is written
+        // yet, and the store can go without the runs noticing.
+        let mut told = 0;
+        run_with(runs, &lake, &early, "ethereum", || {
+            told += 1;
+            assert!(
+                !early.exists(),
+                "a run was written before the store was read"
+            );
+            std::fs::remove_dir_all(&lake).unwrap();
+        })
+        .unwrap();
+        assert_eq!(told, 1);
+        for resolved in runs {
+            assert_eq!(
+                tables(&early, &resolved.run_id),
+                tables(&plain, &resolved.run_id),
+                "{}",
+                resolved.run_id
+            );
+        }
+
+        // A run that cannot be read stops the command before any replay,
+        // and the caller is not told the store was read.
+        let gone = run_with(runs, &lake, &root.join("none"), "ethereum", || {
+            panic!("told the store was read when it could not be")
+        });
+        assert!(gone.is_err());
+        assert!(!root.join("none").exists());
         let _ = std::fs::remove_dir_all(&root);
     }
 

@@ -10,6 +10,7 @@
 //! backtest, the load and the calibration). `watch-pools` keeps the live
 //! tables current from the node, block by block.
 
+mod agent_basis;
 mod agent_board;
 mod agent_brief;
 mod agent_cmd;
@@ -772,6 +773,12 @@ struct EvaluateArgs {
     /// Replays run at the same time; all cores by default.
     #[arg(long)]
     jobs: Option<usize>,
+    /// Replay every score. Without it a stored score is kept when what it
+    /// was computed from is unchanged (this build of lpbot, the run's
+    /// settings, the decisions up to it and the history up to the last
+    /// block it read), and the file written is the same either way.
+    #[arg(long)]
+    full: bool,
 }
 
 #[derive(Args)]
@@ -1181,15 +1188,26 @@ fn real_main() -> Result<()> {
         Command::RunnerJob { spec } => agent_runner::job(&spec),
         Command::RunnerModelJob { spec } => agent_runner::model_job(&spec),
         Command::Run(args) => {
-            let _operations = agent_lock::lake(&backfill_cmd::data_dir(args.data_dir.as_deref()))?;
+            let operations = agent_lock::lake(&backfill_cmd::data_dir(args.data_dir.as_deref()))?;
+            let held = std::time::Instant::now();
             let runs = resolve(&args.experiment)?;
             print_runs(&runs, args.experiment.show_config);
             println!();
-            run_cmd::run(
+            // The store's lock is held while the histories are read, not
+            // while the runs are replayed and written.
+            run_cmd::run_with(
                 &runs,
                 &backfill_cmd::data_dir(args.data_dir.as_deref()),
                 &args.results_dir,
                 &args.chain,
+                move || {
+                    drop(operations);
+                    println!(
+                        "The stored history was read in {:.1} s, under the store's lock; the \
+                         replays that follow do not hold it.",
+                        held.elapsed().as_secs_f64()
+                    );
+                },
             )
         }
         Command::Paper(args) => {
@@ -1841,28 +1859,30 @@ fn real_main() -> Result<()> {
                 return Ok(());
             }
             if let AgentCommand::Evaluate(e) = &command {
-                let _operations = agent_lock::lake(&root)?;
-                let horizons = agent_eval::parse_horizons(&e.horizons)?;
-                let jobs = e.jobs.unwrap_or_else(|| {
-                    std::thread::available_parallelism().map_or(4, std::num::NonZeroUsize::get)
-                });
+                let scoring = agent_eval::Scoring {
+                    horizons: agent_eval::parse_horizons(&e.horizons)?,
+                    jobs: e.jobs.unwrap_or_else(|| {
+                        std::thread::available_parallelism().map_or(4, std::num::NonZeroUsize::get)
+                    }),
+                    full: e.full,
+                };
                 let chosen: Vec<&ResolvedRun> = if args.run.is_some() || args.agent.is_some() {
                     vec![pick_run(&runs, args.run, args.agent.as_deref())?]
                 } else {
                     runs.iter().collect()
                 };
-                let mut reports = Vec::new();
-                for run in chosen {
-                    let Some(who) = agent_log::identity(&run.config.strategies[0])? else {
-                        continue;
-                    };
-                    let report =
-                        agent_eval::evaluate(run, &who, &root, &args.chain, &horizons, jobs)?;
-                    print!("{}", report.describe());
-                    reports.push(report);
-                }
-                if reports.is_empty() {
+                // The store's lock is held in here and nowhere after it:
+                // the replays work on what was read.
+                let loads = agent_eval::load(&chosen, &root, &args.chain)?;
+                if loads.agents.is_empty() {
                     bail!("no run of the experiment is decided by an agent (agent.decisions)");
+                }
+                print!("{}", loads.describe());
+                let mut reports = Vec::new();
+                for loaded in loads.agents {
+                    let report = agent_eval::score(&loaded, &args.chain, &scoring)?;
+                    print!("{}{}", report.describe(), report.work());
+                    reports.push(report);
                 }
                 if reports.len() > 1 {
                     println!();

@@ -71,6 +71,9 @@ fn verify_owner(owner: Option<&Value>, token: Option<&str>) -> Result<()> {
 }
 
 /// Both catch-up writers and history/scoring readers cooperate on this lock.
+/// A paper run takes it at every step, so a reader holds it only while it
+/// reads the store and releases it before it replays (`agent_eval::load`,
+/// `run_cmd::run_with`): a live run is blind for as long as it is held.
 pub fn lake(root: &Path) -> Result<File> {
     exclusive(&root.join(".lpbot-operations.lock"), false)
 }
