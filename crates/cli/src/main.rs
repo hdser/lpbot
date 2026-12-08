@@ -34,6 +34,7 @@ mod load_looks_cmd;
 mod lp_positions_cmd;
 mod paper_cmd;
 mod pool_stats_cmd;
+mod position_outcomes_cmd;
 mod rank_cmd;
 mod run_cmd;
 mod select_cmd;
@@ -130,6 +131,11 @@ enum Command {
     /// node's position manager records, one row per stretch with liquidity
     /// in place: what a backtest can follow (`strategy.follow`).
     LpPositions(LpPositionsCli),
+    /// What became of every position on the stored pools: one row per
+    /// position emptied, with what it put in, took out and collected at
+    /// the price of each block, against holding its deposit. Files for
+    /// study, written as Parquet; nothing loads them into the database.
+    PositionOutcomes(PositionOutcomesArgs),
     /// Store each block's base fee and median priority fee from the node's
     /// fee history, so backtests charge gas at the price of the block an
     /// action lands in.
@@ -548,6 +554,41 @@ struct PoolStatsArgs {
     /// Folder the pool tables are written to, beside the run tables.
     #[arg(long, default_value = "runs")]
     results_dir: PathBuf,
+}
+
+#[derive(Args)]
+struct PositionOutcomesArgs {
+    #[command(flatten)]
+    chain: ChainArgs,
+    /// Pool to follow, by address; repeat for several. Default: every
+    /// stored pool.
+    #[arg(long = "pool")]
+    pools: Vec<String>,
+    /// Data folder with the stored history. Defaults to LPBOT_DATA_DIR,
+    /// then data/lake.
+    #[arg(long)]
+    data_dir: Option<PathBuf>,
+    /// Folder the files go to, under `position_outcomes/`. Files of an
+    /// earlier run there are replaced.
+    #[arg(long, default_value = "data/research")]
+    out: PathBuf,
+    /// Start at the newest stored snapshot on or before this day, as
+    /// YYYY-MM-DD. Default: the earliest snapshot.
+    #[arg(long)]
+    from: Option<String>,
+    /// The last day to replay, as YYYY-MM-DD. Default: the last day every
+    /// pool has stored.
+    #[arg(long)]
+    to: Option<String>,
+    /// Do not ask a node. The position manager's days must be stored
+    /// already, and a position first met in a range others hold is not
+    /// counted as followed whole.
+    #[arg(long)]
+    offline: bool,
+    /// Connections to the node at once, for reading positions and the
+    /// position manager's days.
+    #[arg(long, default_value_t = 4)]
+    threads: usize,
 }
 
 #[derive(Args)]
@@ -1868,6 +1909,47 @@ fn real_main() -> Result<()> {
                 },
             )?;
             println!("{written} stretch(es) written to {}", args.out.display());
+            Ok(())
+        }
+        Command::PositionOutcomes(args) => {
+            let config = chain_cmd::load_base_config(&args.chain.config)?;
+            let node = if args.offline {
+                None
+            } else {
+                Some(chain_cmd::connect_to(
+                    &config,
+                    &args.chain.chain,
+                    args.chain.rpc.as_deref(),
+                )?)
+            };
+            let pools = args
+                .pools
+                .iter()
+                .map(|p| chain_cmd::checked_address("pool", p))
+                .collect::<Result<Vec<_>>>()?;
+            let day = |text: &Option<String>, flag: &str| {
+                text.as_deref()
+                    .map(|text| {
+                        text.parse::<lpbot_data::day::Day>()
+                            .map_err(|e| anyhow::anyhow!("--{flag} {text}: {e}"))
+                    })
+                    .transpose()
+            };
+            let lake = backfill_cmd::data_dir(args.data_dir.as_deref());
+            let summary = position_outcomes_cmd::run(
+                &config,
+                &args.chain.chain,
+                node.as_ref(),
+                &position_outcomes_cmd::OutcomesArgs {
+                    lake: &lake,
+                    out: &args.out,
+                    pools: &pools,
+                    from: day(&args.from, "from")?,
+                    to: day(&args.to, "to")?,
+                    threads: args.threads.max(1),
+                },
+            )?;
+            print!("{}", position_outcomes_cmd::render(&summary, &args.out));
             Ok(())
         }
         Command::GasHistory(args) => {

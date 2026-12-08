@@ -134,11 +134,11 @@ impl Pricing {
         })
     }
 
-    fn quote(&self, pool: Address) -> &Quote {
+    pub(crate) fn quote(&self, pool: Address) -> &Quote {
         &self.quotes[&pool]
     }
 
-    fn label(&self, pool: Address) -> &PoolLabel {
+    pub(crate) fn label(&self, pool: Address) -> &PoolLabel {
         &self.labels[&pool]
     }
 
@@ -854,7 +854,7 @@ impl Writer {
 // --- starting -----------------------------------------------------------------
 
 /// The pools to follow, each with the snapshot its replay starts from.
-fn plan(
+pub(crate) fn plan(
     lake: &Path,
     chain: &str,
     asked: &[Address],
@@ -890,7 +890,11 @@ fn plan(
 
 /// The last day every pool has stored complete, with every day from its
 /// snapshot on.
-fn last_common_day(lake: &Path, chain: &str, snapshots: &[StoredSnapshot]) -> Result<Day> {
+pub(crate) fn last_common_day(
+    lake: &Path,
+    chain: &str,
+    snapshots: &[StoredSnapshot],
+) -> Result<Day> {
     let events = EventStore::new(lake);
     let mut last: Option<Day> = None;
     for snapshot in snapshots {
@@ -917,6 +921,50 @@ fn last_common_day(lake: &Path, chain: &str, snapshots: &[StoredSnapshot]) -> Re
     last.ok_or_else(|| anyhow!("no pools to follow"))
 }
 
+/// Fetches the position manager's logs from the node for the days from
+/// `missing` to `to` that are not stored yet, and stores them.
+pub(crate) fn store_manager(
+    chain: &Chain,
+    lake: &Path,
+    missing: Day,
+    to: Day,
+    threads: usize,
+) -> Result<()> {
+    let head = safe_head(&chain.client)?;
+    let node = NodeSource {
+        client: &chain.client,
+        head_margin: HEAD_MARGIN,
+        log_chunk: 10_000,
+    };
+    let source = AtHead {
+        source: &node,
+        block: head.block,
+        time: head.time,
+        final_block: None,
+    };
+    println!("storing the position manager's logs from {missing} to {to}");
+    let started = Instant::now();
+    let report = store_manager_days(
+        &source,
+        lake,
+        &chain.name,
+        missing,
+        to,
+        threads,
+        |day, n| {
+            if day.0 % 10 == 0 {
+                println!("  {day}: {n} logs ({:.0?} so far)", started.elapsed());
+            }
+        },
+    )?;
+    println!(
+        "  {} day(s) stored, {} already there",
+        report.written.len(),
+        report.skipped
+    );
+    Ok(())
+}
+
 /// Replays the stored history into a state at its last stored day.
 fn rebuild(
     config: &Config,
@@ -934,38 +982,7 @@ fn rebuild(
 
     // The position manager's days, where missing.
     if let Some(missing) = first_missing_day(args.lake, &chain.name, first, to) {
-        let head = safe_head(&chain.client)?;
-        let node = NodeSource {
-            client: &chain.client,
-            head_margin: HEAD_MARGIN,
-            log_chunk: 10_000,
-        };
-        let source = AtHead {
-            source: &node,
-            block: head.block,
-            time: head.time,
-            final_block: None,
-        };
-        println!("storing the position manager's logs from {missing} to {to}");
-        let started = Instant::now();
-        let report = store_manager_days(
-            &source,
-            args.lake,
-            &chain.name,
-            missing,
-            to,
-            args.threads,
-            |day, n| {
-                if day.0 % 10 == 0 {
-                    println!("  {day}: {n} logs ({:.0?} so far)", started.elapsed());
-                }
-            },
-        )?;
-        println!(
-            "  {} day(s) stored, {} already there",
-            report.written.len(),
-            report.skipped
-        );
+        store_manager(chain, args.lake, missing, to, args.threads)?;
     }
 
     let labels: Vec<String> = snapshots.iter().map(|s| format!("{:#x}", s.pool)).collect();
