@@ -1,0 +1,38 @@
+# The audit's action 12 (docs/AUDIT.md, 8 December 2026, F7): the settings of forward-band-usdt over its
+# own window, each action filled after the events of the block it lands in (sim.fill: block_end), 12
+# block(s) after its decision. Not the frozen file: that one stays as it is and keeps running. This
+# shows what its days so far look like with fills a transaction could get. A store reaching past
+# 1 December 2026 is needed.
+#
+#   LPBOT_DATA_DIR=<a current store> target/release/lpbot run experiments/fwdfill-band-usdt-12.yml --results-dir runs/audit-fwd
+
+experiment: fwdfill-band-usdt-12
+base: config/mainnet.yml
+mode: backtest
+window: { from: 2026-12-02, to: open }
+run: { capital_usd: 2000, loss_limit_pct: 50, autonomy: auto }
+strategy: eth-zone-roundtrip
+set:
+  sim.fill: block_end
+  sim.latency_blocks: 12
+  costs.eth_price_usd: 1700       # prices the gas on the WBTC pool, which holds no WETH; ETH on 1 December 2026
+sweep:
+  pool:
+    - "0x11b815efB8f581194ae79006d24E0d814B7697F6"   # WETH/USDT 0.05%
+    - "0x4e68Ccd3E89f51C3074ca5072bbAC773960dFa36"   # WETH/USDT 0.3%
+    - "0xC5aF84701f98Fa483eCe78aF83F11b6C38ACA71D"   # WETH/USDT 1%
+    - "0x9Db9e0e53058C89e5B94e29621a205198648425B"   # WBTC/USDT 0.3%
+  value_token: [USDT]
+  capital_share: [1.0]
+  entry.check_every: [1h]
+  entry.min_gas_multiple: [100]
+  patience.mode: [wait]
+  entry.place: [zone]
+  zone.lookbacks: [[1d, 7d]]
+  entry.width_ticks: [600]
+  exit.max_loss_pct: [6]
+  exit.max_hold: [14d]
+  entry.cooldown: [1d]
+  entry.reposition: [true, false]
+  regime:
+    - { chop_window: 3d, max_efficiency: 0.2 }

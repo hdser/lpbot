@@ -1,0 +1,30 @@
+# The audit's action 6 (docs/AUDIT.md, 8 December 2026): R1's forward region at $6,000 at each block's gas, a row the
+# screens never ran (they ran $2,000 at 0.9 gwei: r1stop-usdc, the runs with a 5% stop). April 2023 to
+# November 2026. On USDC/WETH 0.3%. 8 runs.
+#
+#   LPBOT_DATA_DIR=<a store from 2023> cargo run --release -p lpbot -- run experiments/r1score-usdc-6k-chain.yml --results-dir runs/audit
+
+experiment: r1score-usdc-6k-chain
+base: config/mainnet.yml
+mode: backtest
+window: { from: 2023-04-01, to: 2026-11-30 }
+run: { capital_usd: 6000, loss_limit_pct: 50, autonomy: auto }
+strategy: eth-zone-roundtrip
+sweep:
+  pool:
+    - "0x8ad599c3A0ff1De082011EFDDc58f1908eb6e6D8"   # USDC/WETH 0.3%
+  value_token: [USDC]
+  capital_share: [1.0]
+  signal_step: [5m]
+  entry.check_every: [5m]
+  entry.min_gas_multiple: [100]
+  patience.mode: [wait]
+  entry.width_ticks: [600, 1200]
+  exit.max_hold: [7d, 14d]
+  exit.after_round_trips: [1]
+  entry.cooldown: [1d]
+  entry.reposition: [false]
+  entry.move_direction: [down]
+  entry.after_move_pct: [4, 5]
+  entry.move_window: [4h]
+  exit.max_loss_pct: [5]

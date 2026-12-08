@@ -246,5 +246,33 @@ Eighteen actions over three horizons. Nothing here changes a frozen forward file
 | 7 | A dust trial of the pipes (action 17) before any candidate passes | The plan leaves it open; F7 is the case for it, after action 16 |
 | 8 | Whether idle dollars may sit in a lending market | It would enter the Safe's roles policy; it changes the benchmark and R1's economics |
 | 9 | Disk: when to prune the archive | About four months of room at today's pace |
+| 10 | The stop on a forward rule | None, wider, or the 5% and 6% the files have. In sample no stop made 12 points more on R1 at twice the drawdown; on 4 December a stop sold 6% down at best and 11% to 12% down at a live delay (`docs/RESEARCH.md`, 8 December 2026, later) |
+| 11 | The executor's exit tolerance and retries (pull request 71) | As built: 0.3% under the pool's price when sent, tried again at every step with no backoff |
+| 12 | Whether families and their joint line go on the ladder dashboard | It needs new columns on `standings` or a table |
+
+### Where the action plan stood that evening
+
+| | Action | State |
+| --- | --- | --- |
+| 1 | The scoring pause | Built (pull request 72). On the real panel the store's lock was held 2 seconds in place of 936, and an hourly pass replayed 22 of 364 scores. Not yet on the node |
+| 2 | The ladder's nightly job | Waits for pull request 70 on the node, then one cron line with `selection/ladder.proposed.yml` |
+| 3 | The cards and plans | Done (pull request 69) |
+| 4 | Passing and dropping forward | Proposed in the pipeline (pull request 69) and in `selection/ladder.proposed.yml` (pull request 70). The owner sets the numbers |
+| 5 | The cooling | `deploy/host/lpbot-no-turbo.service` is written (pull request 69); the owner installs it. The fan needs a look in person |
+| 6 | The scorecard | The runs and the tables are in the research log. The `select scorecard` command (the pipeline's build B1) is not built |
+| 7 | The stop | Done: `docs/RESEARCH.md`, 8 December 2026, later |
+| 8 | The twins | Done for every forward setting of R1 and for R18 on all its pools, R18 against 138 random sets (none reached it; the best came within three points). The forward twin files the ladder's `beat_twins` gate needs are written and the nightly job replays them (pull request 70) |
+| 9 | The gas cap | Built (`entry.max_gas_gwei`, pull request 73) and screened on R1 (R8) |
+| 10 | The joint view and bets | Built (pull request 70) |
+| 11 | S2 for one setting, and the holdout | Proposed in the pipeline (pull request 69) |
+| 12 | Honest fills | Built (`sim.fill: block_end`, pull request 73) and run on both candidates and on the forward days |
+| 13 | Lending | Done: Aave v3 read from the node's archive. R3 is dropped against it |
+| 14 | The study of every closed position | Not started. It needs the position manager's logs from before 2025, which are not stored, and a build of its own |
+| 15 | R14 | Done: the placement is built (`entry.min_gap_ticks`) and R14 failed S1 the same day, at both gas prices on both pools |
+| 16 | The executor's exits | Built (pull request 71). All ten fork tests pass on a fork of mainnet, four of them through a Safe with the roles module. A round trip through the Safe used 1.64 million gas against the 930,000 the engine charges |
+| 17 | A dust trial | The owner's |
+| 18 | One runner for every agent | Not started. It needs decision 5, the budget |
+
+Also from that day: `lpbot explain` (pull request 73) and the first decision review written from it (`docs/DECISIONS.md`).
 
 **Sources.** Forward results: `runs/paper/*`, `runs/panel-forward`, `runs/codex-panel-forward` on the node, 8 December 2026, 05:40 UTC. Steps of the 4 December exits: `data/paper/forward-regime-usdc/*.steps.jsonl`. Minute bars and the crash's swaps: `live_pool_series`, `live_swaps`. R1's campaigns: `runs/r1place` (`experiments/r1place-*.yml`). Operations: `logs/paper-forward-*.log`, `logs/agent-refresh.log`, `journalctl --user -u codex-panel`. The ladder: `lpbot select ladder` on `selection/ladder.example.yml`'s gates over those results.

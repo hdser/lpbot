@@ -2,6 +2,135 @@
 
 What backtests on real history have shown, newest first. Each entry names the experiment files, so every figure can be rerun: `cargo run --release -p lpbot -- run <file>`, then `lpbot load-results` to see the runs in Grafana. All results here are in-sample unless an entry says otherwise.
 
+## 8 December 2026, later: lending, the scorecard, the stop, the twins and R14
+
+**The question.** The audit (`docs/AUDIT.md`) left four things unmeasured for the two candidates forward at the owner's size, R1 and band farming (R18): what lending the same dollars paid, what they make at the gas actually paid and at $6,000, whether they earn fees or a bet on direction, what the stop costs, and how they stand against random-entry twins of every forward setting. All of it is in sample, April 2023 to November 2026, on the laptop's store.
+
+**The lending benchmark.** Aave v3 on Ethereum, the supply income index (`getReserveNormalizedIncome`), read from the node's archive at the first block of each month.
+
+| | April 2023 to November 2026 | April 2023 to April 2025 | May to August 2025 | September 2025 to November 2026 |
+| --- | --- | --- | --- | --- |
+| Lending USDC | +19.2% | +12.4% | +1.3% | +4.7% |
+| Lending USDT | +17.7% | +11.4% | +1.3% | +4.3% |
+| Holding ETH | −8.5% | | | |
+| Half ETH, half dollars | −4.3% | | | |
+
+- **R3, the stable pair, fails its benchmark.** USDC/USDT 0.05% around the price made +9.4% on average and +14.0% at best over the same 44 months, with a 19% mark drawdown in one hour. Lending the same dollars made +19.2% with none. R3 is dropped.
+- From here, lending is the benchmark of every family counted in dollars. Holding dollars at 0% was too easy a bar.
+
+**The scorecard** (`r1score-*`, `r18score-*`, and the runs at $2,000 and 0.9 gwei in `r1stop-*` and `r18stop-*`). R1 is its forward region, 16 runs: falls of 4% and 5%, 600 and 1,200 ticks, 7 and 14 days, on the two 0.3% pools. R18 is its frozen setting on the four ETH pools, placed or moved, 8 runs. Direction is what a short of the ETH held would have offset; hedged is the result with that short, at no cost.
+
+| | Capital | Gas | Result | Above zero | Fees | Gas | Direction | Hedged | Campaigns a run | Drawdown, average |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| R1 | $2,000 | 0.9 gwei | +19.4% | 16 of 16 | 42.4% | 1.9% | +4.5 | +14.9% | 16 | 7.2% |
+| R1 | $2,000 | as paid | +7.9% | 16 of 16 | 25.7% | 3.0% | +2.0 | +5.8% | 10 | 7.0% |
+| R1 | $6,000 | 0.9 gwei | +20.5% | 16 of 16 | 42.6% | 0.6% | +4.3 | +16.2% | 16 | 7.1% |
+| R1 | $6,000 | as paid | +8.7% | 15 of 16 | 29.8% | 3.9% | +2.2 | +6.5% | 14 | 7.8% |
+| R18 | $2,000 | 0.9 gwei | +41.3% | 7 of 8 | 119.2% | 3.9% | +36.6 | +4.7% | 34 | 17.3% |
+| R18 | $2,000 | as paid | +15.3% | 5 of 8 | 71.6% | 10.6% | +20.5 | −5.3% | 26 | 20.1% |
+| R18 | $6,000 | 0.9 gwei | +42.9% | 7 of 8 | 119.0% | 1.3% | +35.9 | +7.0% | 34 | 16.9% |
+| R18 | $6,000 | as paid | +23.4% | 7 of 8 | 88.8% | 9.1% | +24.9 | −1.4% | 30 | 20.5% |
+
+By period, a run, at $2,000:
+
+| | April 2023 to April 2025 | May to August 2025 | September 2025 to November 2026 |
+| --- | --- | --- | --- |
+| R1 at 0.9 gwei | +10.0% | +2.8% | +6.6% |
+| R1 at the gas paid | +1.0% | +1.1% | +5.7% |
+| R18 at 0.9 gwei | +15.5% | +18.1% | +7.7% |
+| R18 at the gas paid | −3.9% | +13.2% | +6.0% |
+| Lending USDC | +12.4% | +1.3% | +4.7% |
+
+- **At the gas paid, R1 made +7.9% in 44 months, less than half of lending.** Most of the difference is entries that never happened: `entry.min_gas_multiple: 100` keeps a $2,000 run out above about 15 gwei, so before May 2025 a run opened 2.3 campaigns where the 0.9 gwei runs opened 7.9.
+- **Only the last 15 months are at today's gas, and there the candidates are a point or two above lending:** R1 +5.7% to +6.6%, R18 +6.0% to +7.7%, lending +4.3% to +4.7%. That is 5 campaigns a run for R1 and 12 for R18.
+- **R1 earns fees; R18's setting is a bet on direction.** With direction hedged away R1 keeps +14.9 of its +19.4 points. R18 keeps +4.7 of +41.3, and at the gas paid it is below zero. Its dips came back; the fees did not pay for the range.
+- **$6,000 adds about a point at 0.9 gwei.** At the gas paid it adds campaigns, since the gas multiple lets more entries through.
+- **The profit is concentrated.** The best three campaigns make 15 to 16 of R1's 17 to 22 points a pool, and 32 to 35 of R18's 35 to 48.
+- **Worst campaigns:** −8.2% for R1 and −11.6% for R18, against stops of 5% and 6%.
+
+**The stop** (`r1stop-*`, `r1stop-route-*`, `r18stop-*`).
+
+| R1, 16 runs | Result | By period | Drawdown, average and worst | Stops a run | A stop realises |
+| --- | --- | --- | --- | --- | --- |
+| No stop | +31.5% | +17.1%, +6.5%, +8.0% | 15.8%, 31.5% | | The hold limit ends the worst campaign at −7.9% |
+| 5% | +19.4% | +10.0%, +2.8%, +6.6% | 7.2%, 17.6% | 1.8 | −6.3% |
+| 8% | +22.0% | +13.4%, +4.4%, +4.2% | 8.8%, 23.9% | 1.0 | −10.3% |
+| 12% | +25.6% | +17.1%, +6.5%, +2.0% | 9.4%, 19.2% | 0.5 | −17.2% |
+
+- **For R1 the 5% stop costs 12 points in 44 months and buys half the drawdown.** No stop was ahead in every period and in all 16 runs. The whole difference is at 600 ticks (+54.4% against +30.9%); at 1,200 ticks the stop hardly fires (+8.7% against +7.9%).
+- **A stop realises 1.3 to 5 points more than its level,** and these fills are at the decision price (`docs/AUDIT.md`, F7): the true figure is worse.
+- **Routed swaps add 1 to 1.5 points a run** at every stop; a 5% stop then realises −6.0% in place of −6.3%.
+- **For R18 nothing is clear.** No stop +52.5%, 6% +41.3%, 10% +31.4%, 15% +34.6%, each 7 of 8 runs above zero, with drawdowns of 29%, 17%, 26% and 32% on average and up to 54%. Eight runs do not order four stops.
+- **No stop is not safe.** The window holds no fall that did not bounce within two weeks. The hold limit bounds a campaign's loss only as far as the range is narrow.
+
+**The twins of every forward setting** (`r1twin-fwd-*`, `r18twin-other-*`, `r18other-*`; rates from `r1twin-pilot-*`).
+
+- **R1 at 600 ticks stands well clear of random entries.** Against 50 twins a pool and hold (25 seeds at two rates, 20 to 28 campaigns), the twins average about zero and 0 to 4 of 50 match each setting. The 5% fall with 14 days beat all 50 on both pools.
+- **R1 at 1,200 ticks does not.** 4 to 28 of 50 twins match each setting; on USDC/WETH with 14 days after a 4% fall, more than half do.
+- **The forward region as a whole:** against 50 random sets of 8 runs (one seed and rate across both pools, widths and holds), the sets average +1.9%, the best +19.7%, and 1 of 50 matches the region's +19.4%. For the 600-tick half it is 1 of 50, for the 1,200-tick half 7 of 50.
+- **R18 on the pools its first twins left out** (the 1% ETH pools and the WBTC pools, 30 twins a pool and placement): the setting beat its twins' median in 6 of 8 cases and the best twin in 2 of 8, both on the WBTC pools with the range left in place (+28.4% and +20.4%). Moved after the price, it made +0.7% to +1.6% on three of the four pools, no better than random.
+- **R18 against as many random sets as its family tried settings** (`r18twin-more-*`: 108 sets more on the four ETH pools, 138 with the first 30). No random set reached the setting's +41.3%. The best made +38.1%, the next +30.9% and +30.7%; the sets average −5.8%, and 39 of 138 ended above zero. Pair by pair, the setting beat all 138 twins on two of the eight pool-and-placement pairs and all but 1 to 5 on five more; on the one it lost (WETH/USDT 0.05%, left in place, −15.7%) 33 twins did better.
+- **So the strict bar is met, by three points, and that settles less than it sounds.** The setting is the best of about 137 its family tried, and the best of 138 random draws came within three points of it. A best-of-many that close to the best random draw is what choosing looks like with or without a signal.
+
+**Fills a transaction could get** (`r1fill-*`, `r18fill-*`, `fwdfill-*`; `sim.fill: block_end`, built for this). The engine's default fills an action on the pool as it stood before the first event of the block it lands in, which for a stop is the price it was decided at (`docs/AUDIT.md`, F7). With `block_end` it is filled after that block's events, 1, 2 or 12 blocks after the decision.
+
+| | Default | End of block, 1 later | 2 later | 12 later |
+| --- | --- | --- | --- | --- |
+| R1 with its 5% stop, 16 runs | +19.4% | +20.3% | +21.9% | +22.5% |
+| R1 with no stop | +31.5% | +31.4% | +33.7% | +33.8% |
+| A 5% stop of R1 realises, 29 stops | −6.3% | −5.8% | −6.1% | −5.9% |
+| R18's setting with its 6% stop, 8 runs | +41.3% | +48.6% | +46.4% | +50.3% |
+| A 6% stop of R18 realises, 46 to 48 stops | −7.7% | −7.2% | −7.1% | −7.3% |
+| The forward files, 4 December: a regime stop | −5.6% to −7.0% | −6.0% to −6.1% | | −10.6% to −11.4% |
+| The forward files, 4 December: a band stop | −6.4% to −7.4% | −6.2% to −6.5% | | −11.7% to −12.4% |
+
+- **Over 44 months, later fills cost nothing.** Results were a point or more higher, and stops realised a little less: after most stops price steadied or came back within minutes, and entries a block or twelve later missed nothing.
+- **On 4 December they doubled the loss.** That fall went on for sixteen blocks after the stops were seen, and a fill twelve blocks late lost 11% to 12% in place of 6%. With it the forward regime runs stand at −7.0% to −9.0% and the band runs at −11.8% to −13.4%.
+- **So the average is not the risk.** The default fill is a fair estimate of a typical stop and the wrong one for a crash, which is when a stop matters. On a pool that does not trade every block the two fills bracket the truth: `block_end` waits for the next block with an event.
+
+**A gas cap on R1's entries, R8** (`s1-r8-gascap-*`; `entry.max_gas_gwei`, built for this; at each block's gas).
+
+| Capital | No cap | 20 gwei | 10 gwei | 5 gwei |
+| --- | --- | --- | --- | --- |
+| $2,000 | +7.9% | +7.9% | +7.9% | +8.0% |
+| $6,000 | +8.7%, 15 of 16 above zero | +11.5%, 16 of 16 | +9.5% | +9.7% |
+
+- At $2,000 the cap does nothing: the gas multiple already keeps a run out above about 15 gwei.
+- At $6,000 it never hurt and a 20 gwei cap added about three points, by dropping the entries that paid most for gas (6.5 gwei on average without it, 4.2 with).
+- R8 is a setting to carry, not a family: new files set it to what the live trader enforces.
+
+**R14, R1's range placed before the fall** (`s1-r14-*`, 292 runs; `entry.min_gap_ticks`, built for this). The card's idea (`docs/PIPELINE.md`): do not wait for the fall and enter with everyone else at the gas of that hour; leave a range of dollars 3% to 5% below the price and let the fall come to it. One-sided, at least 300 or 500 ticks below the price, 600 or 1,200 wide, left in place, out on the first round trip or after 7, 14 or 30 days, placed again a day later; with and without a calm-day gate (the day's volatility at most 3%) and a 5% stop; distance 0, the same order right under the price, as the control. $2,000 a run on the two 0.3% pools, April 2023 to November 2026. The setting named before the runs: 300 ticks away, 600 wide, 14 days, no gate, no stop.
+
+| | At 0.9 gwei | At the gas paid |
+| --- | --- | --- |
+| The named setting, USDC/WETH and WETH/USDT | −4.5% and −7.8% | −50.5% and −50.2%, both stopped by the run's 50% loss limit |
+| Distance 0 (the control), 48 runs | −43.2%, 1 above zero | −44.1%, 3 above zero |
+| 300 ticks away, 48 runs | −22.6%, 9 above zero | −41.4%, 4 above zero |
+| 500 ticks away, 48 runs | −9.7%, 16 above zero | −31.6%, 10 above zero |
+| Away, no stop, no gate, 24 runs | +9.3%, 13 above zero | −18.4%, 7 above zero |
+| Away, no stop, the calm-day gate, 24 runs | +2.4%, 12 above zero | −27.0%, 7 above zero |
+| Away, with the 5% stop, 48 runs | −38.2%, none above zero | −50.3%, none above zero |
+| For comparison: R1's forward region, lending | +19.4%, +19.2% | +7.9%, +19.2% |
+
+- **It fails the screen everywhere.** No cell of the grid comes near lending or R1, and at the gas paid 97 of 144 runs lost half their capital. The named setting lost at both gas prices on both pools.
+- **Where the money went, for the named setting on USDC/WETH at 0.9 gwei:** fees +162.8 points of the capital, price −157.6, gas −9.7. Of its 95 campaigns, 33 were never reached and cost only their gas (−2.7 points together); 12 came back up through the range and were taken out on the round trip (+38.4, about +3% each); 49 were reached, did not come back within 14 days and were closed at the limit (−40.3: they earned 122.6 points in fees and lost 157.6 on price, 3.2% a campaign).
+- **It is a put sold every two weeks.** The round trip caps what a campaign can win at its fees; nothing caps what it loses while it holds the ETH it bought. The fees are large, about 2.5% of the capital for each fortnight in range, and the falls cost more.
+- **Distance helps and does not rescue it:** each step away from the price lost less (−43%, −23%, −10% at 0.9 gwei), because fewer orders fill. The calm-day gate made it worse, and the 5% stop turned every run negative: a stop on an order that is always in the market realises each fall in turn.
+- **Gas alone sinks it at $2,000:** an order placed again every one to four weeks paid 34% of the capital in gas over 44 months at the gas of the time, 10% at 0.9 gwei. A cap of 3 or 5 gwei on the named setting changed little (−52.2% and −51.0% on USDC/WETH, −39.3% and −36.2% on WETH/USDT).
+- **What it says about R1.** The same range without the trigger loses. What R1 has is not the position below the price but the choice of which falls to buy: a fast one, entered once, about 25 times in 44 months against R14's 95. That agrees with the twins above, and it is the part of R1 that rests on the fewest observations.
+
+**Gas through the Safe** (measured on a fork of mainnet, `crates/exec/tests/safe_fork.rs`): an open used 777,612 gas and a close 864,116, against the 450,000 and 480,000 the engine charges. A round trip through the Safe and its roles module costs 1.77 times what every backtest assumes. At 0.9 gwei that takes R1's gas from 1.9% to about 3.4% of the capital over 44 months; at the gas paid, from 3.0% to about 5.3%.
+
+**Verdicts.**
+
+- **R1:** its entry signal is real against random entries at 600 ticks, and it earns fees more than direction. But at the gas its history really paid it made less than half of lending, and at today's gas it is a point or two above lending on five campaigns. Its 1,200-tick settings are not told from random and trade too rarely; they stay forward only because the files are frozen.
+- **R18:** a bet on direction that the sideways gate happened to time. Hedged it makes about nothing, and at the gas paid less than nothing. No random set of 138 matched it, by three points: the best of its family's 137 settings against the best of as many random draws.
+- **R14:** fails S1. An order resting below the price is a put sold again and again; its fees do not pay for the falls it buys.
+- **The stop** is the owner's risk limit, not a setting to tune: decision 10 below.
+- **R3:** dropped against lending.
+
+**What follows.** Lending goes into the scorecard as the dollar benchmark. The engine's gas units should be set from the Safe's measured figures before the next screen. For the owner: whether a rule carries no stop, a wider stop or the 5% the forward files have is a risk decision to take before any real position, knowing that the stop cost 12 points in sample, halved the drawdown, and in the one crash of the forward window sold 6% down at best and 11% down at a live delay.
+
 ## 8 December 2026: the audit, and corrections to this log
 
 The first full audit of the strategies is in `docs/AUDIT.md`: the forward results to 8 December, the evidence behind each family, twelve findings and an action plan. It found the statements below wrong, or stronger than their evidence. The entries are left as they were written; read them with these.

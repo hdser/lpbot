@@ -1,0 +1,37 @@
+# The audit's action 12 (docs/AUDIT.md, 8 December 2026, F7): band farming's frozen setting, with its stop and
+# without, each action filled after the events of the block it lands in (sim.fill: block_end), 2
+# block(s) after its decision. The same runs filled before those events are r18stop-usdc (the engine's
+# default, where a stop gets the price it was decided at). $2,000 a run, gas fixed at 0.9 gwei,
+# April 2023 to November 2026. 8 runs.
+#
+#   LPBOT_DATA_DIR=<a store from 2023> cargo run --release -p lpbot -- run experiments/r18fill-usdc-2.yml --results-dir runs/audit
+
+experiment: r18fill-usdc-2
+base: config/mainnet.yml
+mode: backtest
+window: { from: 2023-04-01, to: 2026-11-30 }
+run: { capital_usd: 2000, loss_limit_pct: 50, autonomy: auto }
+strategy: eth-zone-roundtrip
+set:
+  sim.fill: block_end
+  sim.latency_blocks: 2
+  costs.gas: fixed
+  costs.gas_price_gwei: 0.9
+sweep:
+  pool:
+    - "0x88e6A0c2dDD26FEEb64F039a2c41296FcB3f5640"   # USDC/WETH 0.05%
+    - "0x8ad599c3A0ff1De082011EFDDc58f1908eb6e6D8"   # USDC/WETH 0.3%
+  value_token: [USDC]
+  capital_share: [1.0]
+  entry.check_every: [1h]
+  entry.min_gas_multiple: [100]
+  patience.mode: [wait]
+  entry.place: [zone]
+  zone.lookbacks: [[1d, 7d]]
+  entry.width_ticks: [600]
+  exit.max_hold: [14d]
+  entry.cooldown: [1d]
+  entry.reposition: [true, false]
+  exit.max_loss_pct: [null, 6]
+  regime:
+    - { chop_window: 3d, max_efficiency: 0.2 }
