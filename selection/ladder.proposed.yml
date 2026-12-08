@@ -1,0 +1,80 @@
+# Proposed on 8 December 2026 by the audit (docs/AUDIT.md, decisions 1 and 2);
+# the owner has not confirmed these numbers.
+#
+# The ladder by family, not by run (docs/DESIGN.md, "From a backtest to real
+# positions"): the three forward rule families, which are one bet, dollars
+# placed below the ETH price. Each family is the equal-weight average of all
+# its runs, counted from the day its files were frozen; the bet gets one
+# share, however many of its families pass.
+#
+#   target/release/lpbot select ladder selection/ladder.proposed.yml
+#
+# It reads the paper runs' own tables (runs/paper/<experiment>), so nothing
+# needs replaying first. Its rows of `standings` are marked as placeholder
+# gates, like the example's, for as long as the ladder is called `proposed`.
+# To adopt it: copy it to selection/ladder.yml, give the ladder a name of
+# its own, and change every number that is not yours.
+
+ladder: proposed
+
+# The runs' own gates, as in selection/ladder.example.yml. On a track of
+# families the runs are still listed against them, for information: a run
+# gets no share of its own.
+gates:
+  min_days: 30                 # days a run must have been forward
+  min_campaigns: 5             # campaigns it must have opened
+  min_result_pct: 0            # its result over holding the value token, in percent
+  max_drawdown_pct: 5          # its worst fall from a peak, in percent
+  min_decisions: 20            # agents: decisions scored over the whole horizon
+  min_edge_vs_cash_pct: 0      # agents: mean edge over cash a decision, in percent of the capital
+  horizon: 1d                  # the horizon those decisions are judged over
+
+# Decision 1, what counts as a pass: 90 days and 10 campaigns; above cash
+# and above the median of its random twins over the same days; a drawdown
+# within twice the rule's own stop, which each family sets below.
+# Decision 2, when a family is dropped: below -15% at any time; or below
+# zero after 10 campaigns; or fewer than 5 campaigns after six months, when
+# it is parked as untestable at this pace.
+family_gates:
+  min_days: 90
+  min_campaigns: 10
+  min_result_pct: 0
+  beat_twins: median
+  drop_below_pct: -15
+  drop_negative_after_campaigns: 10
+  park_after_days: 180
+  park_below_campaigns: 5
+
+allocation:
+  min_share: 0.1               # the least a bet that passed gets
+  max_share: 0.5               # the most one bet gets; what the caps leave over stays in cash
+
+tracks:
+  - name: dollars
+    value_tokens: [USDC, USDT]
+    capital_usd: 6000
+    families:
+      # The twins' folders do not exist yet (docs/AUDIT.md, action 8): until
+      # each holds the family's random-entry twin runs, no family can pass,
+      # and its standing says which folder is missing.
+      - name: regime
+        bet: dollars-below-eth
+        since: 2026-11-28      # the first whole day after its files were committed (27 November 2026, 21:40 UTC)
+        results: [runs/paper/forward-regime-usdc, runs/paper/forward-regime-usdt]
+        twins: [runs/forward-twins/regime]
+        gates:
+          max_drawdown_pct: 10 # twice its 5% stop
+      - name: band-farming
+        bet: dollars-below-eth
+        since: 2026-12-02      # its window's first day
+        results: [runs/paper/forward-band-usdc, runs/paper/forward-band-usdt]
+        twins: [runs/forward-twins/band]
+        gates:
+          max_drawdown_pct: 12 # twice its 6% stop
+      - name: dip-buyer
+        bet: dollars-below-eth
+        since: 2026-12-02      # the day its files were frozen; its window opened the day before
+        results: [runs/paper/forward-dip-usdc, runs/paper/forward-dip-usdt]
+        twins: [runs/forward-twins/dip]
+        gates:
+          max_drawdown_pct: 10 # twice its 5% stop

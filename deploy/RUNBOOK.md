@@ -249,7 +249,7 @@ deploy/history/daily.sh
 deploy/selection/nightly.sh
 ```
 
-`deploy/selection/nightly.sh` replays every frozen forward rule (a file under `experiments/` with `to: open` and no decisions file) into `runs/forward-rules`, then runs `lpbot select ladder selection/ladder.yml`. **The ladder every night:** one cron line, after the history job:
+`deploy/selection/nightly.sh` replays every frozen forward rule (a file under `experiments/` with `to: open` and no decisions file) into `runs/forward-rules`, then runs `lpbot select ladder selection/ladder.yml`. It replays a rule only when the ladder file reads that replay: a rule whose paper run the file reads (`runs/paper/<experiment>`) is skipped, since the paper run keeps those tables current by itself, and nothing is replayed for a file that does not name `runs/forward-rules`. The last run's output names each rule it skipped and why. **The ladder every night:** one cron line, after the history job:
 
 ```sh
 13 5 * * *  $HOME/lpbot/deploy/selection/nightly.sh >> $HOME/lpbot/logs/select-nightly.log 2>&1
@@ -266,6 +266,32 @@ With a database (`LPBOT_DB_URL`, else `POSTGRES_PASSWORD` in `deploy/.env`) it a
 **What could trade, and whether a plan may.** `lpbot select list --plan data/selection/<ladder>.json` lists every experiment file, forward first, with its agents and where its runs stand. A plan moves nothing by itself: `lpbot select approve data/selection/<ladder>.json --by <name>` records the owner's yes with the plan's SHA-256 beside it (`<plan>.approved.json`), and `lpbot select check <plan>` says whether the trader would take it (approved, unchanged since, at most 36 hours old). Approving is the owner's step; a session never runs it.
 
 `selection/ladder.yml` is a copy of `selection/ladder.example.yml` with the owner's gates. The last command prints where every forward run stands, rule or agent, what each still needs, and the plan; it writes `data/selection/<ladder>.json` and sends nothing. An agent panel is in the ladder once `deploy/agents/refresh.sh` has scored and replayed it into its results folder (hourly from cron); for the agents' gates it must score a day's horizon, `--horizons next,1d`. Once a day is often enough for the rules. Do not edit a forward experiment file once it runs: its commit is the proof of when the settings were fixed.
+
+**The ladder by family.** A track that names `families` in place of `results` is judged family by family (`docs/DESIGN.md`, "Families"): all the runs of one rule as one candidate, and the families of one bet on one share. `selection/ladder.proposed.yml` is the audit's proposal of 8 December 2026 for the three rule families running on paper. The owner has not confirmed its numbers. To see where the families stand on them, on the node:
+
+```sh
+cd ~/lpbot
+target/release/lpbot select ladder selection/ladder.proposed.yml
+```
+
+It reads the paper runs' tables where they are (`runs/paper/forward-*`), so nothing is replayed first, and writes `data/selection/proposed.json`. To make it the nightly ladder, copy it to `selection/ladder.yml`, give the ladder a name of its own and set every number: the cron line above then runs it, replaying nothing. While it is called `proposed` its rows of `standings` are marked as placeholder gates, as the example's are.
+
+What it prints for each track of families:
+
+| Line | Reads as |
+| --- | --- |
+| One line a family | Its bet, runs, runs that traded, days, distinct campaigns, result (the average of all its runs, the idle ones as zero), worst drawdown of that average, share and standing |
+| `passed` | Through every gate: it shares its bet's share |
+| `needs ...` | Each gate it is short of, with the figure. `random-entry twins to beat: <folder> holds no runs yet` means the family is asked to beat twins nobody has run: it cannot pass until that folder holds them |
+| `dropped: ...` | A drop rule holds (below `drop_below_pct` at any time, or below zero with `drop_negative_after_campaigns` campaigns): no share. Nothing is remembered between nights: it stays dropped only while the rule still holds |
+| `parked: ...` | Fewer than `park_below_campaigns` campaigns after `park_after_days` days: untestable at this pace, no share |
+| The lines under a family | The day it is counted from (`since`), its gates, its twins, and its runs one by one, for information: a run has no share of its own |
+| `Plan: ...` | Each bet's share and the families that split it; a family's share goes equally to its runs that traded |
+| `Together ...` | One equity line for the whole track at the plan's shares, a figure a day, with its result and worst drawdown; then the same for each bet. `if every family held an equal share` marks a line of families that hold no share: what the bet has done together so far |
+
+The twins of a family are forward runs of the same exits entered at random looks (an ordinary forward experiment file whose runs set `entry.random`), written into the family's `twins` folder with `target/release/lpbot run experiments/<twin file>.yml --results-dir runs/forward-twins/<family>` after the nightly history job. No twin file exists yet, and the nightly job does not replay twins: until it does, that command is run by hand or from its own cron line.
+
+The `standings` table and `Runs: ladder and transactions` still show runs, not families: on a track of families each run is listed against the run gates with a share of 0, the cash share is what no family takes, and a run is never shown as passed while its family has not passed. The families, the bets and the joint lines are in the printed output (`logs/select-nightly-last.log`) and in the plan file's `family_tracks`.
 
 ## Keeping the stored history current
 

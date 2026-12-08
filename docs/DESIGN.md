@@ -585,7 +585,7 @@ The supervisor that comes next runs every agent the same way, one fresh tool-les
 
 ## From a backtest to real positions
 
-One ladder for everything that could trade, whether a rule's settings or an agent: a candidate is a run, and what separates the rungs is what kind of evidence the run is. `lpbot select` works it out; it sends nothing.
+One ladder for everything that could trade, whether a rule's settings or an agent: a candidate is a run, or, on a track of families, all the runs of one rule taken as one ("Families" below), and what separates the rungs is what kind of evidence the run is. `lpbot select` works it out; it sends nothing.
 
 | Rung | Evidence | Gate to the next |
 | --- | --- | --- |
@@ -608,9 +608,70 @@ One ladder for everything that could trade, whether a rule's settings or an agen
 | `max_drawdown_pct` | Its worst fall from a peak; a run its loss limit stopped never passes |
 | `min_decisions`, `min_edge_vs_cash_pct`, `horizon` | For an agent: decisions scored over the whole horizon by `lpbot agent evaluate`, and their mean edge over cash. Scores cut short by the end of the history do not count |
 
-`lpbot select ladder <file>` prints where every candidate stands: a backtest is practice; a forward run either passed or is listed with what it still needs ("12 more days forward; 3 more campaigns"). Among those that passed, a track's capital is shared in proportion to each one's result per day, none below `allocation.min_share`, so every one keeps being measured with real positions, and none above `allocation.max_share`; what the caps leave over stays in cash, and so does a track where nothing passed. Forward runs began on different days, so a share follows each one's result per day, not a ranking over the same market. The plan is written to `data/selection/<ladder>.json` (local): each candidate's standing, share and capital, as of when it was worked out. It is what a live run would take and what the owner approves; until the executor exists it moves nothing. A results folder that holds no runs yet is named and left out. `lpbot select approve <plan> --by <name>` records the owner's yes beside it (`<plan>.approved.json`, with the plan's SHA-256 and `as_of`); the trader takes only a plan whose bytes are those approved and that is at most 36 hours old (`lpbot select check` says whether it would). `lpbot select list` lists every experiment file, forward first, with its agents and, given a plan, where its runs stand. `deploy/selection/nightly.sh` replays every frozen forward rule into `runs/forward-rules` and runs the ladder, nightly from cron.
+`lpbot select ladder <file>` prints where every candidate stands: a backtest is practice; a forward run either passed or is listed with what it still needs ("12 more days forward; 3 more campaigns"). Among those that passed, a track's capital is shared in proportion to each one's result per day, none below `allocation.min_share`, so every one keeps being measured with real positions, and none above `allocation.max_share`; what the caps leave over stays in cash, and so does a track where nothing passed. Forward runs began on different days, so a share follows each one's result per day, not a ranking over the same market. The plan is written to `data/selection/<ladder>.json` (local): each candidate's standing, share and capital, as of when it was worked out. It is what a live run would take and what the owner approves; until the executor exists it moves nothing. A results folder that holds no runs yet is named and left out. `lpbot select approve <plan> --by <name>` records the owner's yes beside it (`<plan>.approved.json`, with the plan's SHA-256 and `as_of`); the trader takes only a plan whose bytes are those approved and that is at most 36 hours old (`lpbot select check` says whether it would). `lpbot select list` lists every experiment file, forward first, with its agents and, given a plan, where its runs stand. `deploy/selection/nightly.sh` replays every frozen forward rule into `runs/forward-rules` and runs the ladder, nightly from cron; it replays a rule only when the ladder file reads that replay, not when the file reads the rule's paper run (`runs/paper/<experiment>`, which `lpbot paper` keeps current) and not when it does not name `runs/forward-rules`.
 
-Not built: the live rungs; demotion (a live candidate that falls back through a gate); the ladder on a schedule and in the viewer, which would need a table the owner has not approved.
+**Families.** The runs of one rule are neighbouring settings on pools that share one ETH price. Sixty of them forward are not sixty candidates: some end above zero by chance, nothing says what to do when the runs of a rule disagree, and three rules that all place dollars below the ETH price are one position held three times (`docs/AUDIT.md`, 8 December 2026, findings F1 and F6). So a track may name `families` in place of `results`, and is then judged family by family (the numbers below are examples: the owner sets them):
+
+```yaml
+family_gates:                            # what every family must show; a family's own `gates` go over them
+  min_days: 90
+  min_campaigns: 10
+  min_result_pct: 0
+  max_drawdown_pct: 10
+  beat_twins: median
+  drop_below_pct: -15
+  drop_negative_after_campaigns: 10
+  park_after_days: 180
+  park_below_campaigns: 5
+tracks:
+  - name: dollars
+    value_tokens: [USDC, USDT]
+    capital_usd: 6000
+    families:
+      - name: dip-buyer
+        bet: dollars-below-eth          # families with the same bet share one allocation
+        since: 2026-12-02               # optional: count days, campaigns and results only from this day
+        results: [runs/paper/forward-dip-usdc, runs/paper/forward-dip-usdt]
+        twins: [runs/forward-twins/dip] # optional: result folders of its random-entry twin runs
+        gates:                          # optional: this family's own gates
+          max_drawdown_pct: 10
+```
+
+A family's runs are the forward runs in the track's value tokens under its `results`; a backtest there stays practice. A track has `results` or `families`, not both, and a folder belongs to one family. `since` is the day the family's files were frozen: a window that opened before the files were committed is forward only from that day. An agent panel stays on a track of runs: a family has no gates for decisions.
+
+Every figure is worked out from the runs' `series` and `campaigns` tables each time the ladder runs:
+
+| Figure | How it is worked out |
+| --- | --- |
+| Days | From the later of `since` (its first second, UTC) and the earliest window start of the family's runs, to the newest row of its runs' `series` |
+| A run's base | Its starting capital. For a run whose series begins before the family's first day, its equity at the first row at or after that day's start: the engine writes a row at the first block after each boundary of `sim.series_every`, so that row is the day's first |
+| Equity line | The equal-weight average of its runs' equity in percent of each run's base, at every time any of them has a row. A run with no row yet at a time counts as flat, at 100. Positions are marked at the pool price, as `series` holds them |
+| Result | The last point of the equity line less 100: the equal-weight average of the results of all its runs over its days, the runs that never traded included, as zero. A run's own `result_pct` in `runs` closes an open position at the last block and so differs from this while a campaign is open |
+| Drawdown | The worst fall of the equity line from a peak before it, in percent of the peak. It is read on the rows of `series` (one an hour by default), so a fall and a recovery between two rows do not show |
+| Campaigns | The distinct campaign openings of its runs on or after its first day: two runs that opened in the same pool at the same block count once. A run traded if it opened one |
+| Twins | The forward runs in the track's value tokens under `twins`: ordinary forward experiment files whose runs set `entry.random`, the same exits entered at random looks. The family and each twin run are measured the same way over the same days: from the later of the family's first day and the twins' earliest window start, to the earlier of the two newest rows |
+
+The family gates are the owner's too, and only `beat_twins` may be left out: every other one must be given under `family_gates` or under the family's own `gates`, and a ladder that leaves one out is refused with its name.
+
+| Family gate | Asks |
+| --- | --- |
+| `min_days`, `min_campaigns`, `min_result_pct`, `max_drawdown_pct` | What the run gates ask, of the family's days, campaigns, result and drawdown |
+| `beat_twins: median` | Its result above the median result of its twin runs over the same days. Asked of a family that names no `twins`, or whose twin folders hold no run, it cannot be passed, and the standing says which folder is missing |
+| `drop_below_pct` | Dropped once its result was below this at any time: the lowest point of its equity line |
+| `drop_negative_after_campaigns` | Dropped while its result is below zero with this many campaigns or more |
+| `park_after_days`, `park_below_campaigns` | Parked as untestable at this pace while it has fewer campaigns than the second after as many days as the first |
+
+A family stands as `passed`, `needs ...` with each gate it is short of and the figure, `dropped: ...` or `parked: ...` with the rule that fired and its figures. The drop rules are read first, then the park rule, then the gates. A dropped or parked family gets no share. The ladder keeps no memory: a family is dropped or parked on a later night only because the rule still holds when it is worked out again. The lowest point of the equity line stays in the tables, so a family below `drop_below_pct` once stays dropped for as long as `since` stands; one dropped for a result below zero is a candidate again the night its result is back above it.
+
+Only families get shares. The families that passed are grouped by `bet`. Each bet gets one share by the rule that gives a run its share on a track of runs: in proportion to a result per day, here the equal-weight average of its passed families' results per day, none below `allocation.min_share` and none above `allocation.max_share`, which are now a bet's bounds. A bet's share is split equally among its passed families, and a family's share equally among its runs that traded (a family that passed without a trade, possible only with `min_campaigns: 0`, holds its share idle). What the caps leave over stays in cash. Three families of one bet through their gates therefore hold one share between them, not three.
+
+The joint view is what the families have done together. For the track it is one equity line at the plan's shares: each family's equity line weighted by its share, the unallocated part held flat as cash, a family counted as flat before its first day. For each bet it is the same of its passed families, at their parts of the bet's share. A line is printed and written once a day from its first day, and at its newest row, with its result and its worst drawdown, which is read on every row and can be deeper than the daily points show. Where nothing holds a share, on the track or in a bet, the line is that of every family with runs at an equal share instead, and says so: "if every family held an equal share".
+
+The runs of a track of families are still listed one by one, under their family and in the plan's `lines`, held against the run gates for information, with no share of their own; the track's cash is what no family takes. A run through the run gates is not listed as passed while its family has not passed, so nothing reports a candidate through the owner's gates that is not one. The plan file keeps every field it had and gains `family_tracks`, one entry a track of families: each family (its days, campaigns, result, drawdown, lowest point, twins, gates, standing, share, and its runs with each one's part of the share), each bet (its families, those that passed, its share and its joint line) and the track's cash share and joint line. A reader of the plan alone reads the same file. The `standings` table holds the runs' rows as before: families are not in the viewer yet.
+
+`selection/ladder.proposed.yml` is the audit's proposal for the three forward rule families, which are one bet, read from their paper runs. The owner has not confirmed its numbers, so its rows are marked as placeholder gates, as the example's are, for as long as the ladder is called `proposed`.
+
+Not built: the live rungs; demotion (a live candidate that falls back through a gate); families in the viewer (the `standings` table and its dashboard hold runs); a nightly replay of twin runs into their folders.
 
 ## Strategy framework
 

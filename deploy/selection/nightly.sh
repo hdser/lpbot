@@ -4,7 +4,11 @@
 #
 #   1. replays every frozen rule that runs forward (an experiment under
 #      experiments/ whose window is open at the end and that has no agent)
-#      into runs/forward-rules, up to the newest stored block;
+#      into runs/forward-rules, up to the newest stored block. A rule is
+#      replayed only when the ladder file reads that replay: not when the
+#      file reads the tables of its paper run (runs/paper/<experiment>,
+#      which `lpbot paper` keeps current by itself), and not when the file
+#      does not name runs/forward-rules at all;
 #   2. runs `lpbot select ladder` on the owner's ladder file, which writes
 #      the plan to data/selection/<ladder>.json and, with a database, the
 #      ladder's rows of the `standings` table (LPBOT_DB_URL, else the one in
@@ -57,15 +61,34 @@ if [ -z "${LPBOT_DB_URL:-}" ]; then
 fi
 [ -n "${LPBOT_DB_URL:-}" ] && load=--load
 
+# Whether the ladder file names this results folder, its comments left out.
+# grep reads to the end (no -q), so sed is never cut off under pipefail.
+reads() { sed 's/#.*//' "$ladder" | grep -E "$1([^[:alnum:]_.-]|\$)" >/dev/null; }
+
 last=logs/select-nightly-last.log
 echo "$(stamp) started, ladder $ladder"
 failed=
 rules=0
+paper=0
+unread=0
 {
   for exp in experiments/*.yml; do
     grep -qE '\bto:[[:space:]]*open\b' "$exp" || continue
     # An agent's run names its decisions file; deploy/agents/refresh.sh replays those.
     grep -q 'decisions' "$exp" && continue
+    name=$(sed -n 's/^experiment:[[:space:]]*\([^[:space:]#]*\).*/\1/p' "$exp" | head -n 1)
+    name="${name:-$(basename "$exp" .yml)}"
+    # A paper run writes its own tables, and the ladder reads them where they are.
+    if reads "runs/paper/$name"; then
+      paper=$((paper + 1))
+      echo "== $(stamp) $exp is not replayed: the ladder reads runs/paper/$name, which its paper run writes"
+      continue
+    fi
+    if ! reads runs/forward-rules; then
+      unread=$((unread + 1))
+      echo "== $(stamp) $exp is not replayed: the ladder does not read runs/forward-rules"
+      continue
+    fi
     rules=$((rules + 1))
     echo "== $(stamp) lpbot run $exp"
     nice -n 10 "$lpbot" run "$exp" --results-dir runs/forward-rules || failed="${failed:+$failed, }$exp"
@@ -78,4 +101,7 @@ if [ -n "$failed" ]; then
   echo "$(stamp) FAILED: $failed. See $last"
   exit 1
 fi
-echo "$(stamp) ok: $rules forward rule experiment(s) replayed; $(grep -m1 -oE 'Written to [^ ]+' "$last" || echo 'no plan written')"
+skipped=
+[ "$paper" -gt 0 ] && skipped=", $paper read from their paper runs"
+[ "$unread" -gt 0 ] && skipped="$skipped, $unread the ladder does not read"
+echo "$(stamp) ok: $rules forward rule experiment(s) replayed$skipped; $(grep -m1 -oE 'Written to [^ ]+' "$last" || echo 'no plan written')"
