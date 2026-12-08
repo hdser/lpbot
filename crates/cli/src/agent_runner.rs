@@ -49,6 +49,9 @@ pub struct Config {
     pub poll_seconds: u64,
     #[serde(default = "timeout_default")]
     pub timeout_seconds: u64,
+    /// How long the panel's daily scoring, replay and load may each run.
+    #[serde(default = "daily_timeout_default")]
+    pub daily_timeout_seconds: u64,
     #[serde(default = "disk_default")]
     pub min_disk_gb: u64,
     #[serde(default = "load_default")]
@@ -61,6 +64,9 @@ fn poll_default() -> u64 {
 }
 fn timeout_default() -> u64 {
     300
+}
+fn daily_timeout_default() -> u64 {
+    3 * 3600
 }
 fn disk_default() -> u64 {
     150
@@ -379,6 +385,7 @@ fn validate(config: &Config) -> Result<Vec<lpbot_core::ResolvedRun>> {
     if config.agents.is_empty()
         || config.poll_seconds == 0
         || config.timeout_seconds == 0
+        || config.daily_timeout_seconds == 0
         || !config.max_load.is_finite()
         || config.max_load <= 0.0
         || !config.max_cpu_c.is_finite()
@@ -822,8 +829,27 @@ fn wait_job(spec: &Job, timeout: Duration, alive: Alive) -> Result<CliOutput> {
     })
 }
 
-fn job_timeout(config: &Config) -> Duration {
-    Duration::from_secs(config.timeout_seconds.saturating_mul(4).saturating_add(120))
+/// How long the coordinator waits for a job in `slot`. An agent's command
+/// or model call gets its inference timeout four times over and two
+/// minutes. The panel's daily work gets `daily_timeout_seconds`: scoring
+/// grows with the decisions, and on 8 December 2026 it took 27 minutes for
+/// about 530, past the 22 minutes it was given then, so the day was
+/// recorded as failed while the job went on to finish.
+fn job_timeout(config: &Config, slot: Slot) -> Duration {
+    match slot {
+        Slot::Daily => Duration::from_secs(config.daily_timeout_seconds),
+        Slot::Commands(_) | Slot::Model(_) => {
+            Duration::from_secs(config.timeout_seconds.saturating_mul(4).saturating_add(120))
+        }
+    }
+}
+
+/// Whether a job the slot still held is the answer to a command with these
+/// arguments. An agent's command is never sent twice, so its earlier run
+/// stands. The panel's daily work runs again: it can, and a job still held
+/// is an earlier day's, whose scores would be a day old.
+fn reuse_held(slot: Slot, held: &Job, args: &[String]) -> bool {
+    slot != Slot::Daily && held.args == args
 }
 
 /// Wait for the job a slot still holds, a tmux child that can outlive the
@@ -834,7 +860,7 @@ fn drain(config: &Config, slot: Slot, alive: Alive) -> Result<Option<(Job, CliOu
         return Ok(None);
     }
     let previous: Job = serde_json::from_slice(&std::fs::read(&active)?)?;
-    let output = wait_job(&previous, job_timeout(config), alive)?;
+    let output = wait_job(&previous, job_timeout(config, slot), alive)?;
     agent_lock::atomic(
         &slot.last(&config.state_dir),
         &serde_json::to_vec(&previous)?,
@@ -846,10 +872,11 @@ fn drain(config: &Config, slot: Slot, alive: Alive) -> Result<Option<(Job, CliOu
 /// A delayed child still needs the existing owner token. Wait without holding
 /// its command lock, and leave the active record for normal reconciliation.
 fn wait_before_owner_rotation(config: &Config, agent: &Agent, alive: Alive) -> Result<()> {
-    let active = Slot::Commands(&agent.name).active(&config.state_dir);
+    let slot = Slot::Commands(&agent.name);
+    let active = slot.active(&config.state_dir);
     if active.exists() {
         let previous: Job = serde_json::from_slice(&std::fs::read(active)?)?;
-        wait_job(&previous, job_timeout(config), alive)?;
+        wait_job(&previous, job_timeout(config, slot), alive)?;
     }
     Ok(())
 }
@@ -899,14 +926,15 @@ fn launch(config: &Config, slot: Slot, spec: &Job) -> Result<CliOutput> {
             spec.session
         );
     }
-    let result = wait_job(spec, job_timeout(config), &tmux_alive)?;
+    let result = wait_job(spec, job_timeout(config, slot), &tmux_alive)?;
     agent_lock::atomic(&slot.last(&config.state_dir), &serde_json::to_vec(spec)?)?;
     std::fs::remove_file(active)?;
     Ok(result)
 }
 
 /// Run a command in a slot. A job the slot still holds is waited for
-/// first, and its result is the answer when it ran these same arguments.
+/// first. In an agent's slot its result is the answer when it ran these
+/// same arguments; the panel's daily work runs again (`reuse_held`).
 fn cli(
     config: &Config,
     slot: Slot,
@@ -915,7 +943,7 @@ fn cli(
     args: &[String],
 ) -> Result<CliOutput> {
     if let Some((previous, output)) = drain(config, slot, &tmux_alive)? {
-        if previous.args == args {
+        if reuse_held(slot, &previous, args) {
             return Ok(output);
         }
     }

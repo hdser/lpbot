@@ -33,6 +33,7 @@ fn config(root: &Path) -> Config {
         results_dir: root.join("results"),
         poll_seconds: 30,
         timeout_seconds: 300,
+        daily_timeout_seconds: 3 * 3600,
         min_disk_gb: 150,
         max_load: 4.0,
         max_cpu_c: 80.0,
@@ -876,4 +877,84 @@ fn the_start_waits_out_deferrals_and_stops_for_an_error_or_a_rebuild() {
     .unwrap_err();
     assert!(error.to_string().contains("rebuilt"), "{error}");
     assert_eq!(rounds, 3);
+}
+
+#[test]
+fn the_panels_daily_work_has_its_own_longer_limit() {
+    let dir = TestDir::new();
+    let config = config(&dir.0);
+    // An agent's command or model call: its inference timeout four times
+    // over, and two minutes.
+    let agent = Duration::from_secs(300 * 4 + 120);
+    assert_eq!(job_timeout(&config, Slot::Commands("solo")), agent);
+    assert_eq!(job_timeout(&config, Slot::Model("solo")), agent);
+    // Scoring took 27 minutes on 8 December 2026, past that limit.
+    let daily = job_timeout(&config, Slot::Daily);
+    assert_eq!(daily, Duration::from_secs(3 * 3600));
+    assert!(daily > Duration::from_secs(27 * 60) && daily > agent);
+
+    // A daily job still running at its own limit is left for inspection, its
+    // record kept; the agents' 22 minutes play no part.
+    let job = Job {
+        args: vec!["agent".into(), "evaluate".into(), "experiment.yml".into()],
+        token: String::new(),
+        directory: config.state_dir.join("jobs").join("slow-evaluate"),
+        session: "slow-evaluate".into(),
+        tmux_socket: None,
+        data_root: config.state_dir.join("lake"),
+    };
+    std::fs::create_dir_all(&job.directory).unwrap();
+    let active = Slot::Daily.active(&config.state_dir);
+    agent_lock::atomic(&active, &serde_json::to_vec(&job).unwrap()).unwrap();
+    let root = dir.0.clone();
+    let (sent, received) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut config = self::config(&root);
+        config.daily_timeout_seconds = 1;
+        let outcome = drain(&config, Slot::Daily, &running).map(|_| ());
+        let _ = sent.send(outcome.map_err(|e| format!("{e:#}")));
+    });
+    let outcome = received
+        .recv_timeout(Duration::from_secs(30))
+        .expect("the daily slot waited past its own limit");
+    let error = outcome.expect_err("an unfinished job cannot be an answer");
+    assert!(error.contains("still running"), "{error}");
+    assert!(active.exists());
+}
+
+#[test]
+fn a_daily_job_held_from_an_earlier_day_runs_again_and_an_agents_command_does_not() {
+    let dir = TestDir::new();
+    let config = config(&dir.0);
+    // An agent's command is never sent twice: its earlier run stands.
+    let decide = decide_job(&config, &attempt());
+    assert!(reuse_held(Slot::Commands("solo"), &decide, &decide.args));
+    let next: Vec<String> = vec!["agent".into(), "next".into()];
+    assert!(!reuse_held(Slot::Commands("solo"), &decide, &next));
+    // The daily scoring of 8 December 2026 finished after the runner gave up
+    // on it; on 9 December its output would have stood for a fresh scoring.
+    let evaluate = other_job(&config, Slot::Daily);
+    assert!(!reuse_held(Slot::Daily, &evaluate, &evaluate.args));
+}
+
+#[test]
+fn a_daily_limit_of_zero_is_refused() {
+    let dir = TestDir::new();
+    let mut config = config(&dir.0);
+    config.daily_timeout_seconds = 0;
+    let Err(error) = validate(&config) else {
+        panic!("a zero daily limit was accepted");
+    };
+    assert!(format!("{error:#}").contains("positive"), "{error:#}");
+    // A config written before the setting existed takes the default.
+    let yaml = std::fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../deploy/agents/codex-panel.example.yml"),
+    )
+    .unwrap()
+    .lines()
+    .filter(|line| !line.starts_with("daily_timeout_seconds"))
+    .collect::<Vec<_>>()
+    .join("\n");
+    let parsed: Config = serde_yaml::from_str(&yaml).unwrap();
+    assert_eq!(parsed.daily_timeout_seconds, 3 * 3600);
 }

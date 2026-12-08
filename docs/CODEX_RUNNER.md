@@ -134,7 +134,13 @@ The runner fields are operational settings:
 - `results_dir` selects the daily replay output; its default is
   `runs/codex-panel-forward`. Use a separate directory for another panel.
 - `poll_seconds` defaults to `30` between scheduler checks.
-- `timeout_seconds` defaults to `300` per inference.
+- `timeout_seconds` defaults to `300` per inference. The coordinator waits for
+  an agent's command or model call four times that and two minutes.
+- `daily_timeout_seconds` defaults to `10800` (three hours) for each step of
+  the panel's daily work: scoring, replay and load. Scoring grows with the
+  decisions: on 8 December 2026 it took 27 minutes for about 530, past the 22
+  minutes it was then given, and the day was recorded as failed while the job
+  went on to finish.
 - `codex_exec` is the absolute path of the separately built tools-off host;
   `codex_exec_sha256` pins its exact binary. `codex` continues to select the
   official login CLI. The host checksum is rechecked for each model invocation.
@@ -283,7 +289,10 @@ slots share a record, whatever the agents are called. Before `decide` starts,
 the saved attempt names that job's folder. Reconciliation first waits for a
 job the agent's command slot still holds, then reads the attempt's own
 `job.json`, `stdout.txt` and `exit.json`, never whatever the slot ran since.
-A slot that still holds a job starts no other.
+A slot that still holds a job starts no other. In an agent's slot, a held
+job that ran the same arguments is the answer, so a command is never sent
+twice. The panel's daily slot runs its work again instead: a job it still
+holds is an earlier day's, and its scores would be a day old.
 
 If the look or `as_of` changed while inference ran, discard the stale response
 and obtain the current permitted look. Never apply it to the next look or

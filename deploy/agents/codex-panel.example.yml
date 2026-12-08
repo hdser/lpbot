@@ -26,6 +26,8 @@ codex_exec_sha256: "000000000000000000000000000000000000000000000000000000000000
 codex_home: /home/<user>/.local/share/lpbot-codex
 poll_seconds: 30
 timeout_seconds: 300
+# The panel's daily scoring, replay and load each; scoring grows with the decisions.
+daily_timeout_seconds: 10800
 min_disk_gb: 150
 max_load: 4
 max_cpu_c: 80

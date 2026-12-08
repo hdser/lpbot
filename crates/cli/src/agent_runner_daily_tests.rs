@@ -33,6 +33,7 @@ fn config(root: &Path) -> Config {
         results_dir: root.join("results"),
         poll_seconds: 30,
         timeout_seconds: 300,
+        daily_timeout_seconds: 3 * 3600,
         min_disk_gb: 150,
         max_load: 4.0,
         max_cpu_c: 80.0,
