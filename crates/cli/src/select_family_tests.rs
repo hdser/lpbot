@@ -342,13 +342,14 @@ fn since_measures_each_run_from_its_equity_at_the_start_of_that_day() {
 }
 
 #[test]
-fn two_runs_that_opened_in_one_pool_at_one_block_count_one_campaign() {
+fn runs_that_opened_on_one_day_count_one_campaign_of_the_family() {
     let root = temp("campaigns");
     let results = root.join("one-rule");
     let two = [(D, 1_000), (12 * D, 2_000)];
     store(&results, &run("c-000", WAVE, &two));
     store(&results, &run("c-001", WAVE, &two));
-    // The same block on another pool is another entry.
+    // The same day on another pool is the same decision of the family: its
+    // runs share one price and enter together.
     store(
         &results,
         &Run {
@@ -359,10 +360,16 @@ fn two_runs_that_opened_in_one_pool_at_one_block_count_one_campaign() {
     );
     let (_, track) = worked(&ladder_yaml(
         GATES,
-        &family_yaml("one-rule", "below", &results, ""),
+        &family_yaml(
+            "one-rule",
+            "below",
+            &results,
+            ", gates: { min_campaigns: 2 }",
+        ),
     ));
     let line = &track.families[0];
-    assert_eq!(line.campaigns, 3);
+    // Two days with an entry, five entries among the runs.
+    assert_eq!(line.campaigns, 2);
     let each: Vec<i64> = line.runs.iter().map(|r| r.campaigns).collect();
     assert_eq!(each, [2, 2, 1]);
     assert_eq!(line.standing, FamilyStanding::Passed);

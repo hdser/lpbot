@@ -600,7 +600,7 @@ pub struct FamilyLine {
     pub from: u64,
     pub to: u64,
     pub days: f64,
-    /// Distinct campaign openings of its runs in those days.
+    /// The days in that span on which any of its runs opened a campaign.
     pub campaigns: i64,
     /// The last point of its equity line less 100: the equal-weight
     /// average of its runs' results.
@@ -792,21 +792,21 @@ pub fn family_line(
         .min_by(|a, b| a.1.total_cmp(&b.1))
         .map_or((from, 0.0), |(time, level)| (time, level - 100.0));
 
-    // Two runs that opened in the same pool at the same block made one
-    // entry, not two.
-    let mut openings: BTreeSet<(&str, u64)> = BTreeSet::new();
+    // A family's campaigns are the days on which it entered, not its
+    // entries. Its runs are neighbouring settings on pools that share one
+    // price, so they enter together: on 3 December 2026 band farming
+    // opened on eight pools within 90 minutes, which is one decision of
+    // the family, not eight.
+    let mut openings: BTreeSet<Day> = BTreeSet::new();
     let mut family_runs = Vec::new();
     for (run, line) in runs.iter().zip(&lines) {
         let own: Vec<u64> = run
             .openings
             .iter()
-            .filter(|(time, _)| *time >= from)
-            .map(|(_, block)| *block)
+            .map(|(time, _)| *time)
+            .filter(|time| *time >= from)
             .collect();
-        openings.extend(
-            own.iter()
-                .map(|block| (run.candidate.pool.as_str(), *block)),
-        );
+        openings.extend(own.iter().map(|time| Day::of_time(*time)));
         family_runs.push(FamilyRun {
             run_id: run.candidate.run_id.clone(),
             experiment: run.candidate.experiment.clone(),

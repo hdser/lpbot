@@ -280,7 +280,7 @@ What it prints for each track of families:
 
 | Line | Reads as |
 | --- | --- |
-| One line a family | Its bet, runs, runs that traded, days, distinct campaigns, result (the average of all its runs, the idle ones as zero), worst drawdown of that average, share and standing |
+| One line a family | Its bet, runs, runs that traded, days, campaigns (the days on which any of its runs entered), result (the average of all its runs, the idle ones as zero), worst drawdown of that average, share and standing |
 | `passed` | Through every gate: it shares its bet's share |
 | `needs ...` | Each gate it is short of, with the figure. `random-entry twins to beat: <folder> holds no runs yet` means the family is asked to beat twins nobody has run: it cannot pass until that folder holds them |
 | `dropped: ...` | A drop rule holds (below `drop_below_pct` at any time, or below zero with `drop_negative_after_campaigns` campaigns): no share. Nothing is remembered between nights: it stays dropped only while the rule still holds |

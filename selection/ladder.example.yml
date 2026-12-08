@@ -29,7 +29,7 @@ gates:
 # This block changes nothing on a track of runs.
 family_gates:
   min_days: 90                        # placeholder: days the family must have been forward
-  min_campaigns: 10                   # placeholder: distinct campaigns its runs must have opened
+  min_campaigns: 10                   # placeholder: days on which any of its runs opened a campaign
   min_result_pct: 0                   # placeholder: the average result of all its runs over holding the value token, in percent
   max_drawdown_pct: 10                # placeholder: the worst fall of its equity line from a peak, in percent
   beat_twins: median                  # also above the median of its random-entry twins over the same days; leave out to not ask
