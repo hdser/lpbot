@@ -128,6 +128,7 @@ fn settings(rule: FixedRule) -> Settings {
         max_vol_to_width: None,
         max_daily_vol_ticks: None,
         min_gas_multiple: None,
+        max_gas_gwei: None,
         max_seconds_beyond: None,
         exit_vol_to_width: None,
         recenter_after: None,
@@ -3778,4 +3779,296 @@ fn a_fill_is_named_as_the_config_names_it() {
     }
     assert_eq!(Fill::default(), Fill::BlockStart);
     assert_eq!(Fill::from_name("next_block"), None);
+}
+
+// --- the gas cap on entries (`entry.max_gas_gwei`) --------------------------
+
+/// The gas price of each block from 1,000 on: its base fee in gwei, and a
+/// median tip of 1 gwei.
+fn base_fees(gwei: &[u64]) -> Arc<BlockFees> {
+    Arc::new(
+        BlockFees::new(
+            1_000,
+            gwei.iter().map(|g| g * 1_000_000_000).collect(),
+            vec![1_000_000_000; gwei.len()],
+        )
+        .unwrap(),
+    )
+}
+
+/// A run at every block that pays each block's gas price, with a cap on
+/// entries.
+fn capped(cap: Option<f64>, fees: &Arc<BlockFees>) -> Settings {
+    Settings {
+        max_gas_gwei: cap,
+        gas: gas_units(),
+        block_fees: Some(Arc::clone(fees)),
+        ..every_block(Fill::BlockStart)
+    }
+}
+
+/// A swap in every block from 1,000, to each of `ticks` in turn.
+fn block_by_block(ticks: &[i32]) -> (PoolSnapshot, Vec<TimedEvent>) {
+    let moves: Vec<(u64, i32)> = ticks
+        .iter()
+        .enumerate()
+        .map(|(i, tick)| (1_000 + i as u64, *tick))
+        .collect();
+    history_at(&moves)
+}
+
+#[test]
+fn an_entry_waits_while_gas_is_over_the_cap_and_goes_in_at_the_next_look_under_it() {
+    let (snapshot, events) = block_by_block(&[5, 6, 7, 8, 9, 10]);
+    // With the tip: 51, 41 and 30 gwei, then 11.
+    let fees = base_fees(&[50, 40, 29, 10, 10, 10]);
+    let free = run(snapshot.clone(), &events, &capped(None, &fees)).unwrap();
+    // Decided at the first look, whatever gas costs.
+    assert_eq!(free.campaigns[0].opened_block, 1_001);
+
+    // Over 30 gwei at the looks of blocks 1,000 and 1,001; at 30 exactly in
+    // block 1,002, which is not over it: decided there, filled in the next.
+    let out = run(snapshot.clone(), &events, &capped(Some(30.0), &fees)).unwrap();
+    let first = &out.campaigns[0];
+    assert_eq!(first.opened_block, 1_003);
+    assert_eq!((first.tick_lower, first.tick_upper), (-20, 0));
+    assert_eq!(out.campaigns.len(), 1);
+    assert_conserved(&out);
+    // A cap no block reaches changes nothing.
+    assert_eq!(
+        run(snapshot.clone(), &events, &capped(Some(51.0), &fees)).unwrap(),
+        free
+    );
+    // One every block is over keeps the run out.
+    let never = run(snapshot.clone(), &events, &capped(Some(10.5), &fees)).unwrap();
+    assert!(never.campaigns.is_empty() && never.steps.is_empty());
+
+    // The price held against the cap is the one the run is charged: the
+    // base fee and the priority fee. At 40 gwei block 1,001 is over the cap
+    // by its median tip, and under it with a tip of nothing.
+    let with_tip = run(snapshot.clone(), &events, &capped(Some(40.0), &fees)).unwrap();
+    assert_eq!(with_tip.campaigns[0].opened_block, 1_003);
+    let no_tip = Settings {
+        gas: GasModel {
+            tip_gwei: Some(0.0),
+            ..gas_units()
+        },
+        ..capped(Some(40.0), &fees)
+    };
+    let out = run(snapshot, &events, &no_tip).unwrap();
+    assert_eq!(out.campaigns[0].opened_block, 1_002);
+}
+
+#[test]
+fn closes_and_stops_are_never_held_by_the_gas_cap() {
+    // In from block 1,001; at -50 in block 1,002 the stop is decided, with
+    // gas at 101 gwei from there to block 1,005.
+    let (snapshot, events) = block_by_block(&[5, 6, -50, -60, -61, -62, -63, -64]);
+    let fees = base_fees(&[10, 10, 100, 100, 100, 100, 10, 10]);
+    let stop = |cap| Settings {
+        // The open's gas is 0.55% of what went in; the position at -50 is
+        // another 0.4% down.
+        max_loss_pct: Some(0.8),
+        ..capped(cap, &fees)
+    };
+    let free = run(snapshot.clone(), &events, &stop(None)).unwrap();
+    let held = run(snapshot.clone(), &events, &stop(Some(30.0))).unwrap();
+    for out in [&free, &held] {
+        let first = &out.campaigns[0];
+        assert_eq!(first.exit_reason, "stop_loss");
+        assert_eq!((first.opened_block, first.closed_block), (1_001, 1_003));
+        assert_conserved(out);
+    }
+    // The stop cost the same with the cap as without it.
+    assert_eq!(held.campaigns[0], free.campaigns[0]);
+    // What the cap holds is the entry after it: without it at the look of
+    // block 1,003, with it at the first look under the cap, in block 1,006.
+    assert_eq!(free.campaigns[1].opened_block, 1_004);
+    assert_eq!(held.campaigns[1].opened_block, 1_007);
+
+    // A close the patience rule decides goes through as well, and so does
+    // the loss limit's.
+    let closing = Settings {
+        policy: Policy::Fixed(FixedRule::Close),
+        ..capped(Some(30.0), &fees)
+    };
+    let out = run(snapshot.clone(), &events, &closing).unwrap();
+    assert_eq!(out.campaigns[0].exit_reason, "patience_close");
+    assert_eq!(out.campaigns[0].closed_block, 1_003);
+    let limited = Settings {
+        loss_limit: LossLimit::new(0.8).unwrap(),
+        ..capped(Some(30.0), &fees)
+    };
+    let out = run(snapshot, &events, &limited).unwrap();
+    assert_eq!(out.campaigns[0].exit_reason, "loss_limit");
+    assert_eq!(out.campaigns[0].closed_block, 1_003);
+}
+
+#[test]
+fn with_a_fixed_gas_price_the_cap_is_held_against_that_price() {
+    let (snapshot, events) = block_by_block(&[5, 6, 7, 8]);
+    // Ten gwei on every block.
+    let fixed = |cap| Settings {
+        max_gas_gwei: cap,
+        gas: priced(),
+        ..every_block(Fill::BlockStart)
+    };
+    let free = run(snapshot.clone(), &events, &fixed(None)).unwrap();
+    assert_eq!(free.campaigns[0].opened_block, 1_001);
+    // At the cap or under it the run trades as without one; over it, never.
+    for cap in [10.0, 25.0] {
+        assert_eq!(
+            run(snapshot.clone(), &events, &fixed(Some(cap))).unwrap(),
+            free
+        );
+    }
+    let never = run(snapshot.clone(), &events, &fixed(Some(9.99))).unwrap();
+    assert!(never.campaigns.is_empty() && never.steps.is_empty());
+
+    // A cap that is not a price above 0 is refused by name.
+    for cap in [0.0, -5.0, f64::NAN, f64::INFINITY] {
+        match run(snapshot.clone(), &events, &fixed(Some(cap))) {
+            Err(SimError::Settings(message)) => {
+                assert!(message.contains("entry.max_gas_gwei"), "{message}")
+            }
+            other => panic!("expected a refusal of {cap}, got {other:?}"),
+        }
+    }
+}
+
+#[test]
+fn a_flip_and_a_move_to_the_range_around_the_price_wait_under_the_gas_cap() {
+    // Stranded below (-20, 0) from block 1,002, with gas at 101 gwei there
+    // and in the next block.
+    let (snapshot, events) = block_by_block(&[5, 6, -50, -51, -52, -53, -54, -55]);
+    let fees = base_fees(&[10, 10, 100, 100, 10, 10, 10, 10]);
+    let flip = |cap| Settings {
+        policy: Policy::Fixed(FixedRule::Flip),
+        ..capped(cap, &fees)
+    };
+    let free = run(snapshot.clone(), &events, &flip(None)).unwrap();
+    assert_eq!(
+        (free.decisions[0].action.as_str(), free.decisions[0].block),
+        ("flip", 1_002)
+    );
+    let held = run(snapshot, &events, &flip(Some(30.0))).unwrap();
+    // The rule says flip; over the cap the position waits, and the row
+    // says what it did. The first decision under the cap flips.
+    let actions: Vec<(&str, u64)> = held
+        .decisions
+        .iter()
+        .take(3)
+        .map(|d| (d.action.as_str(), d.block))
+        .collect();
+    assert_eq!(actions, [("wait", 1_002), ("wait", 1_003), ("flip", 1_004)]);
+    assert_eq!(held.campaigns[0].flips, 1);
+    let flipped: Vec<u64> = steps_of(&held, "flip").iter().map(|r| r.block).collect();
+    assert!(!flipped.is_empty() && flipped.iter().all(|block| *block == 1_005));
+    assert_conserved(&held);
+
+    // Around the price, out above its range from block 1,002: the move to
+    // the range around the price waits the same way.
+    let (snapshot, events) = block_by_block(&[5, 6, 60, 61, 62, 63, 64, 65]);
+    let moving = |cap| Settings {
+        shape: Shape::AroundPrice,
+        recenter_after: Some(0),
+        ..capped(cap, &fees)
+    };
+    let moves = |out: &Output| -> Vec<u64> {
+        out.decisions
+            .iter()
+            .filter(|d| d.action == "recenter")
+            .map(|d| d.block)
+            .collect()
+    };
+    let free = run(snapshot.clone(), &events, &moving(None)).unwrap();
+    assert_eq!(moves(&free), [1_002]);
+    let held = run(snapshot, &events, &moving(Some(30.0))).unwrap();
+    assert_eq!(moves(&held), [1_004]);
+    assert_eq!(held.campaigns.len(), 1, "the campaign goes on");
+    assert_eq!(held.campaigns[0].recentres, 1);
+    assert_conserved(&held);
+}
+
+#[test]
+fn an_agents_entry_and_its_move_are_not_made_over_the_gas_cap() {
+    let ticks: Vec<i32> = (5..22).collect();
+    let (snapshot, events) = block_by_block(&ticks);
+    let near = AgentAction::Enter {
+        lower_pct: 0.1,
+        upper_pct: 1.0,
+    };
+    let far = AgentAction::Enter {
+        lower_pct: 0.5,
+        upper_pct: 1.5,
+    };
+    // A look every five blocks: enter, move, move.
+    let plan = vec![
+        decision(T0, near, 60),
+        decision(T0 + 60, far, 60),
+        decision(T0 + 120, far, DAY),
+    ];
+    let deciding = |cap, fees: &Arc<BlockFees>| Settings {
+        agent: Some(AgentPlan {
+            decisions: plan.clone(),
+        }),
+        ..capped(cap, fees)
+    };
+    // Gas at 101 gwei in block 1,005, the second look's.
+    let mut gwei = vec![10; ticks.len()];
+    gwei[5] = 100;
+    let fees = base_fees(&gwei);
+    let free = run(snapshot.clone(), &events, &deciding(None, &fees)).unwrap();
+    assert_eq!(free.campaigns[0].exit_reason, "agent_move");
+    assert_eq!(free.campaigns[0].closed_block, 1_006);
+
+    // Over the cap the move is not made: the position stays where it is,
+    // and the third look, under the cap, moves it.
+    let held = run(snapshot.clone(), &events, &deciding(Some(30.0), &fees)).unwrap();
+    assert_eq!(held.decisions.len(), 3, "every look's decision is recorded");
+    let (first, second) = (&held.campaigns[0], &held.campaigns[1]);
+    assert_eq!(first.opened_block, 1_001);
+    assert_eq!(first.exit_reason, "agent_move");
+    assert_eq!(first.closed_block, 1_011);
+    assert_eq!(second.opened_block, 1_012);
+    assert_ne!(
+        (second.tick_lower, second.tick_upper),
+        (first.tick_lower, first.tick_upper)
+    );
+    assert_conserved(&held);
+
+    // And an entry at a look over the cap is not made at all.
+    let mut gwei = vec![10; ticks.len()];
+    gwei[0] = 100;
+    let fees = base_fees(&gwei);
+    let held = run(snapshot, &events, &deciding(Some(30.0), &fees)).unwrap();
+    assert_eq!(held.decisions[0].action, "enter");
+    assert_eq!(held.campaigns[0].opened_block, 1_006);
+}
+
+#[test]
+fn a_followed_position_is_joined_once_gas_is_under_the_cap_while_it_still_can_be() {
+    let (snapshot, events) = block_by_block(&[5, 6, 7, 8, 9, 10, 11, 12]);
+    // The provider opens in block 1,000; it can be joined for three blocks.
+    let following = |cap, fees: &Arc<BlockFees>| Settings {
+        follow: Some(vec![FollowSpan {
+            open_time: T0,
+            close_time: None,
+            lower: -40,
+            upper: -20,
+        }]),
+        follow_join_within: 36,
+        ..capped(cap, fees)
+    };
+    let late = base_fees(&[100, 100, 10, 10, 10, 10, 10, 10]);
+    let free = run(snapshot.clone(), &events, &following(None, &late)).unwrap();
+    assert_eq!(free.campaigns[0].opened_block, 1_001);
+    // Over the cap in blocks 1,000 and 1,001; joined at the look of 1,002.
+    let held = run(snapshot.clone(), &events, &following(Some(30.0), &late)).unwrap();
+    assert_eq!(held.campaigns[0].opened_block, 1_003);
+    assert_eq!(held.campaigns[0].shape, "followed");
+    // Gas under the cap only once the time to join has passed: not joined.
+    let too_late = base_fees(&[100, 100, 100, 100, 10, 10, 10, 10]);
+    let out = run(snapshot, &events, &following(Some(30.0), &too_late)).unwrap();
+    assert!(out.campaigns.is_empty());
 }

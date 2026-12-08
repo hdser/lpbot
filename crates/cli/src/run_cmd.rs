@@ -507,6 +507,26 @@ pub fn gas_from_chain(config: &Config) -> Result<bool> {
     }
 }
 
+/// The gas cap on entries, in gwei (`entry.max_gas_gwei`): left out or
+/// null for none. Anything that is not a number above 0 is refused, since a
+/// cap read as no cap would let a run in where it was told to wait.
+pub fn max_gas_gwei(strategy: &StrategyConfig) -> Result<Option<f64>> {
+    match lookup(&strategy.extra, &["entry", "max_gas_gwei"]) {
+        None | Some(Value::Null) => Ok(None),
+        Some(value) => value
+            .as_f64()
+            .filter(|gwei| gwei.is_finite() && *gwei > 0.0)
+            .map(Some)
+            .ok_or_else(|| {
+                anyhow!(
+                    "entry.max_gas_gwei must be a number of gwei above 0, such as 30 (the most \
+                     the gas price, base fee and priority fee, may be for an entry), or left \
+                     out for no cap"
+                )
+            }),
+    }
+}
+
 /// Which state of the pool an action is filled on in the block it lands in
 /// (`sim.fill`): `block_start`, before that block's events (the default
 /// when left out or null), or `block_end`, after them.
@@ -1235,6 +1255,7 @@ fn settings(
         max_daily_vol_ticks: number(&strategy.extra, &["entry", "max_daily_vol_pct"])
             .map(|pct| (1.0 + pct / 100.0).ln() / 1.0001f64.ln()),
         min_gas_multiple: number(&strategy.extra, &["entry", "min_gas_multiple"]),
+        max_gas_gwei: max_gas_gwei(strategy)?,
         max_seconds_beyond: optional_duration(&strategy.patience.extra, &["max_wait"])?,
         exit_vol_to_width: number(&strategy.extra, &["exit", "max_vol_to_width"]),
         recenter_after: optional_wait(&strategy.extra, &["exit", "recenter_after"])?,
@@ -3325,6 +3346,46 @@ pub(crate) mod tests {
         );
         assert!(gas_from_chain(&config).is_err());
         assert!(priority_fee(&config).is_err());
+    }
+
+    #[test]
+    fn the_gas_cap_on_entries_is_a_number_of_gwei_or_left_out() {
+        assert_eq!(max_gas_gwei(&strategy(BASE)).unwrap(), None);
+        let with = |entry: &str| strategy(&format!("{BASE}entry: {entry}\n"));
+        assert_eq!(max_gas_gwei(&with("{ max_gas_gwei: null }")).unwrap(), None);
+        assert_eq!(
+            max_gas_gwei(&with("{ max_gas_gwei: 30 }")).unwrap(),
+            Some(30.0)
+        );
+        assert_eq!(
+            max_gas_gwei(&with("{ max_gas_gwei: 0.5 }")).unwrap(),
+            Some(0.5)
+        );
+        // A cap that cannot be read is refused, never taken for no cap.
+        for bad in ["30 gwei", "0", "-1", "true", "[30]"] {
+            let refused = max_gas_gwei(&with(&format!("{{ max_gas_gwei: {bad} }}")))
+                .unwrap_err()
+                .to_string();
+            assert!(refused.contains("entry.max_gas_gwei"), "{bad}: {refused}");
+        }
+
+        // Swept in an experiment, it reaches the engine; left out, it is
+        // off, as in every run before it existed.
+        let (root, runs, _) = demo("gas-cap", 11);
+        let lake = root.join("lake");
+        let mut caches = Caches::default();
+        let plain = setup(&runs[1], &lake, "ethereum", &mut caches, "backtest").unwrap();
+        assert_eq!(plain.settings.max_gas_gwei, None);
+        let mut capped = runs[1].clone();
+        let entry = capped.config.strategies[0]
+            .extra
+            .get_mut("entry")
+            .and_then(Value::as_mapping_mut)
+            .unwrap();
+        entry.insert("max_gas_gwei".into(), Value::from(30));
+        let ready = setup(&capped, &lake, "ethereum", &mut caches, "backtest").unwrap();
+        assert_eq!(ready.settings.max_gas_gwei, Some(30.0));
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     /// A run of the demo experiment with one `sim` setting set, as an

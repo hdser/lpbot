@@ -552,6 +552,18 @@ pub struct Settings {
     /// An entry must put in at least this many times the gas of opening,
     /// closing and one swap, or it is not made. `None`: any size.
     pub min_gas_multiple: Option<f64>,
+    /// The gas cap on entries, in gwei (`entry.max_gas_gwei`): nothing that
+    /// opens a range is decided at the end of a block whose gas price, as
+    /// the run would be charged it (the base fee plus the priority fee, or
+    /// the fixed price), is above this. That is a campaign's entry (the
+    /// strategy's own, a followed provider's, an agent's), a flip, a move to
+    /// the range around the price and an agent's move to another range, the
+    /// actions the live trader's gas check holds back
+    /// (`lpbot_exec::trader::kind_of`). The next look or decision tries
+    /// again. Closes, stops and withdrawals are never held, and an action
+    /// already decided is carried out whatever gas costs where it lands.
+    /// `None`: no cap.
+    pub max_gas_gwei: Option<f64>,
     /// A position wholly in the other token for this many seconds is
     /// closed, whatever the patience rule says. `None`: no limit.
     pub max_seconds_beyond: Option<u64>,
@@ -1268,6 +1280,8 @@ struct Engine<'a> {
     block: u64,
     /// Each block's gas price, when the run has them.
     fees: Option<Arc<BlockFees>>,
+    /// The gas cap on entries in wei per gas (`Settings::max_gas_gwei`).
+    gas_cap: Option<U256>,
     /// The action being carried out and its time, for the steps it takes.
     acting: (&'static str, u64),
     /// The capital share in parts per million.
@@ -1594,6 +1608,12 @@ impl<'a> Engine<'a> {
             Some((base, tip)) => U256::from(base) + self.gas.tip_wei.unwrap_or(U256::from(tip)),
             None => self.gas.fixed_wei_per_gas,
         }
+    }
+
+    /// Whether the gas price of the block being handled is above the cap on
+    /// entries: what opens a range is not decided at its end.
+    fn gas_over_cap(&self) -> bool {
+        self.gas_cap.is_some_and(|cap| self.wei_per_gas() > cap)
     }
 
     /// What `units` of gas cost in the value token's smallest unit in the
@@ -2924,6 +2944,12 @@ impl<'a> Engine<'a> {
             self.follow_next += 1;
         }
         if let Some(i) = chosen {
+            // Over the gas cap the position is not joined at this block; it
+            // is looked at again at the next, while it can still be joined.
+            if self.gas_over_cap() {
+                self.follow_next = i;
+                return;
+            }
             let span = spans[i];
             self.schedule(
                 block,
@@ -3051,6 +3077,11 @@ impl<'a> Engine<'a> {
                 let Some((lower, upper)) = target else {
                     return Ok(());
                 };
+                // Over the gas cap neither an entry nor a move to another
+                // range is made: whoever decides sees that at the next look.
+                if self.gas_over_cap() {
+                    return Ok(());
+                }
                 match &self.leg {
                     Some(leg) if (leg.lower, leg.upper) == (lower, upper) => {}
                     Some(_) => {
@@ -3409,8 +3440,11 @@ impl<'a> Engine<'a> {
                     // The random-entry twin draws only at a look with a
                     // range to enter, so its rate is a share of the looks at
                     // which the strategy could have started.
-                    if let Some((lower, upper)) =
-                        self.best_entry(time).filter(|_| self.random_allows(time))
+                    // Over the gas cap no entry is decided: the next look
+                    // tries again.
+                    if let Some((lower, upper)) = self
+                        .best_entry(time)
+                        .filter(|_| self.random_allows(time) && !self.gas_over_cap())
                     {
                         self.schedule(
                             block,
@@ -3438,25 +3472,29 @@ impl<'a> Engine<'a> {
         if let (Some(after), Some(since), false) = (self.s.recenter_after, out_since, leg.flip) {
             if time.saturating_sub(since) >= after && time >= self.next_decide {
                 self.next_decide = time + self.s.decide_every.max(1);
-                let target = around_price(tick, self.pool.tick_spacing(), self.width_now(time));
-                self.out.decisions.push(DecisionRow {
-                    campaign: self.campaign.as_ref().map_or(0, |c| c.id),
-                    time,
-                    block,
-                    tick,
-                    leg: "entry".to_string(),
-                    seconds_stranded: time.saturating_sub(since),
-                    action: "recenter".to_string(),
-                    target_lower: target.map(|t| t.0),
-                    target_upper: target.map(|t| t.1),
-                    expected_wait: None,
-                    expected_flip: None,
-                    expected_close: None,
-                    ..DecisionRow::default()
-                });
-                let decision = self.out.decisions.len() - 1;
-                self.schedule(block, Action::Recenter { decision });
-                return Ok(());
+                // The move opens a new range: over the gas cap it is not
+                // decided, and the next decision tries again.
+                if !self.gas_over_cap() {
+                    let target = around_price(tick, self.pool.tick_spacing(), self.width_now(time));
+                    self.out.decisions.push(DecisionRow {
+                        campaign: self.campaign.as_ref().map_or(0, |c| c.id),
+                        time,
+                        block,
+                        tick,
+                        leg: "entry".to_string(),
+                        seconds_stranded: time.saturating_sub(since),
+                        action: "recenter".to_string(),
+                        target_lower: target.map(|t| t.0),
+                        target_upper: target.map(|t| t.1),
+                        expected_wait: None,
+                        expected_flip: None,
+                        expected_close: None,
+                        ..DecisionRow::default()
+                    });
+                    let decision = self.out.decisions.len() - 1;
+                    self.schedule(block, Action::Recenter { decision });
+                    return Ok(());
+                }
             }
         }
 
@@ -3583,6 +3621,13 @@ impl<'a> Engine<'a> {
                 Policy::Adaptive(params) => {
                     self.adaptive_decision(&params, &leg, &view, &market, time, away)?
                 }
+            };
+            // A flip opens a new range: over the gas cap it is not made.
+            // The position waits, which is what the decision's row says,
+            // and the next decision tries again.
+            let action = match action {
+                PatienceAction::Flip { .. } if self.gas_over_cap() => PatienceAction::Wait,
+                other => other,
             };
             let unit = self.value_unit;
             let (name, target) = match &action {
@@ -3860,6 +3905,19 @@ impl<'a> Stream<'a> {
             })?),
         };
         let gas = GasPrice::new(&settings.gas, settings.value)?;
+        let gas_cap = match settings.max_gas_gwei {
+            None => None,
+            Some(gwei) => Some(
+                whole(gwei * WEI_PER_GWEI)
+                    .filter(|wei| !wei.is_zero())
+                    .ok_or_else(|| {
+                        SimError::Settings(format!(
+                            "entry.max_gas_gwei is {gwei}; set it to the most gwei an entry may \
+                             pay, above 0, or leave it out for no cap"
+                        ))
+                    })?,
+            ),
+        };
         let engine = Engine {
             s: settings,
             routes: settings
@@ -3890,6 +3948,7 @@ impl<'a> Stream<'a> {
             gas_wei: 0.0,
             block: 0,
             fees: settings.block_fees.clone(),
+            gas_cap,
             acting: ("", 0),
             capital_ppm,
             share_cap,
