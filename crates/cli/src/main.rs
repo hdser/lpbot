@@ -10,6 +10,7 @@
 //! backtest, the load and the calibration). `watch-pools` keeps the live
 //! tables current from the node, block by block.
 
+mod agent_basis;
 mod agent_board;
 mod agent_brief;
 mod agent_cmd;
@@ -36,6 +37,7 @@ mod pool_stats_cmd;
 mod rank_cmd;
 mod run_cmd;
 mod select_cmd;
+mod select_family;
 mod select_ops;
 mod supervisor_list;
 mod supervisor_procs;
@@ -162,7 +164,7 @@ enum Command {
     /// Follow a forward experiment at the head as paper mode does, and carry
     /// out each of the engine's actions on the chain: on a local fork with
     /// --test-account, or through the owner's Safe and roles modifier.
-    Live(LiveArgs),
+    Live(Box<LiveArgs>),
     /// Hold new entries: set the pause flag. Open positions stay under their
     /// own rules.
     Pause(PauseArgs),
@@ -780,6 +782,12 @@ struct EvaluateArgs {
     /// Replays run at the same time; all cores by default.
     #[arg(long)]
     jobs: Option<usize>,
+    /// Replay every score. Without it a stored score is kept when what it
+    /// was computed from is unchanged (this build of lpbot, the run's
+    /// settings, the decisions up to it and the history up to the last
+    /// block it read), and the file written is the same either way.
+    #[arg(long)]
+    full: bool,
 }
 
 #[derive(Args)]
@@ -1027,10 +1035,47 @@ struct LiveArgs {
     price_limit_ppm: u32,
     #[arg(long, default_value_t = 5_000)]
     max_swap_impact_ppm: u32,
+    /// The most an exit's swap may give up against the pool's price when
+    /// it is sent, the pool's fee included.
     #[arg(long, default_value_t = 30_000)]
     exit_max_swap_impact_ppm: u32,
     #[arg(long, default_value_t = 6)]
     max_actions_per_day: usize,
+    /// The tolerance on an exit: its swap must give at least the amount at
+    /// the pool's price when it is sent, less the pool's fee, less this.
+    /// Defaults to --slippage-ppm; at most --max-slippage-ppm.
+    #[arg(long)]
+    exit_slippage_ppm: Option<u32>,
+    /// How far the pool's price may be from its own average and from the
+    /// pair's other pool for an entry: beyond it the entry is not made.
+    #[arg(long, default_value_t = 10_000)]
+    max_price_gap_ppm: u32,
+    /// The floor under an exit's swap: how far the pool's price may be
+    /// from the pair's other pool (with none, from its own average). Beyond
+    /// it the swap is put off and tried again at every step.
+    #[arg(long, default_value_t = 30_000)]
+    exit_max_deviation_ppm: u32,
+    /// How often in a row an exit may fail before the pause flag is set to
+    /// exit. The exit goes on being tried at every step.
+    #[arg(long, default_value_t = 5)]
+    max_exit_failures: u32,
+    /// The time the pool's own average price is taken over, from its
+    /// oracle, such as 5m. 0s leaves that comparison out.
+    #[arg(long, default_value = "5m")]
+    price_average_window: String,
+    /// The fee tiers, in order, in which the pair's other pool is looked
+    /// for through the factory: the first that is not the run's own pool
+    /// and has at least a hundredth of its liquidity at the price is what
+    /// its price is compared with. `none` leaves that comparison out.
+    #[arg(long, default_value = "500,3000")]
+    twin_fees: String,
+    /// A public endpoint whose head the local node's is compared with
+    /// before an entry: behind it by more than --max-head-lag-blocks, the
+    /// trader is exit-only. Without it that check is left out.
+    #[arg(long)]
+    public_rpc: Option<String>,
+    #[arg(long, default_value_t = 2)]
+    max_head_lag_blocks: u64,
     /// The highest fee a gas an entry pays, in gwei; exits pay up to five times it.
     #[arg(long, default_value_t = 30.0)]
     max_gas_gwei: f64,
@@ -1216,15 +1261,26 @@ fn real_main() -> Result<()> {
         Command::RunnerJob { spec } => agent_runner::job(&spec),
         Command::RunnerModelJob { spec } => agent_runner::model_job(&spec),
         Command::Run(args) => {
-            let _operations = agent_lock::lake(&backfill_cmd::data_dir(args.data_dir.as_deref()))?;
+            let operations = agent_lock::lake(&backfill_cmd::data_dir(args.data_dir.as_deref()))?;
+            let held = std::time::Instant::now();
             let runs = resolve(&args.experiment)?;
             print_runs(&runs, args.experiment.show_config);
             println!();
-            run_cmd::run(
+            // The store's lock is held while the histories are read, not
+            // while the runs are replayed and written.
+            run_cmd::run_with(
                 &runs,
                 &backfill_cmd::data_dir(args.data_dir.as_deref()),
                 &args.results_dir,
                 &args.chain,
+                move || {
+                    drop(operations);
+                    println!(
+                        "The stored history was read in {:.1} s, under the store's lock; the \
+                         replays that follow do not hold it.",
+                        held.elapsed().as_secs_f64()
+                    );
+                },
             )
         }
         Command::Explain(args) => {
@@ -1391,6 +1447,16 @@ fn real_main() -> Result<()> {
                     })
                 }
             };
+            let price_average = run_cmd::parse_duration(&args.price_average_window)
+                .and_then(|seconds| u32::try_from(seconds).ok())
+                .ok_or_else(|| {
+                    anyhow::anyhow!(
+                        "--price-average-window {}: give a duration such as 5m, or 0s to leave \
+                         the pool's own average out",
+                        args.price_average_window
+                    )
+                })?;
+            let twin_fees = live_cmd::parse_twin_fees(&args.twin_fees)?;
             live_cmd::live(live_cmd::LiveArgs {
                 runs: &runs,
                 root: &backfill_cmd::data_dir(args.data_dir.as_deref()),
@@ -1421,9 +1487,17 @@ fn real_main() -> Result<()> {
                     max_swap_impact_ppm: args.max_swap_impact_ppm,
                     exit_max_swap_impact_ppm: args.exit_max_swap_impact_ppm,
                     max_actions_per_day: args.max_actions_per_day,
+                    exit_slippage_ppm: args.exit_slippage_ppm.unwrap_or(args.slippage_ppm),
+                    max_price_gap_ppm: args.max_price_gap_ppm,
+                    exit_max_deviation_ppm: args.exit_max_deviation_ppm,
                 },
                 gas_cap_wei: (args.max_gas_gwei * 1e9) as u128,
                 heartbeat,
+                max_exit_failures: args.max_exit_failures,
+                price_average: (price_average > 0).then_some(price_average),
+                twin_fees: &twin_fees,
+                public_rpc: args.public_rpc.as_deref(),
+                max_head_lag_blocks: args.max_head_lag_blocks,
             })
         }
         Command::Watchdog(args) => {
@@ -1901,28 +1975,30 @@ fn real_main() -> Result<()> {
                 return Ok(());
             }
             if let AgentCommand::Evaluate(e) = &command {
-                let _operations = agent_lock::lake(&root)?;
-                let horizons = agent_eval::parse_horizons(&e.horizons)?;
-                let jobs = e.jobs.unwrap_or_else(|| {
-                    std::thread::available_parallelism().map_or(4, std::num::NonZeroUsize::get)
-                });
+                let scoring = agent_eval::Scoring {
+                    horizons: agent_eval::parse_horizons(&e.horizons)?,
+                    jobs: e.jobs.unwrap_or_else(|| {
+                        std::thread::available_parallelism().map_or(4, std::num::NonZeroUsize::get)
+                    }),
+                    full: e.full,
+                };
                 let chosen: Vec<&ResolvedRun> = if args.run.is_some() || args.agent.is_some() {
                     vec![pick_run(&runs, args.run, args.agent.as_deref())?]
                 } else {
                     runs.iter().collect()
                 };
-                let mut reports = Vec::new();
-                for run in chosen {
-                    let Some(who) = agent_log::identity(&run.config.strategies[0])? else {
-                        continue;
-                    };
-                    let report =
-                        agent_eval::evaluate(run, &who, &root, &args.chain, &horizons, jobs)?;
-                    print!("{}", report.describe());
-                    reports.push(report);
-                }
-                if reports.is_empty() {
+                // The store's lock is held in here and nowhere after it:
+                // the replays work on what was read.
+                let loads = agent_eval::load(&chosen, &root, &args.chain)?;
+                if loads.agents.is_empty() {
                     bail!("no run of the experiment is decided by an agent (agent.decisions)");
+                }
+                print!("{}", loads.describe());
+                let mut reports = Vec::new();
+                for loaded in loads.agents {
+                    let report = agent_eval::score(&loaded, &args.chain, &scoring)?;
+                    print!("{}{}", report.describe(), report.work());
+                    reports.push(report);
                 }
                 if reports.len() > 1 {
                     println!();
@@ -2182,14 +2258,14 @@ fn real_main() -> Result<()> {
                 .duration_since(std::time::UNIX_EPOCH)
                 .map_or(0, |since| since.as_secs());
             let (plan, approval) = select_ops::approved_plan(&args.plan, max_age, now)?;
-            let taken: usize = plan
-                .tracks
-                .iter()
-                .map(|t| t.lines.iter().filter(|l| l.share > 0.0).count())
-                .sum();
+            // On a track of families the shares are the families'.
+            let (taken, families) = select_cmd::read_ladder_plan(&args.plan)?.with_a_share();
+            let families = families
+                .map(|count| format!(" and {count} family(ies)"))
+                .unwrap_or_default();
             println!(
-                "The trader takes {}: ladder `{}` as of {}, approved by {}, {taken} candidate(s) \
-                 with a share.",
+                "The trader takes {}: ladder `{}` as of {}, approved by {}, {taken} \
+                 candidate(s){families} with a share.",
                 args.plan.display(),
                 plan.ladder,
                 plan.as_of,

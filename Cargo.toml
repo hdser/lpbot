@@ -42,5 +42,9 @@ postgres = "0.19"
 arrow-array = "60"
 arrow-schema = "60"
 parquet = { version = "60", default-features = false, features = ["arrow", "snap"] }
-serde_json = "1"
+# float_roundtrip: a number read back from JSON is the number that was
+# written. Without it about one computed value in ten comes back one unit in
+# the last place off, and stored scores could not be kept as they are
+# (`lpbot agent evaluate`).
+serde_json = { version = "1", features = ["float_roundtrip"] }
 ureq = { version = "2", features = ["json"] }

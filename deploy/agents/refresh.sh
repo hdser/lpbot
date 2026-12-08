@@ -4,7 +4,13 @@
 #   deploy/agents/refresh.sh [experiment.yml ...]
 #       scores, replays and loads each panel: `lpbot agent evaluate`, then
 #       `lpbot run` into runs/<experiment without "agent-">, then
-#       `lpbot load-results`. A minute or two a panel: hourly.
+#       `lpbot load-results`. Hourly. The scoring keeps the stored scores
+#       that cannot have changed and replays the rest (the decisions that
+#       are new or whose horizon was not over), so it does not grow with
+#       the run; after a rebuild of the binary it replays every score once.
+#       The first two hold the store's lock only while they read the
+#       history, and say for how long: a paper run's step or an agent's
+#       look waits for the reading, not for the replays.
 #   deploy/agents/refresh.sh --looks [experiment.yml ...]
 #       loads only the looks decided since the last load, with their
 #       reasoning (`lpbot load-looks`), without replays: every minute.

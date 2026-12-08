@@ -82,9 +82,11 @@ pub struct TransactionRow {
     pub decided_block: Option<i64>,
     pub decided_time: Option<i64>,
     /// How far it got: `intent`, `planned`, `simulated`, `sent`,
-    /// `confirmed`, `reconciled`, `reverted` or `abandoned`.
+    /// `confirmed`, `reconciled`, `reverted`, `abandoned`, or `put_off`
+    /// for an exit that failed and is still being tried.
     pub state: String,
-    /// Why it was abandoned, what the simulation or the read-back said.
+    /// Why it was abandoned or put off, what the simulation or the
+    /// read-back said.
     pub note: Option<String>,
     /// Where the transaction went.
     pub target: Option<String>,

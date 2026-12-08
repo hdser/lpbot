@@ -10,7 +10,7 @@ use lpbot_core::experiment::{resolve_experiment, ResolvedRun, RunOverrides};
 use serde_json::Value;
 
 use crate::agent_cmd::{self, Decision};
-use crate::agent_eval::{evaluate, parse_horizons};
+use crate::agent_eval::{evaluate, parse_horizons, Scoring};
 use crate::agent_log::{self, Expectation};
 use crate::agent_peers;
 use crate::chain_cmd::chain_addresses;
@@ -65,6 +65,15 @@ fn stored() -> agent_cmd::Forward {
         rpc: None,
         max_lag: u64::MAX,
         wait: 0,
+    }
+}
+
+/// Scoring over these horizons, keeping the stored scores that stand.
+fn scoring_over(horizons: &str, jobs: usize) -> Scoring {
+    Scoring {
+        horizons: parse_horizons(horizons).unwrap(),
+        jobs,
+        full: false,
     }
 }
 
@@ -197,8 +206,8 @@ fn two_agents_one_reading_the_other_up_to_its_own_look_and_both_scored() {
     assert!(a_as_of[2] > b_as_of);
 
     // Scores of a, over the next look and six hours.
-    let horizons = parse_horizons("next,6h").unwrap();
-    let report = evaluate(run_a, &who_a, &p.lake, chain, &horizons, 2).unwrap();
+    let scoring = scoring_over("next,6h", 2);
+    let report = evaluate(run_a, &p.lake, chain, &scoring).unwrap();
     assert_eq!(report.scored, 4);
     let scores = agent_log::read_records(&agent_log::scores_path(&who_a.decisions)).unwrap();
     assert_eq!(scores.len(), 8);
@@ -268,7 +277,7 @@ fn two_agents_one_reading_the_other_up_to_its_own_look_and_both_scored() {
     assert!(evals.len() < scores.len());
 
     // b's own scores: staying out while flat is cash, the best there is.
-    let report_b = evaluate(run_b, &who_b, &p.lake, chain, &horizons, 2).unwrap();
+    let report_b = evaluate(run_b, &p.lake, chain, &scoring).unwrap();
     assert_eq!(report_b.scored, 2);
     let (_, next) = &report_b.tallies[0];
     assert_eq!((next.decisions, next.best, next.open), (2, 2, 0));
@@ -332,9 +341,8 @@ fn a_forward_evaluation_retains_partial_scores_without_handing_them_to_peers() {
         format!("{{\"look\":{first_look},\"at\":{at},\"action\":\"stay_out\",\"next\":\"1h\"}}\n"),
     )
     .unwrap();
-    let who = agent_cmd::identity_of(&run).unwrap();
-    let horizons = parse_horizons("next,30m,2h").unwrap();
-    evaluate(&run, &who, &lake, "ethereum", &horizons, 1).unwrap();
+    let scoring = scoring_over("next,30m,2h", 1);
+    evaluate(&run, &lake, "ethereum", &scoring).unwrap();
     let scores = agent_log::read_records(&agent_log::scores_path(&decisions)).unwrap();
     assert_eq!(scores.len(), 3);
     assert_eq!(

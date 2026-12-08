@@ -184,7 +184,7 @@ The session shows the look at the head as it is then, decides it there, and star
 | Wait for questions between looks | `target/release/lpbot agent inbox <experiment> --agent <name> --wait 1d`, in the background: it returns as soon as a question arrives, or as soon as the agent's own next look is due |
 | Answer one | `target/release/lpbot agent answer <experiment> --agent <name> --ask <id> --answer "..." [--would stay_out\|hold\|exit\|enter] [--confidence <0-1>]` |
 | See who asked and answered what | `target/release/lpbot agent board <experiment>` |
-| Score the decisions and put the run on the dashboards so far | On the node machine cron does it, below. By hand: `deploy/agents/refresh.sh experiments/agent-usdc-weth-forward.yml`, which runs `target/release/lpbot agent evaluate` (each decision against cash and holding, into `<name>.eval.jsonl` beside the decisions), then `target/release/lpbot run ... --results-dir runs/usdc-weth-forward`, then `lpbot load-results`. `lpbot run` writes the agent tables too (`agent_looks`, `agent_scores`), which the `Agents` dashboard reads. A panel of several agents is scored and loaded the same way |
+| Score the decisions and put the run on the dashboards so far | On the node machine cron does it, below. By hand: `deploy/agents/refresh.sh experiments/agent-usdc-weth-forward.yml`, which runs `target/release/lpbot agent evaluate` (each decision against cash and holding, into `<name>.eval.jsonl` beside the decisions), then `target/release/lpbot run ... --results-dir runs/usdc-weth-forward`, then `lpbot load-results`. `lpbot run` writes the agent tables too (`agent_looks`, `agent_scores`), which the `Agents` dashboard reads. A panel of several agents is scored and loaded the same way. `agent evaluate` keeps the stored scores that cannot have changed and replays the rest; `--full` replays them all and writes the same file |
 | Put the looks decided since on the dashboard, without the replays | `deploy/agents/refresh.sh --looks`, which runs `target/release/lpbot load-looks <experiment>`: each look with its reasoning, in seconds |
 
 **Keeping the agents dashboard current.** Grafana reads Postgres, not the agents' files, so something has to load them. Two cron lines on the node machine do it for every forward panel with decisions on disk (an experiment under `experiments/` with `to: open`):
@@ -196,7 +196,10 @@ crontab -e     # then add these two lines
 ```
 
 - Every minute, `--looks` loads the looks decided since, with their reasoning and stances, from each agent's log (`lpbot load-looks`). It needs no replay, does nothing when nothing changed, and writes a line to the log only when it loads something.
-- At 17 minutes past each hour, the full refresh scores every decision, replays each run into `runs/<experiment without "agent-">` and loads the results, the scores and the looks: a minute or two a panel, at low priority. Its full output is in `logs/agent-refresh-last.log`.
+- At 17 minutes past each hour, the full refresh scores the decisions, replays each run into `runs/<experiment without "agent-">` and loads the results, the scores and the looks, at low priority. Its full output is in `logs/agent-refresh-last.log`.
+- It replays only the scores that can still change. A score that ended at a look is kept as stored while what it was computed from is unchanged, so each hour replays the decisions that are new and those whose horizon was not over the hour before: over `next,1d`, the last day's, however long the run has been going. A build from before this change (one whose `target/release/lpbot agent evaluate --help` does not list `--full`) replays every score every hour, which took 7 minutes on 28 November 2026 and 17 on 7 December. Each agent's summary in the log ends with how many scores were replayed and how many kept. `target/release/lpbot agent evaluate <experiment> --full` replays them all and writes the same file.
+- The first refresh after a rebuild of the binary replays every score once, since a score is kept only by the build that computed it: that hour's refresh takes as long as every hour's used to. So does the first refresh on the first build with this change, since the scores stored before it do not say what they were computed with.
+- It holds the store's lock only while it reads the history: once in `agent evaluate`, for all the agents of the panel together, and once in `lpbot run`. Each prints how long that was (`The stored history was read in ... s`). A paper run's step, an agent's look or a turn of the Codex runner that falls in those seconds waits for them; none waits for the replays, which used to hold the lock too. How long the two reads take on the node has not been measured: look at those two lines after the first refresh.
 - Both read only what is stored. The agents bring the store up to the head at each look, so results and scores reach as far as the newest look of any agent on the pool; nothing runs `agent next` for them. The dashboard itself refreshes every minute.
 - A new panel shows on the dashboard from the first full refresh after its first decision: the dashboard lists an experiment once its runs are loaded.
 
@@ -249,7 +252,7 @@ deploy/history/daily.sh
 deploy/selection/nightly.sh
 ```
 
-`deploy/selection/nightly.sh` replays every frozen forward rule (a file under `experiments/` with `to: open` and no decisions file) into `runs/forward-rules`, then runs `lpbot select ladder selection/ladder.yml`. **The ladder every night:** one cron line, after the history job:
+`deploy/selection/nightly.sh` replays every frozen forward rule (a file under `experiments/` with `to: open` and no decisions file) into `runs/forward-rules` and each family's random-entry twins (`experiments/forward-twins-*.yml`) into `runs/forward-twins/<family>`, then runs `lpbot select ladder selection/ladder.yml`. It replays a rule only when the ladder file reads that replay: a rule whose paper run the file reads (`runs/paper/<experiment>`) is skipped, since the paper run keeps those tables current by itself, and nothing is replayed for a file that does not name `runs/forward-rules`. The last run's output names each rule it skipped and why. **The ladder every night:** one cron line, after the history job:
 
 ```sh
 13 5 * * *  $HOME/lpbot/deploy/selection/nightly.sh >> $HOME/lpbot/logs/select-nightly.log 2>&1
@@ -267,6 +270,32 @@ With a database (`LPBOT_DB_URL`, else `POSTGRES_PASSWORD` in `deploy/.env`) it a
 
 `selection/ladder.yml` is a copy of `selection/ladder.example.yml` with the owner's gates. The last command prints where every forward run stands, rule or agent, what each still needs, and the plan; it writes `data/selection/<ladder>.json` and sends nothing. An agent panel is in the ladder once `deploy/agents/refresh.sh` has scored and replayed it into its results folder (hourly from cron); for the agents' gates it must score a day's horizon, `--horizons next,1d`. Once a day is often enough for the rules. Do not edit a forward experiment file once it runs: its commit is the proof of when the settings were fixed.
 
+**The ladder by family.** A track that names `families` in place of `results` is judged family by family (`docs/DESIGN.md`, "Families"): all the runs of one rule as one candidate, and the families of one bet on one share. `selection/ladder.proposed.yml` is the audit's proposal of 8 December 2026 for the three rule families running on paper. The owner has not confirmed its numbers. To see where the families stand on them, on the node:
+
+```sh
+cd ~/lpbot
+target/release/lpbot select ladder selection/ladder.proposed.yml
+```
+
+It reads the paper runs' tables where they are (`runs/paper/forward-*`), so nothing is replayed first, and writes `data/selection/proposed.json`. To make it the nightly ladder, copy it to `selection/ladder.yml`, give the ladder a name of its own and set every number: the cron line above then runs it, replaying nothing. While it is called `proposed` its rows of `standings` are marked as placeholder gates, as the example's are.
+
+What it prints for each track of families:
+
+| Line | Reads as |
+| --- | --- |
+| One line a family | Its bet, runs, runs that traded, days, campaigns (the days on which any of its runs entered), result (the average of all its runs, the idle ones as zero), worst drawdown of that average, share and standing |
+| `passed` | Through every gate: it shares its bet's share |
+| `needs ...` | Each gate it is short of, with the figure. `random-entry twins to beat: <folder> holds no runs yet` means the family is asked to beat twins nobody has run: it cannot pass until that folder holds them |
+| `dropped: ...` | A drop rule holds (below `drop_below_pct` at any time, or below zero with `drop_negative_after_campaigns` campaigns): no share. Nothing is remembered between nights: it stays dropped only while the rule still holds |
+| `parked: ...` | Fewer than `park_below_campaigns` campaigns after `park_after_days` days: untestable at this pace, no share |
+| The lines under a family | The day it is counted from (`since`), its gates, its twins, and its runs one by one, for information: a run has no share of its own |
+| `Plan: ...` | Each bet's share and the families that split it; a family's share goes equally to its runs that traded |
+| `Together ...` | One equity line for the whole track at the plan's shares, a figure a day, with its result and worst drawdown; then the same for each bet. `if every family held an equal share` marks a line of families that hold no share: what the bet has done together so far |
+
+The twins of a family are forward runs of the same exits entered at random looks: `experiments/forward-twins-<family>-<token>.yml`, the family's file with its entry signal and gates taken out and `entry.random` in their place (5 seeds at 2 rates), on the same pools, capital and costs, from the day the ladder counts the family from. The three families of 8 December 2026 have theirs (`forward-twins-regime-*`, `forward-twins-band-*`, `forward-twins-dip-*`, 280 runs in all). The nightly job replays each into `runs/forward-twins/<family>` when the ladder file reads that folder, before it works out the ladder; by hand it is `target/release/lpbot run experiments/forward-twins-<family>-<token>.yml --results-dir runs/forward-twins/<family>`. A twin file is a baseline, never a candidate: no ladder lists it under `results`, and the nightly job never replays it into `runs/forward-rules`. Its window opens on the family's `since`; change that date in both places or in neither. The gate compares the family's average with the median twin run, so while most twins have not entered yet it asks little more than a result above zero.
+
+The `standings` table and `Runs: ladder and transactions` still show runs, not families: on a track of families each run is listed against the run gates with a share of 0, the cash share is what no family takes, and a run is never shown as passed while its family has not passed. The families, the bets and the joint lines are in the printed output (`logs/select-nightly-last.log`) and in the plan file's `family_tracks`.
+
 ## Keeping the stored history current
 
 The stored history (`DATA_DIR/lake`: every pool's events by day, and the gas prices) is what backtests, the forward rules, the ranking and the pool statistics read. Nothing fills it by itself: the watcher follows the pools live without storing days, and a forward agent brings only its own pool up to the head. One script fetches the rest, and two cron lines run it:
@@ -279,7 +308,7 @@ crontab -e     # then add these two lines
 
 - Every day at 03:23 UTC it stores what is missing for every pool of the universe, up to the newest final block (`lpbot backfill --resume`), then the gas prices of the same blocks (`lpbot gas-history`). It starts from the store itself: the earliest of the pools' newest stored days. A night that was missed, or a week with the machine off, leaves no gap, since the next run fetches all of it.
 - On Sundays at 04:43 UTC it does the same and then replays the whole store and compares every pool with the chain (`--verify`), which is the proof that nothing is missing. Each pool is replayed from its newest stored snapshot, at low priority: the whole run took a minute on the laptop through the tunnel (28 November 2026, 24 pools, 0 differing); allow a few on the node.
-- While it runs it holds the store's lock, as every command on the store does. A look of a forward agent that falls in that time waits for it, and the server runner puts its job off to its next turn. Without the replay that is well under a minute for one day; ten missed days of all 24 pools are about 480,000 logs.
+- While it runs it holds the store's lock, as every command that writes the store does. A look of a forward agent or a paper run's step that falls in that time waits for it, and the server runner puts its job off to its next turn. Without the replay that is well under a minute for one day; ten missed days of all 24 pools are about 480,000 logs.
 - The Sunday replay starts at each pool's newest snapshot (2026-01-31), so it does not cover older days. To check the whole store, from 1 January 2023 to the head, run `nice -n 10 target/release/lpbot backfill --from 2023-01-01 --verify --data-dir /data/lpbot/lake` in `tmux`. It holds the lock for the whole replay, so run it just after an agent's look. Without `--data-dir` or `LPBOT_DATA_DIR`, it starts a new store in `data/lake` and fetches everything from the node again; that happened on 30 November 2026.
 - `make history-daily` runs it by hand; `make history-daily VERIFY=1` with the replay. Running it twice does no harm.
 - It needs the store to exist (`make history FROM=<day>` and `make gas-history FROM=<day>`, or `make gates`) and the binary built from a commit that has `backfill --resume`: `git pull`, then `CARGO_BUILD_JOBS=2 cargo build --release -p lpbot`.
@@ -316,6 +345,8 @@ systemctl --user restart codex-panel.service
 
 A pull that changes `config/mainnet.yml` can change a live run's identity; `cargo test -p lpbot-core the_live_forward_runs_keep_their_identity` on the pulled checkout says whether it does, before anything is rebuilt.
 
+A rebuild also makes the next scoring of each panel replay every score once: the hourly refresh of the Claude panel, and the Codex runner's daily scoring ("Keeping the agents dashboard current", above). A score is kept only by the build that computed it, whatever the rebuild changed. Those replays do not hold the store's lock, so nothing waits for them, but they keep two cores busy for as long as a scoring took before this change (17 minutes for the Claude panel on 7 December 2026, 27 for the Codex panel on 8 December).
+
 ## Paper mode
 
 `lpbot paper <experiment>` follows a forward experiment at the head with virtual positions: the same engine as the backtests, fed each block as it comes. It is a job, in `tmux`, and does not come back after a restart by itself:
@@ -346,6 +377,13 @@ tmux new -d -s paper-dip-usdc "cd ~/lpbot && export LPBOT_DATA_DIR=/data/lpbot/l
 A paper run can be started at any time, before its window opens too: it follows the pool and trades from the window's first day. Builds before the fix of 2 December 2026 could not. Each step read the store from the window's first day once that was later than the base's newest final event, so a run whose window had not opened did one of two things. Queued the evening before, it stopped at its first step (`no events stored for pool … on <the window's first day>`). Started in the minutes after midnight on that first day, as the band runs were at 00:10 on 2 December 2026, it skipped the blocks of the day before that were not yet final (26538694 to 26538704 on USDC/WETH 0.05%), and the replica refused the new day's first swap (`the pool replica refused an event at block 26538708: replay mismatch`). Runs whose window had opened were never affected, and the running ones do not need the fix; a run started from a binary built before it still does this, so rebuild (above) before starting the next forward file. Either error from a build with the fix is a new bug: keep the output.
 
 - Each step (every minute, `--every`) it brings each pool its runs trade, once, and the gas to the head under the store's lock, so a forward agent's look and the nightly jobs wait for it a moment, and the Codex runner puts a look off to its next turn if it finds the lock held; and writes the tables to `runs/paper/<experiment>`; `make load RESULTS=runs/paper/<experiment>` puts them on the dashboards.
+- A step itself waits while another job holds the store's lock, and the run sees no new block meanwhile: a forward agent's catch-up for a moment, the nightly history job for as long as it runs, and the hourly refresh of the agents dashboard only while it reads the history. A build from before this change (no `--full` in `target/release/lpbot agent evaluate --help`) holds the lock for its whole scoring, so every paper run stopped for part of every hour: 7 minutes on 28 November 2026, 17 on 7 December, and 27 on 8 December during the Codex panel's daily scoring. A paper result is a replay and does not depend on when a block was seen; a live run would have been blind. The longest stop of a run, from its log (a restart shows as one too):
+
+  ```sh
+  awk '$1 ~ /^20..-..-..T..:..:..Z$/ { split(substr($1, 12, 8), c, ":"); if (substr($1, 1, 10) != day) { day = substr($1, 1, 10); base += 86400 } t = base + c[1] * 3600 + c[2] * 60 + c[3]; if (seen && t - last > worst) { worst = t - last; at = $1 } last = t; seen = 1 } END { print worst " s, up to " at }' logs/paper-forward-dip-usdc.log
+  ```
+
+  It reads the whole log, so the stops from before the rebuild stay in it; for the last days only, leave the file name out and pipe `tail -n 20000 logs/paper-forward-dip-usdc.log` into it. `docs/AUDIT.md`, action 1, asks for under two minutes for a week.
 - Every 60 steps (about an hour, `--check-every`) it replays the whole history it has seen and prints `equals the replay`, or `DIFFERS from the replay of the same blocks`. A difference is a bug: stop it and keep the output. M2's gate is two weeks of `equals`, with a reorg and a restart in them.
 - The changes it made on final blocks are in `data/paper/<experiment>/<run>.steps.jsonl`: what a live run would have sent. A run set up again (a restart, or an agent's decision) appends only the steps the file does not hold yet; before 29 November 2026 it appended them all again.
 - To carry on after a restart: the same command. It sets every run up again from the stored history.
@@ -360,11 +398,49 @@ target/release/lpbot exit-all --reason "<why>"
 target/release/lpbot resume
 ```
 
-`pause` holds new entries; `exit-all` also asks every position to be taken out; both write `data/pause.json`, and `resume` clears it. A flag that cannot be read counts as paused. Paper mode only reports it; `lpbot live` acts on it at its next step. `lpbot live` also sets it to exit by itself when the holder's value falls through the run's loss limit (the automatic exit): its reason says so, and it stays set until `resume`.
+`pause` holds new entries; `exit-all` also asks every position to be taken out; both write `data/pause.json`, and `resume` clears it. A flag that cannot be read counts as paused. Paper mode only reports it; `lpbot live` acts on it at its next step. `lpbot live` also sets it to exit by itself in two cases, and its reason says which: when the holder's value falls through the run's loss limit (the automatic exit), and when an exit has failed five times in a row ("An exit that keeps failing", below). Either way it stays set until `resume`.
 
 ## Live mode, on a fork only for now
 
 `lpbot live <experiment> --run <id> --rpc <where transactions go> --data-rpc <the node> --test-account` follows the run as paper mode does and carries out each of the engine's new actions on the chain: on a local fork only (`anvil --fork-url http://127.0.0.1:8545 --chain-id 31337`), with Anvil's public development account standing in for the Safe. Its journal and state are in `data/live/<experiment>/`. An action a stop left open (the process killed, the machine switched off) is settled first on the next start, by the same command: what was sent is waited for or found dropped, and what the action still has to do is read from the chain, so a mint that landed is not sent again and a position half taken out is finished. If the open action belongs to a run the experiment does not have, it refuses to start and says which. With a Safe (`--safe`, `--roles`, `--role-key`, `--keeper`, `--signer`) it first checks that the roles modifier runs Roles v2.1.1, is the Safe's only module and has only plain accounts as members. It refuses every chain but a local fork (chain id 31337) until M7 (`docs/PLAN.md`).
+
+When a run starts it prints, one line each, what its exits are held to and which checks run on its pool; a check that lacks what it needs is said to be left out. Read them once: a line that says an exit's swap has NO FLOOR means neither reference below was found.
+
+| Flag | Default | What it does |
+| --- | --- | --- |
+| `--exit-slippage-ppm` | `--slippage-ppm` (3000, 0.3%) | An exit's swap must give at least the amount at the pool's price when it is sent, less the pool's fee, less this. At most `--max-slippage-ppm` |
+| `--exit-max-deviation-ppm` | 30000 (3%) | The floor: an exit's swap is put off while the pool is further than this from the pair's other pool, or with none from its own average |
+| `--max-price-gap-ppm` | 10000 (1%) | An entry is not made while the pool is further than this from its own average or from the pair's other pool |
+| `--price-average-window` | `5m` | The time the pool's own average is taken over, from its oracle. `0s` leaves it out |
+| `--twin-fees` | `500,3000` | The fee tiers the pair's other pool is looked for in; the first that is not the run's own and has at least a hundredth of its liquidity at the price. `none` leaves it out |
+| `--public-rpc` | none | A public endpoint whose head the node's is compared with before an entry; without it that check is left out |
+| `--max-head-lag-blocks` | 2 | Behind the public head by more than this, entries wait and exits go |
+| `--max-exit-failures` | 5 | Tries in a row after which the pause flag is set to exit |
+
+### An exit that keeps failing
+
+An exit (a close, a withdrawal, `exit-all`, the automatic exit) that cannot be carried out is not given up. It stays open in the journal and is tried again at every step, and nothing else of the run is sent meanwhile. Each try is a line of the log, `put off (try N in a row)`, with the reason, and a `put_off` line in `data/live/<experiment>/journal.jsonl`. A stop in the middle changes nothing: the same command goes on with the same exit.
+
+After five tries in a row `lpbot live` prints `error: exit <id> has failed 5 time(s) in a row`, sets the pause flag to exit and goes on trying. Under that flag an engine's exit gives way to the exit-all, which takes out whatever position the chain holds and sells. What to do depends on the reason:
+
+| The reason says | What it means | What to do |
+| --- | --- | --- |
+| the pool's tick is N ticks from the other pool of the pair, or from its own time-weighted tick | The floor: the pool is over 3% from its reference. The liquidity is out already; the other token is held | Usually nothing: it sells by itself once they agree. If the other pool is the one that is wrong (no trading in it), start again with `--twin-fees none` or another tier |
+| the transaction would fail, Too little received | The price moved more than the tolerance between reading it and simulating | Nothing for a few tries. If it goes on, start again with a wider `--exit-slippage-ppm` (at most `--max-slippage-ppm`) |
+| reverted | The same, on the chain: the try cost its gas | As above |
+| is still pending, or may still land | A transaction of the exit is in the mempool | Nothing: it is waited for, and nothing else is sent before it lands or is dropped |
+| gas is over the cap | The base fee is over five times `--max-gas-gwei` | Start again with a higher `--max-gas-gwei` |
+
+If it has to go now, take the position out and sell from the Safe by hand; the next step finds nothing left to do and closes the exit. `lpbot resume` clears the flag once the exit is done: until then entries are held.
+
+The fork tests of this are `crates/exec/tests/exit_bounds.rs` (as of 8 December 2026 written and not yet run: they need a fork of the node):
+
+```sh
+anvil --fork-url http://127.0.0.1:8545 --port 18569 --chain-id 31337
+LPBOT_FORK_RPC=http://127.0.0.1:18569 cargo test -p lpbot-exec --test exit_bounds -- --ignored --test-threads 1 --nocapture
+```
+
+They print the gas an open and a close used with a test account. `safe_fork.rs` prints the same through the Safe and the roles modifier, which is what the engine's `costs.gas_units` are to be set against.
 
 ## The roles policy
 

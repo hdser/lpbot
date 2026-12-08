@@ -9,11 +9,26 @@
 //! any decision, so gas, latency, the share cap, the campaign exits and the
 //! loss limit are the same. The history is read once; the replays run on
 //! several threads.
+//!
+//! Two things keep it from stopping everything else on the store, and from
+//! taking longer every day:
+//!
+//! - The store's lock is held only while the history is read ([`load`]).
+//!   The replays and the scores file need nothing from the store, so a
+//!   paper run or an agent's look waits for the reading, not the scoring.
+//! - A score none of whose replays ran to the end of the stored history
+//!   (`Stop::through`) cannot change while what it was computed from stays
+//!   as it is, so it is kept as stored and not replayed (`agent_basis`).
+//!   What is written is, byte for byte, what replaying every score writes;
+//!   `--full` replays them all anyway.
 
 use std::collections::HashMap;
 use std::fmt::Write as _;
+use std::fs::File;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use anyhow::{anyhow, bail, Result};
 use lpbot_core::experiment::ResolvedRun;
@@ -22,8 +37,10 @@ use lpbot_sim::agent::{ticks_to_pct, AgentAction, AgentDecision, AgentPlan, Obse
 use lpbot_sim::engine::{Output, Settings, Summary, Token};
 use serde_json::{json, Value};
 
+use crate::agent_basis::{self, Basis, Inputs};
+use crate::agent_lock;
 use crate::agent_log::{self, Expectation, Identity, SCHEMA};
-use crate::run_cmd::{parse_duration, prepare_one, Prepared};
+use crate::run_cmd::{parse_duration, prepare_with, Prepared, PreparedCache};
 
 /// How long a decision is left alone before it is scored: until the
 /// agent's own next look, or a duration.
@@ -151,6 +168,28 @@ impl Stop {
             _ => Stop::Head,
         }
     }
+
+    /// The time of the newest block a replay with this stop read, when
+    /// that does not depend on where the stored history ends: its outcome
+    /// is then the same however much history is stored after it. `None`
+    /// when it ran to the end of the history: more history changes it.
+    fn through(self, prepared: &Prepared, end: End) -> Option<u64> {
+        match self {
+            // The history is cut where the look was seen.
+            Stop::Seen(at) => (at < prepared.settings.trade_to).then_some(at),
+            // A forward run shows a look that is due at the newest block.
+            Stop::Head if prepared.settings.agent_forward => None,
+            // Stopped at the first block at or after the look.
+            Stop::Head | Stop::Due => end.at_look.then_some(end.as_of),
+        }
+    }
+}
+
+/// A replay's end and how far into the history it read.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Replayed {
+    end: End,
+    through: Option<u64>,
 }
 
 /// Runs each plan on the prepared history, on up to `jobs` threads, and
@@ -268,6 +307,32 @@ impl Score {
     pub fn regret(&self) -> f64 {
         self.best().1 - self.decision
     }
+
+    /// The score a stored record holds, as it was computed, for the
+    /// tallies. `None` when the record lacks one of its figures: it is
+    /// replayed then.
+    fn stored(record: &Value) -> Option<Score> {
+        let change = |name: &str| {
+            record["alternatives"]
+                .as_array()?
+                .iter()
+                .find(|a| a["alt"] == name)?["change_pct"]
+                .as_f64()
+        };
+        let open = record["position_open"].as_bool()?;
+        let band = match &record["expect"] {
+            Value::Null => None,
+            expect => Some((expect["held"].as_bool()?, expect["brier"].as_f64())),
+        };
+        Some(Score {
+            horizon: record["horizon"].as_str()?.to_string(),
+            open,
+            decision: change("decision")?,
+            cash: change("cash")?,
+            hold: if open { Some(change("hold")?) } else { None },
+            band,
+        })
+    }
 }
 
 /// The scores of one horizon added up.
@@ -350,9 +415,27 @@ pub struct Report {
     pub scored: usize,
     pub tallies: Vec<(String, Tally)>,
     pub written: std::path::PathBuf,
+    /// Scores worked out by replays this time, and scores kept as stored.
+    pub replayed: usize,
+    pub kept: usize,
 }
 
 impl Report {
+    /// How much of the scoring was replayed, on a line of its own: the
+    /// summary above it reads the same whichever way a score was got.
+    pub fn work(&self) -> String {
+        let total = self.replayed + self.kept;
+        if self.kept == 0 {
+            format!("  All {total} score(s) replayed.\n")
+        } else {
+            format!(
+                "  {} of {total} score(s) replayed; {} kept as stored, what they were computed \
+                 from being unchanged.\n",
+                self.replayed, self.kept
+            )
+        }
+    }
+
     pub fn describe(&self) -> String {
         let s = &self.summary;
         let mut text = format!(
@@ -487,21 +570,165 @@ fn horizon_complete(horizon: &Horizon, start: u64, end: End, next_as_of: Option<
     }
 }
 
+/// How the decisions are to be scored.
+#[derive(Debug, Clone)]
+pub struct Scoring {
+    pub horizons: Vec<Horizon>,
+    /// Replays run at the same time.
+    pub jobs: usize,
+    /// Replay every score, whatever is stored (`--full`).
+    pub full: bool,
+}
+
+/// Held by one scoring of an agent from before its history is read until
+/// its scores are written: two scorings of one agent would each read the
+/// stored scores and the slower would write over the newer.
+fn scoring_lock(decisions: &Path) -> PathBuf {
+    agent_lock::sibling(&agent_log::scores_path(decisions), ".scoring.lock")
+}
+
+/// An agent's run with all that scoring needs from the store, in memory.
+pub struct Loaded<'a> {
+    pub run: &'a ResolvedRun,
+    pub who: Identity,
+    prepared: Prepared,
+    _scoring: Arc<File>,
+}
+
+/// The agent runs of a command, read, and how long the reading held the
+/// store's lock.
+pub struct Loads<'a> {
+    pub agents: Vec<Loaded<'a>>,
+    pub held: Duration,
+}
+
+impl Loads<'_> {
+    pub fn describe(&self) -> String {
+        format!(
+            "The stored history was read in {:.1} s, under the store's lock; the scoring that \
+             follows does not hold it.\n",
+            self.held.as_secs_f64()
+        )
+    }
+}
+
+/// Reads the history of every run among `runs` that an agent decides. The
+/// store's lock is held while they are read, and no longer: it is free
+/// again when this returns, and neither the replays nor the scores file
+/// need it. Runs on the same pool and window share one history.
+pub fn load<'a>(runs: &[&'a ResolvedRun], root: &Path, chain: &str) -> Result<Loads<'a>> {
+    let mut agents = Vec::new();
+    for run in runs {
+        let strategy = run
+            .config
+            .strategies
+            .first()
+            .ok_or_else(|| anyhow!("the run has no strategy"))?;
+        if let Some(who) = agent_log::identity(strategy)? {
+            agents.push((*run, who));
+        }
+    }
+    // Before the store's lock, so that a scoring that waits for another
+    // holds nothing; and in one order, so that no two wait for each other.
+    let mut paths: Vec<PathBuf> = agents
+        .iter()
+        .map(|(_, who)| scoring_lock(&who.decisions))
+        .collect();
+    paths.sort();
+    paths.dedup();
+    let mut scoring = HashMap::new();
+    for path in paths {
+        let lock = agent_lock::exclusive(&path, false)?;
+        scoring.insert(path, Arc::new(lock));
+    }
+
+    let operations = agent_lock::lake(root)?;
+    let started = Instant::now();
+    let mut cache = PreparedCache::default();
+    let mut loaded = Vec::with_capacity(agents.len());
+    for (run, who) in agents {
+        let prepared = prepare_with(run, root, chain, &mut cache)?;
+        let lock = Arc::clone(&scoring[&scoring_lock(&who.decisions)]);
+        loaded.push(Loaded {
+            run,
+            who,
+            prepared,
+            _scoring: lock,
+        });
+    }
+    let held = started.elapsed();
+    drop(operations);
+    Ok(Loads {
+        agents: loaded,
+        held,
+    })
+}
+
+/// The stored scores that can be kept, by look and horizon. A line that is
+/// not exactly what this build writes for its record is left out, and so
+/// replayed: what is kept goes back into the file as it is. So is a file
+/// that is missing or cannot be read: the scoring writes it anew.
+fn stored_scores(path: &Path) -> HashMap<(u64, String), Value> {
+    let content = std::fs::read_to_string(path).unwrap_or_default();
+    let mut stored = HashMap::new();
+    for line in content
+        .split_inclusive('\n')
+        .filter_map(|line| line.strip_suffix('\n'))
+    {
+        let Ok(record) = serde_json::from_str::<Value>(line) else {
+            continue;
+        };
+        // As it would be written again: a record read back and written
+        // must be the line it was read from.
+        let rewritten = record.to_string();
+        if record["schema"] != SCHEMA || record["kind"] != "eval" || rewritten != line {
+            continue;
+        }
+        if let (Some(look), Some(horizon)) = (record["look"].as_u64(), record["horizon"].as_str()) {
+            stored.insert((look, horizon.to_string()), record);
+        }
+    }
+    stored
+}
+
+/// Reads one agent run's history and scores it: [`load`], then [`score`],
+/// as the command does for each agent of an experiment.
+#[cfg(test)]
+pub fn evaluate(run: &ResolvedRun, root: &Path, chain: &str, scoring: &Scoring) -> Result<Report> {
+    let loaded = load(&[run], root, chain)?
+        .agents
+        .pop()
+        .ok_or_else(|| anyhow!("run {} is not decided by an agent", run.run_id))?;
+    score(&loaded, chain, scoring)
+}
+
 /// Scores every decision of one agent run and writes `<name>.eval.jsonl`.
-pub fn evaluate(
-    run: &ResolvedRun,
-    who: &Identity,
-    root: &std::path::Path,
+/// It reads nothing from the store.
+pub fn score(loaded: &Loaded, chain: &str, scoring: &Scoring) -> Result<Report> {
+    score_as(
+        loaded,
+        chain,
+        scoring,
+        agent_log::now_unix(),
+        agent_basis::build(),
+    )
+}
+
+/// [`score`] at a time on the wall clock and as a build of lpbot.
+fn score_as(
+    loaded: &Loaded,
     chain: &str,
-    horizons: &[Horizon],
-    jobs: usize,
+    scoring: &Scoring,
+    now: u64,
+    build: Option<&str>,
 ) -> Result<Report> {
+    let (run, who, prepared) = (loaded.run, &loaded.who, &loaded.prepared);
+    let (horizons, jobs) = (&scoring.horizons, scoring.jobs);
     let strategy = run
         .config
         .strategies
         .first()
         .ok_or_else(|| anyhow!("the run has no strategy"))?;
-    let prepared = prepare_one(run, root, chain)?;
     let decisions = prepared
         .settings
         .agent
@@ -516,43 +743,121 @@ pub fn evaluate(
             who.decisions.display()
         );
     }
+    // The decisions a look asked for; the rest answer nothing.
+    let decisions = &decisions[..used];
     let expectations: HashMap<u64, Expectation> =
         agent_log::read_records(&agent_log::records_path(&who.decisions))?
             .iter()
             .filter(|r| r["kind"] == "look")
             .filter_map(|r| Some((r["look"].as_u64()?, Expectation::from_json(&r["expect"])?)))
             .collect();
-
-    // The run at every look: each plan stops at the look after its last
-    // decision, which is also where the decision before it, as made, ends.
-    // In a forward run each look is shown where it was seen.
-    let prefixes: Vec<(Vec<AgentDecision>, Stop)> = (0..=used)
-        .map(|k| {
-            let answered = (k < used).then(|| &decisions[k]);
-            (decisions[..k].to_vec(), Stop::seen(&prepared, answered))
+    let written = agent_log::scores_path(&who.decisions);
+    let basis = build.and_then(|build| Basis::of(build, run, who, chain, prepared));
+    let inputs = |basis: &Basis, k: usize, h: usize, through: u64, history: &[u8; 32]| {
+        basis.inputs(&Inputs {
+            index: k,
+            horizon: &horizons[h],
+            decisions: &decisions[..=k],
+            successor: match horizons[h].seconds {
+                None => decisions.get(k + 1),
+                Some(_) => None,
+            },
+            expectation: expectations.get(&decisions[k].look),
+            through,
+            history,
         })
-        .collect();
-    let looks: Vec<(Option<Observation>, End)> = replay_all(&prepared, &prefixes, jobs, |out| {
-        (out.pending.clone(), end_of(out, &prepared))
-    })?;
-    let mut at: Vec<(Observation, u64)> = Vec::with_capacity(used);
-    for (k, decision) in decisions[..used].iter().enumerate() {
-        match &looks[k].0 {
-            Some(o) if o.look == decision.look => at.push((o.clone(), looks[k].1.as_of)),
-            _ => bail!(
-                "decision {} no longer answers the look the run asks; run `lpbot agent next` to see it",
-                k + 1
-            ),
+    };
+    let fees = prepared.settings.block_fees.as_deref();
+
+    // The stored scores that stand: computed by this build from what is
+    // still there, none of it reaching the end of the history as it was.
+    let mut kept: HashMap<(usize, usize), (Value, Score)> = HashMap::new();
+    if let (Some(basis), false) = (&basis, scoring.full) {
+        let stored = stored_scores(&written);
+        let mut candidates = Vec::new();
+        for (k, decision) in decisions.iter().enumerate() {
+            for (h, horizon) in horizons.iter().enumerate() {
+                let Some(record) = stored.get(&(decision.look, horizon.label.clone())) else {
+                    continue;
+                };
+                // Further than the history now reaches: not the same.
+                match record["scored_with"]["through"].as_u64() {
+                    Some(through) if through < prepared.settings.trade_to => {
+                        candidates.push((k, h, record, through));
+                    }
+                    _ => {}
+                }
+            }
+        }
+        let times: Vec<u64> = candidates.iter().map(|c| c.3).collect();
+        let histories = agent_basis::history_through(prepared.events(), fees, &times);
+        for (k, h, record, through) in candidates {
+            let current = inputs(basis, k, h, through, &histories[&through]);
+            if record["scored_with"]["inputs"].as_str() != Some(current.as_str()) {
+                continue;
+            }
+            if let Some(score) = Score::stored(record) {
+                kept.insert((k, h), (record.clone(), score));
+            }
         }
     }
+    let fresh = |k: usize, h: usize| !kept.contains_key(&(k, h));
+
+    // The run at every look that is needed: each plan stops at the look
+    // after its last decision, which is also where the decision before it,
+    // as made, ends. In a forward run each look is shown where it was seen.
+    let mut needed = vec![false; used + 1];
+    for k in 0..used {
+        for (h, horizon) in horizons.iter().enumerate() {
+            if fresh(k, h) {
+                needed[k] = true;
+                needed[k + 1] |= horizon.seconds.is_none();
+            }
+        }
+    }
+    let needed: Vec<usize> = (0..=used).filter(|k| needed[*k]).collect();
+    let prefixes: Vec<(Vec<AgentDecision>, Stop)> = needed
+        .iter()
+        .map(|&k| {
+            (
+                decisions[..k].to_vec(),
+                Stop::seen(prepared, decisions.get(k)),
+            )
+        })
+        .collect();
+    let seen: Vec<(Option<Observation>, End)> = replay_all(prepared, &prefixes, jobs, |out| {
+        (out.pending.clone(), end_of(out, prepared))
+    })?;
+    let mut looks: HashMap<usize, (Option<Observation>, Replayed)> = HashMap::new();
+    for ((&k, (_, stop)), (pending, end)) in needed.iter().zip(&prefixes).zip(seen) {
+        if k < used && pending.as_ref().map(|o| o.look) != Some(decisions[k].look) {
+            bail!(
+                "decision {} no longer answers the look the run asks; run `lpbot agent next` to see it",
+                k + 1
+            );
+        }
+        let through = stop.through(prepared, end);
+        looks.insert(k, (pending, Replayed { end, through }));
+    }
+    // The look a decision answered, as the run saw it, and the block's time.
+    let at = |k: usize| -> Option<(&Observation, u64)> {
+        let (pending, replayed) = looks.get(&k)?;
+        Some((pending.as_ref().filter(|_| k < used)?, replayed.end.as_of))
+    };
 
     // Every alternative that needs a replay of its own.
     let mut jobs_list: Vec<(usize, usize, Alt)> = Vec::new();
     let mut plans: Vec<(Vec<AgentDecision>, Stop)> = Vec::new();
-    for (k, (o, _)) in at.iter().enumerate() {
+    for k in 0..used {
+        let Some((o, _)) = at(k) else {
+            continue;
+        };
         let open = o.position.is_some();
         let chosen = amounts_to(&decisions[k].action, open);
         for (h, horizon) in horizons.iter().enumerate() {
+            if !fresh(k, h) {
+                continue;
+            }
             let mut alts = vec![Alt::Decision];
             if chosen != Alt::Cash {
                 alts.push(Alt::Cash);
@@ -583,44 +888,63 @@ pub fn evaluate(
                 // where that look was seen.
                 let stop = match horizon.seconds {
                     Some(_) => Stop::Due,
-                    None => Stop::seen(&prepared, decisions.get(k + 1).filter(|_| k + 1 < used)),
+                    None => Stop::seen(prepared, decisions.get(k + 1)),
                 };
                 jobs_list.push((k, h, alt));
                 plans.push((plan, stop));
             }
         }
     }
-    let ends = replay_all(&prepared, &plans, jobs, |out| end_of(out, &prepared))?;
-    let mut found: HashMap<(usize, usize, Alt), End> = HashMap::new();
-    for (job, end) in jobs_list.into_iter().zip(ends) {
-        found.insert(job, end);
+    let ends = replay_all(prepared, &plans, jobs, |out| end_of(out, prepared))?;
+    let mut found: HashMap<(usize, usize, Alt), Replayed> = HashMap::new();
+    for ((job, (_, stop)), end) in jobs_list.into_iter().zip(&plans).zip(ends) {
+        let through = stop.through(prepared, end);
+        found.insert(job, Replayed { end, through });
     }
 
     let sign = rise_sign(&prepared.settings);
     let mut records = Vec::new();
+    // The records replayed now, and how far into the history each read.
+    let mut replayed: Vec<(usize, usize, usize, Option<u64>)> = Vec::new();
     let mut tallies: Vec<(String, Tally)> = horizons
         .iter()
         .map(|h| (h.label.clone(), Tally::default()))
         .collect();
-    for (k, (o, start_as_of)) in at.iter().enumerate() {
-        let open = o.position.is_some();
-        let chosen = amounts_to(&decisions[k].action, open);
-        let next_label = duration_label(decisions[k].next_look);
+    for k in 0..used {
         for (h, horizon) in horizons.iter().enumerate() {
+            if let Some((record, score)) = kept.get(&(k, h)) {
+                tallies[h].1.add(score);
+                let mut record = record.clone();
+                record["scored_unix"] = json!(now);
+                records.push(record);
+                continue;
+            }
+            let (o, start_as_of) = at(k).expect("replayed for a score that is not kept");
+            let open = o.position.is_some();
+            let chosen = amounts_to(&decisions[k].action, open);
+            let next_label = duration_label(decisions[k].next_look);
+            // Every replay the score is worked out from.
+            let mut read = vec![looks[&k].1.through];
             let decision_end = if horizon.seconds.is_none() {
-                looks[k + 1].1
+                looks[&(k + 1)].1
             } else {
                 found[&(k, h, Alt::Decision)]
             };
-            let end_for = |alt: Alt| -> End {
+            read.push(decision_end.through);
+            let decision_end = decision_end.end;
+            let mut end_for = |alt: Alt| -> End {
                 if alt == chosen {
                     decision_end
                 } else {
-                    found[&(k, h, alt)]
+                    let other = found[&(k, h, alt)];
+                    read.push(other.through);
+                    other.end
                 }
             };
             let change = |end: End| end.result_pct - o.result_pct;
-            let price = moves(prepared.events(), sign, *start_as_of, decision_end.as_of);
+            let cash = change(end_for(Alt::Cash));
+            let hold = open.then(|| change(end_for(Alt::Hold)));
+            let price = moves(prepared.events(), sign, start_as_of, decision_end.as_of);
             let expect = expectations.get(&decisions[k].look);
             let band = match (horizon.seconds, expect, price) {
                 (None, Some(expect), Some(price)) => band_score(expect, &price),
@@ -630,8 +954,8 @@ pub fn evaluate(
                 horizon: horizon.label.clone(),
                 open,
                 decision: change(decision_end),
-                cash: change(end_for(Alt::Cash)),
-                hold: open.then(|| change(end_for(Alt::Hold))),
+                cash,
+                hold,
                 band,
             };
             tallies[h].1.add(&score);
@@ -643,12 +967,18 @@ pub fn evaluate(
                 alternatives.push(json!({"alt": "hold", "action": "hold", "change_pct": hold}));
             }
             let (best, _) = score.best();
-            let seconds = decision_end.as_of.saturating_sub(*start_as_of);
+            let seconds = decision_end.as_of.saturating_sub(start_as_of);
             let next = if horizon.seconds.is_none() {
-                at.get(k + 1)
+                at(k + 1)
             } else {
                 None
             };
+            // The newest block any of them read, when all stopped at one.
+            let through = read
+                .into_iter()
+                .collect::<Option<Vec<u64>>>()
+                .and_then(|read| read.into_iter().max());
+            replayed.push((records.len(), k, h, through));
             records.push(json!({
                 "schema": SCHEMA,
                 "kind": "eval",
@@ -664,7 +994,7 @@ pub fn evaluate(
                 "horizon": horizon.label,
                 "horizon_seconds": horizon.seconds.unwrap_or(seconds),
                 "scored_seconds": seconds,
-                "complete": horizon_complete(horizon, *start_as_of, decision_end, next.map(|(_, as_of)| *as_of)),
+                "complete": horizon_complete(horizon, start_as_of, decision_end, next.map(|(_, as_of)| as_of)),
                 "next_look": next.map(|(observation, _)| observation.look),
                 "next_as_of": next.map(|(_, as_of)| as_of),
                 "ended": if decision_end.at_look { "look" } else { "window_end" },
@@ -685,13 +1015,31 @@ pub fn evaluate(
                     }),
                     _ => Value::Null,
                 },
-                "scored_unix": agent_log::now_unix(),
+                "scored_unix": now,
             }));
         }
     }
+    // What each new score was computed from, for the next scoring to
+    // compare. One that read to the end of the history has no `through`:
+    // more history changes it, so it is never kept.
+    let times: Vec<u64> = replayed.iter().filter_map(|r| r.3).collect();
+    let histories = match &basis {
+        Some(_) => agent_basis::history_through(prepared.events(), fees, &times),
+        None => HashMap::new(),
+    };
+    for &(index, k, h, through) in &replayed {
+        let digest = basis
+            .as_ref()
+            .zip(through)
+            .map(|(basis, through)| inputs(basis, k, h, through, &histories[&through]));
+        records[index]["scored_with"] = json!({
+            "build": build,
+            "through": digest.as_ref().and(through),
+            "inputs": digest,
+        });
+    }
     // Replaced whole: a peer reading the scores now sees the old ones or
     // the new ones, never a file that is missing for a moment.
-    let written = agent_log::scores_path(&who.decisions);
     agent_log::write_records(&written, &records)?;
     Ok(Report {
         name: who.name.clone(),
@@ -701,6 +1049,8 @@ pub fn evaluate(
         scored: used,
         tallies,
         written,
+        replayed: replayed.len(),
+        kept: records.len() - replayed.len(),
     })
 }
 
@@ -896,3 +1246,7 @@ mod tests {
 #[cfg(test)]
 #[path = "agent_panel_tests.rs"]
 mod panel_tests;
+
+#[cfg(test)]
+#[path = "agent_eval_tests.rs"]
+mod stored_tests;

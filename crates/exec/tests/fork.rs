@@ -420,6 +420,9 @@ fn the_trader_carries_out_an_entry_and_its_close_and_reads_each_back() {
             max_swap_impact_ppm: 10_000,
             exit_max_swap_impact_ppm: 50_000,
             max_actions_per_day: 10,
+            exit_slippage_ppm: 3_000,
+            max_price_gap_ppm: 10_000,
+            exit_max_deviation_ppm: 30_000,
         },
         fees: FeePolicy {
             priority_wei: 1_000_000_000,
@@ -432,6 +435,8 @@ fn the_trader_carries_out_an_entry_and_its_close_and_reads_each_back() {
         gas_cap: 500_000_000_000,
         journal: Journal::new(&journal_path),
         actions: ActionLog::new(),
+        watch: lpbot_exec::trader::PriceWatch::default(),
+        outside: lpbot_exec::trader::Outside::default(),
     };
     trader.check_custody().unwrap();
     let mut sign = |tx: &Eip1559Tx| key.sign(tx).map_err(anyhow::Error::from);

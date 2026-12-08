@@ -4826,6 +4826,16 @@ impl<'a> Stream<'a> {
         &self.engine.out.steps
     }
 
+    /// The pool as the replica holds it after the newest event fed: its
+    /// square-root price, tick and in-range liquidity. The engine's own
+    /// virtual positions and swaps do not change it, so it is what the
+    /// chain's pool holds at the end of that event's block, and a live run
+    /// compares the two there (`lpbot_risk::checks::check_replica`).
+    pub fn pool_state(&self) -> (U256, i32, u128) {
+        let pool = &self.engine.pool;
+        (pool.sqrt_price_x96(), pool.tick(), pool.liquidity())
+    }
+
     /// The gas prices of the blocks, as they are stored further.
     pub fn set_block_fees(&mut self, fees: Arc<BlockFees>) {
         self.engine.fees = Some(fees);

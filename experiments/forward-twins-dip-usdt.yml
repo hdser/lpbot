@@ -1,0 +1,35 @@
+# The random-entry twins of the dip buyer forward (experiments/forward-dip-usdt.yml), for the
+# ladder's `beat_twins` gate (selection/ladder.proposed.yml; docs/AUDIT.md, action 8, 8 December 2026).
+# The family's runs with its move signal taken out and a random draw in their place
+# (entry.random: 5 seeds at 2 rates, a five-minute look; the rates of its twins on history (experiments/r1twin-fwd-*.yml)):
+# 600 and 1,200 ticks in the zone choice, 7 and 14 days, a 5% stop, out on the first round trip, a day's wait, left in place.
+# The same pools, capital and costs. The window opens on the day the ladder counts the family from
+# (the day its files were frozen) and is open at the end: deploy/selection/nightly.sh replays it every
+# night into runs/forward-twins/dip, up to the newest stored block. A baseline, never a candidate:
+# no ladder lists it under `results`. 40 runs.
+#
+#   cargo run --release -p lpbot -- run experiments/forward-twins-dip-usdt.yml --results-dir runs/forward-twins/dip
+
+experiment: forward-twins-dip-usdt
+base: config/mainnet.yml
+mode: backtest
+window: { from: 2026-12-02, to: open }
+run: { capital_usd: 2000, loss_limit_pct: 50, autonomy: auto }
+strategy: eth-zone-roundtrip
+sweep:
+  pool:
+    - "0x4e68Ccd3E89f51C3074ca5072bbAC773960dFa36"   # WETH/USDT 0.3%
+  value_token: [USDT]
+  capital_share: [1.0]
+  signal_step: [5m]
+  entry.check_every: [5m]
+  entry.min_gas_multiple: [100]
+  patience.mode: [wait]
+  entry.width_ticks: [600, 1200]
+  exit.max_hold: [7d, 14d]
+  exit.after_round_trips: [1]
+  exit.max_loss_pct: [5]
+  entry.cooldown: [1d]
+  entry.reposition: [false]
+  entry.random.seed: [1, 2, 3, 4, 5]
+  entry.random.rate: [0.0003, 0.0005]

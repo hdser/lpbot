@@ -8,6 +8,11 @@
 //! sent, the chain what happened. [`recovery`] works out what to do with an
 //! action left open: plan it again (nothing was sent), wait for or replace
 //! what was sent, or read back what landed.
+//!
+//! An exit that could not be carried out is not given up: it is journaled
+//! as put off ([`Entry::PutOff`]) and stays the journal's open action, an
+//! exit still to do, until it is read back. Every try is a line, and their
+//! count ([`failures`]) is what the trader raises the pause flag on.
 
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
@@ -67,6 +72,15 @@ pub enum Entry {
     },
     /// Given up, with why: refused by a check, reverted, or superseded.
     Abandoned { id: String, reason: String },
+    /// An exit that was not carried out this time, with why: refused by a
+    /// check, failed in simulation, reverted, or still pending. It stays
+    /// open and is tried again at the next step. `attempt` counts the
+    /// tries that failed in a row, this one included.
+    PutOff {
+        id: String,
+        attempt: u32,
+        reason: String,
+    },
 }
 
 impl Entry {
@@ -80,6 +94,7 @@ impl Entry {
             Entry::Confirmed { .. } => "confirmed",
             Entry::Reconciled { .. } => "reconciled",
             Entry::Abandoned { .. } => "abandoned",
+            Entry::PutOff { .. } => "put_off",
         }
     }
 
@@ -91,7 +106,8 @@ impl Entry {
             | Entry::Sent { id, .. }
             | Entry::Confirmed { id, .. }
             | Entry::Reconciled { id, .. }
-            | Entry::Abandoned { id, .. } => id,
+            | Entry::Abandoned { id, .. }
+            | Entry::PutOff { id, .. } => id,
         }
     }
 }
@@ -242,6 +258,18 @@ pub fn open_entries(entries: &[Entry]) -> Option<Vec<&Entry>> {
         .iter()
         .any(|e| matches!(e, Entry::Reconciled { .. } | Entry::Abandoned { .. }) && e.id() == id);
     (!closed).then_some(mine)
+}
+
+/// How many times in a row the open action was put off: the `put_off`
+/// lines since its intent. Nothing but its read-back or its being given up
+/// ends the row, and either closes the action.
+pub fn failures(open: &[&Entry]) -> u32 {
+    let Some(id) = open.first().map(|e| e.id()) else {
+        return 0;
+    };
+    open.iter()
+        .filter(|e| matches!(e, Entry::PutOff { .. }) && e.id() == id)
+        .count() as u32
 }
 
 /// One transaction of an action that was sent and is not known to have
@@ -566,6 +594,64 @@ mod tests {
             note: String::new(),
         });
         assert_eq!(open_action(&entries), None);
+    }
+
+    /// An exit put off stays the open action, however often, with every
+    /// try on its own line; only its read-back or its being given up closes
+    /// it. Its transactions sent in between are counted as before.
+    #[test]
+    fn an_exit_put_off_stays_open_and_its_tries_are_counted() {
+        let id = "run/150/1/close";
+        let put_off = |attempt: u32| Entry::PutOff {
+            id: id.into(),
+            attempt,
+            reason: "the transaction would fail".into(),
+        };
+        let mut entries = vec![intent(id)];
+        assert_eq!(failures(&open_entries(&entries).unwrap()), 0);
+        entries.push(put_off(1));
+        assert_eq!(
+            open_action(&entries),
+            Some(Stage::NotSent { id: id.into() }),
+            "still open, nothing sent"
+        );
+        assert_eq!(failures(&open_entries(&entries).unwrap()), 1);
+        // The second try got its first transaction in, then failed.
+        entries.push(sent(&format!("{id}/0"), 4, 1));
+        entries.push(Entry::Confirmed {
+            id: format!("{id}/0"),
+            hash: B256::repeat_byte(1),
+            block: 9,
+            success: true,
+        });
+        entries.push(put_off(2));
+        let open = open_entries(&entries).unwrap();
+        assert_eq!(failures(&open), 2);
+        assert!(unconfirmed(&open).is_empty(), "what was sent landed");
+        assert!(matches!(open_action(&entries), Some(Stage::Landed { .. })));
+        // A line of another action does not count.
+        entries.push(Entry::PutOff {
+            id: "elsewhere".into(),
+            attempt: 9,
+            reason: String::new(),
+        });
+        assert_eq!(failures(&open_entries(&entries).unwrap()), 2);
+        // Read back: closed, and the next action starts its own count.
+        entries.push(Entry::Reconciled {
+            id: id.into(),
+            token_id: None,
+            liquidity: 0,
+            note: String::new(),
+        });
+        assert_eq!(open_action(&entries), None);
+        entries.push(intent("run/160/2/close"));
+        assert_eq!(failures(&open_entries(&entries).unwrap()), 0);
+        // It reads back from its line as it was written.
+        let line = serde_json::to_string(&put_off(3)).unwrap();
+        assert!(line.contains("\"entry\":\"put_off\""), "{line}");
+        assert_eq!(serde_json::from_str::<Entry>(&line).unwrap(), put_off(3));
+        assert_eq!(put_off(3).kind(), "put_off");
+        assert_eq!(put_off(3).id(), id);
     }
 
     #[test]

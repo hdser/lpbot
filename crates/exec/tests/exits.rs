@@ -182,11 +182,16 @@ fn the_three_exit_paths_each_take_the_position_out() {
             max_swap_impact_ppm: 10_000,
             exit_max_swap_impact_ppm: 50_000,
             max_actions_per_day: 20,
+            exit_slippage_ppm: 3_000,
+            max_price_gap_ppm: 10_000,
+            exit_max_deviation_ppm: 30_000,
         },
         fees: fees(),
         gas_cap: 500_000_000_000,
         journal: Journal::new(dir.join("journal.jsonl")),
         actions: ActionLog::new(),
+        watch: lpbot_exec::trader::PriceWatch::default(),
+        outside: lpbot_exec::trader::Outside::default(),
     };
     trader.check_custody().unwrap();
     let mut sign = |tx: &Eip1559Tx| holder.sign(tx).map_err(anyhow::Error::from);
