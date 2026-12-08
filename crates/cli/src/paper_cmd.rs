@@ -568,6 +568,65 @@ mod tests {
         std::fs::remove_dir_all(root).unwrap();
     }
 
+    /// With `sim.fill: block_end` an action is carried out when its block
+    /// ends, which a stream learns from the follower and a replay from the
+    /// next block's first event: a paper run still equals the replay,
+    /// wherever the final block and the head fall.
+    #[test]
+    fn a_paper_run_filled_after_each_blocks_events_equals_the_replay() {
+        let (root, mut runs, _) = demo("paper-fill", 12);
+        let lake = root.join("lake");
+        let run = &mut runs[0];
+        run.config.window.as_mut().unwrap().to = "open".into();
+        let setup_of = |run: &ResolvedRun| {
+            let mut ready = setup(run, &lake, "ethereum", &mut Caches::default(), "paper").unwrap();
+            ready.settings.trade_to = u64::MAX;
+            ready
+        };
+        let before = setup_of(run);
+        let after = crate::run_cmd::tests::with_sim(run, "fill", "block_end".into());
+        let ready = setup_of(&after);
+        assert_eq!(ready.settings.fill, engine::Fill::BlockEnd);
+        let events = ready.history.events.clone();
+        let replay_of = |ready: &RunSetup| {
+            engine::run(
+                ready.history.snapshot.state.clone(),
+                &events,
+                &ready.settings,
+            )
+            .unwrap()
+        };
+        let replay = replay_of(&ready);
+        assert!(!replay.steps.is_empty(), "the demo run trades");
+        assert_ne!(replay.steps, replay_of(&before).steps, "the fills differ");
+
+        // The final block and the head at several places: on a block an
+        // action lands in, the one before it and the one after it.
+        let landed: Vec<u64> = replay.steps.iter().map(|step| step.block).collect();
+        let mut cuts = vec![events[events.len() / 2].block];
+        for block in landed.iter().take(3) {
+            cuts.extend([block - 1, *block, block + 1]);
+        }
+        for cut in cuts {
+            let mut paper = Paper::start(&ready, cut).unwrap();
+            assert!(paper.tail.iter().all(|e| e.block > cut));
+            assert_eq!(paper.head().unwrap().finish().unwrap(), replay, "{cut}");
+            paper.read_check_fees(&lake, "ethereum").unwrap();
+            assert!(paper.check(&replay).unwrap(), "{cut}");
+            // The steps the base journals are the replay's, in order.
+            let base = paper.base.steps();
+            assert_eq!(base, &replay.steps[..base.len()], "{cut}");
+            assert!(base.iter().all(|step| step.block <= cut), "{cut}");
+
+            paper.advance(events.clone(), u64::MAX).unwrap();
+            assert_eq!(paper.all_events(), events);
+            assert_eq!(paper.base.clone().finish().unwrap(), replay, "{cut}");
+            paper.read_check_fees(&lake, "ethereum").unwrap();
+            assert!(paper.check(&replay).unwrap(), "{cut}");
+        }
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
     /// On the node a paper run stopped at 04:43 UTC on 29 November 2026:
     /// the weekly history job rewrote the gas of the blocks past the
     /// finalized one between the step that read the events and the check

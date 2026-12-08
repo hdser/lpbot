@@ -305,6 +305,7 @@ pub const OPTIONAL_SETTINGS: &[(&str, &[&str])] = &[
     ),
     ("entry.place", &[]),
     ("entry.random", &["seed", "rate"]),
+    ("entry.max_gas_gwei", &[]),
     ("exit.trend_min_pct", &[]),
     ("exit.trend_max_pct", &[]),
     ("agent.mandate", &[]),
@@ -636,6 +637,52 @@ mod tests {
             .is_err());
         // Anything else is checked against the base config as before.
         assert!(check_optional("entry.width_ticks", &[]).is_none());
+    }
+
+    /// `entry.max_gas_gwei` and `sim.fill` were added on 8 December 2026
+    /// with frozen forward runs live: the base config documents them as
+    /// comments only, and an experiment that wants them sets them.
+    #[test]
+    fn the_gas_cap_and_the_fill_are_set_by_an_experiment_and_stay_out_of_the_base_config() {
+        let repo = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let text = std::fs::read_to_string(repo.join("config/mainnet.yml")).unwrap();
+        let base: Value = serde_yaml::from_str(&text).unwrap();
+        assert!(base["sim"].get("fill").is_none());
+        for strategy in base["strategies"].as_sequence().unwrap() {
+            assert!(strategy["entry"].get("max_gas_gwei").is_none());
+        }
+
+        // The cap is a strategy setting, swept though the base leaves it out.
+        assert!(check_optional("entry.max_gas_gwei", &[]).unwrap().is_ok());
+        let capped = EXPERIMENT.replace(
+            "  patience.mode: [adaptive, wait, flip, close]",
+            "  entry.max_gas_gwei: [30]",
+        );
+        let plain = EXPERIMENT.replace("  patience.mode: [adaptive, wait, flip, close]\n", "");
+        let with_cap = runs(&capped, &RunOverrides::default()).unwrap();
+        let without = runs(&plain, &RunOverrides::default()).unwrap();
+        assert_eq!((with_cap.len(), without.len()), (4, 4));
+        for (capped, plain) in with_cap.iter().zip(&without) {
+            assert!(capped.config_yaml.contains("max_gas_gwei: 30"));
+            assert!(!plain.config_yaml.contains("max_gas_gwei"));
+            assert_ne!(capped.config_hash, plain.config_hash);
+        }
+
+        // The fill is a setting outside the strategy, set for every run.
+        let exp = |text: &str| -> Vec<ResolvedRun> {
+            let exp: ExperimentFile = serde_yaml::from_str(text).unwrap();
+            let base = format!("{BASE}sim: {{ latency_blocks: 1 }}\n");
+            resolve(
+                &exp,
+                serde_yaml::from_str(&base).unwrap(),
+                &RunOverrides::default(),
+            )
+            .unwrap()
+        };
+        let filled = exp(&format!("{EXPERIMENT}set:\n  sim.fill: block_end\n"));
+        let sim = filled[0].config.extra.get("sim").unwrap();
+        assert_eq!(sim.get("fill"), Some(&Value::String("block_end".into())));
+        assert_ne!(filled[0].config_hash, exp(EXPERIMENT)[0].config_hash);
     }
     use crate::config::PatienceMode;
 

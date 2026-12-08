@@ -23,6 +23,7 @@ mod backfill_cmd;
 mod chain_cmd;
 mod codex_worker;
 mod demo_cmd;
+mod explain_cmd;
 mod fees_cmd;
 mod gas_history_cmd;
 mod gates_cmd;
@@ -77,6 +78,13 @@ enum Command {
     Plan(ExperimentArgs),
     /// Run an experiment file (backtest, paper or live, as the file says).
     Run(RunArgs),
+    /// Why a run entered, did not enter and left: replays one run of an
+    /// experiment from the stored history and prints, in order, each stretch
+    /// of looks that made no entry with the first condition that stopped it
+    /// and how near it came, and each action with what was measured when it
+    /// was decided, the blocks it was decided and filled in and the prices
+    /// it got. Reads only: no tables are written and no node is asked.
+    Explain(ExplainArgs),
     /// Fit the adaptive patience decision walk-forward and score it
     /// against the fixed rules.
     Calibrate(CalibrateArgs),
@@ -875,6 +883,33 @@ struct RunArgs {
 }
 
 #[derive(Args)]
+struct ExplainArgs {
+    #[command(flatten)]
+    experiment: ExperimentArgs,
+    /// The run to explain: its id, or its index in the experiment's runs
+    /// (from 0, as `lpbot plan` lists them). May be left out when the
+    /// experiment has one run.
+    #[arg(long)]
+    run: Option<String>,
+    /// Show only what happened from this day on (YYYY-MM-DD, UTC). The run
+    /// is replayed whole either way.
+    #[arg(long)]
+    from: Option<String>,
+    /// And up to this day, included.
+    #[arg(long)]
+    to: Option<String>,
+    /// One JSON object a line instead of sentences.
+    #[arg(long)]
+    json: bool,
+    /// Which chain of the config the stored history belongs to.
+    #[arg(long, default_value = "ethereum")]
+    chain: String,
+    /// Data folder with the stored history. Defaults to LPBOT_DATA_DIR, then data/lake.
+    #[arg(long)]
+    data_dir: Option<PathBuf>,
+}
+
+#[derive(Args)]
 struct PaperArgs {
     #[command(flatten)]
     experiment: ExperimentArgs,
@@ -1191,6 +1226,31 @@ fn real_main() -> Result<()> {
                 &args.results_dir,
                 &args.chain,
             )
+        }
+        Command::Explain(args) => {
+            let runs = resolve(&args.experiment)?;
+            let day = |flag: &str, text: &Option<String>| -> Result<Option<lpbot_data::day::Day>> {
+                text.as_deref()
+                    .map(|text| {
+                        text.parse().map_err(|error| {
+                            anyhow::anyhow!("--{flag} {text}: {error}; give a day as YYYY-MM-DD")
+                        })
+                    })
+                    .transpose()
+            };
+            let (from, to) = (day("from", &args.from)?, day("to", &args.to)?);
+            if from.zip(to).is_some_and(|(from, to)| from > to) {
+                bail!("--from is after --to; give the earlier day first");
+            }
+            explain_cmd::explain(&explain_cmd::ExplainArgs {
+                runs: &runs,
+                root: &backfill_cmd::data_dir(args.data_dir.as_deref()),
+                chain: &args.chain,
+                run: args.run.as_deref(),
+                from,
+                to,
+                json: args.json,
+            })
         }
         Command::Paper(args) => {
             let runs = resolve(&args.experiment)?;
