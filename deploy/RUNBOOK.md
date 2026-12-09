@@ -441,7 +441,7 @@ anvil --fork-url http://127.0.0.1:8545 --port 18569 --chain-id 31337
 LPBOT_FORK_RPC=http://127.0.0.1:18569 cargo test -p lpbot-exec --test exit_bounds -- --ignored --test-threads 1 --nocapture
 ```
 
-They print the gas an open and a close used with a test account. `safe_fork.rs` prints the same through the Safe and the roles modifier, which is what the engine's `costs.gas_units` are to be set against.
+They print the gas an open and a close used with a test account. `safe_fork.rs` prints the same through the Safe and the roles modifier, transaction by transaction, which is what the engine's `costs.gas_units` are to be set against (`a_campaign_runs_through_the_safe_and_the_watchdog_can_only_end_a_position`, with `--nocapture`). On 9 December 2026 it printed 692,531 for an open (the approval 102,572, the mint 589,959) and 875,632 for a close (the decrease 181,822, the collect 142,143, the burn 99,192, the swap's approval 113,434, the swap 339,041); the day before, at another block, 777,612 and 864,116. A mint costs more when its ticks are new to the pool, a swap when it crosses more of them. Scoring files charge the higher of each, rounded up: 780,000 to open, 425,000 to close, 455,000 for a swap (`experiments/r1safe-*.yml`). Measure again after any change to the planner or the policy, and on a USDT pool before trading one: USDT needs its allowance set to zero first, a transaction more, which was not measured.
 
 ## The roles policy
 

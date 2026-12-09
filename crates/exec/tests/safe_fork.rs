@@ -796,10 +796,16 @@ fn snapshot() -> Value {
 /// the engine's `costs.gas_units` (450,000 to open, 300,000 to close,
 /// 180,000 a swap) are to be set against.
 fn gas_used(landed: &[lpbot_exec::submit::Landed]) -> u128 {
+    gas_each(landed).iter().sum()
+}
+
+/// The same, one figure a transaction in the order they were sent: the
+/// engine charges a close and its swap apart, so the split is needed too.
+fn gas_each(landed: &[lpbot_exec::submit::Landed]) -> Vec<u128> {
     landed
         .iter()
         .map(|l| quantity(&result("eth_getTransactionReceipt", json!([l.hash]))["gasUsed"]))
-        .sum()
+        .collect()
 }
 
 fn revert_to(id: &Value) {
@@ -1142,9 +1148,10 @@ fn a_campaign_runs_through_the_safe_and_the_watchdog_can_only_end_a_position() {
     );
     println!(
         "gas through the Safe: the open used {} in {} transaction(s), its approval included \
-         (the engine counts 450,000)",
+         (the engine counts 450,000); one by one, the approval then the mint: {:?}",
         gas_used(&acted.landed),
-        acted.landed.len()
+        acted.landed.len(),
+        gas_each(&acted.landed)
     );
     // Every transaction the keeper sent went to the modifier.
     for landed in &acted.landed {
@@ -1290,9 +1297,11 @@ fn a_campaign_runs_through_the_safe_and_the_watchdog_can_only_end_a_position() {
     assert_eq!(balance(USDC, c.safe), U256::ZERO, "all the USDC sold");
     println!(
         "gas through the Safe: the close used {} in {} transaction(s), its swap and the swap's \
-         approval included (the engine counts 300,000 and 180,000 for the swap)",
+         approval included (the engine counts 300,000 and 180,000 for the swap); one by one, \
+         the decrease, the collect, the burn, the swap's approval and the swap: {:?}",
         gas_used(&acted.landed),
-        acted.landed.len()
+        acted.landed.len(),
+        gas_each(&acted.landed)
     );
     assert!(
         safe_positions(&node, c.safe)

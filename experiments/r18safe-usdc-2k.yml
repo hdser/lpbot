@@ -1,0 +1,36 @@
+# Band farming's frozen setting (sideways over three days, 600 ticks, 14 days, a 6% stop) charged the gas a
+# campaign uses through the Safe and its roles module: 780,000 to open, 425,000 to close and 455,000 for a
+# swap, measured on a fork on 8 and 9 December 2026 (crates/exec/tests/safe_fork.rs), where config/mainnet.yml
+# has 450,000, 300,000 and 180,000. $2,000 a run, gas fixed at 0.9 gwei, April 2023 to November 2026.
+# Otherwise the runs of r18stop-usdc with that stop. On USDC/WETH 0.05% and USDC/WETH 0.3%. 4 runs.
+#
+#   LPBOT_DATA_DIR=<a store from 2023> cargo run --release -p lpbot -- run experiments/r18safe-usdc-2k.yml --results-dir runs/safe-gas
+
+experiment: r18safe-usdc-2k
+base: config/mainnet.yml
+mode: backtest
+window: { from: 2023-04-01, to: 2026-11-30 }
+run: { capital_usd: 2000, loss_limit_pct: 50, autonomy: auto }
+strategy: eth-zone-roundtrip
+set:
+  costs.gas: fixed
+  costs.gas_price_gwei: 0.9
+  costs.gas_units: { open: 780000, close: 425000, swap: 455000 }
+sweep:
+  pool:
+    - "0x88e6A0c2dDD26FEEb64F039a2c41296FcB3f5640"   # USDC/WETH 0.05%
+    - "0x8ad599c3A0ff1De082011EFDDc58f1908eb6e6D8"   # USDC/WETH 0.3%
+  value_token: [USDC]
+  capital_share: [1.0]
+  entry.check_every: [1h]
+  entry.min_gas_multiple: [100]
+  patience.mode: [wait]
+  entry.place: [zone]
+  zone.lookbacks: [[1d, 7d]]
+  entry.width_ticks: [600]
+  exit.max_hold: [14d]
+  entry.cooldown: [1d]
+  entry.reposition: [true, false]
+  exit.max_loss_pct: [6]
+  regime:
+    - { chop_window: 3d, max_efficiency: 0.2 }

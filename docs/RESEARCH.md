@@ -2,6 +2,85 @@
 
 What backtests on real history have shown, newest first. Each entry names the experiment files, so every figure can be rerun: `cargo run --release -p lpbot -- run <file>`, then `lpbot load-results` to see the runs in Grafana. All results here are in-sample unless an entry says otherwise.
 
+## 9 December 2026: the gas a campaign pays through the Safe
+
+**The question.** Every backtest in this log charged a campaign 930,000 gas: 450,000 to open, 300,000 to close and 180,000 for a swap, the figures of a plain account (`config/mainnet.yml`, `costs.gas_units`). Live, each call goes through the Safe and its roles module as a transaction of its own. The fork test of 8 December put a round trip at 1.64 million. What do R1 and band farming (R18) make when they are charged that? In sample, April 2023 to November 2026, on the laptop's store, like the entry it corrects (8 December 2026, later).
+
+**The measurement.** `crates/exec/tests/safe_fork.rs` on a fork of mainnet served from the node, now printing each transaction: a one-sided entry on USDC/WETH 0.05% and a close that sells the other token, through a Safe 1.4.1 and Roles v2.1.1 with the policy applied.
+
+| | 8 December | 9 December | Charged from now on | The base config |
+| --- | --- | --- | --- | --- |
+| Open: the approval and the mint | 777,612 | 692,531 (102,572 and 589,959) | 780,000 | 450,000 |
+| Close: the decrease, the collect and the burn | | 423,157 (181,822, 142,143 and 99,192) | 425,000 | 300,000 |
+| Swap: its approval and the swap | | 452,475 (113,434 and 339,041) | 455,000 | 180,000 |
+| Close with its swap | 864,116 | 875,632 | 880,000 | 480,000 |
+| Round trip with one swap | 1,641,728 | 1,568,163 | 1,660,000 | 930,000 |
+
+- A round trip is seven transactions. The two days differ by 85,000 on the open, at different blocks and prices: a mint costs more when its ticks are new to the pool, which was not checked. The figures charged are the higher of each, rounded up.
+- A round trip that ends back in the value token needs no swap: 1,205,000 against the base config's 750,000.
+- At ETH at $1,690 a round trip with a swap costs $0.42 at 0.15 gwei (today's median), $2.52 at 0.9 gwei, $14.03 at 5 gwei and $70.14 at 25 gwei (2023's median): 0.02%, 0.13%, 0.70% and 3.51% of $2,000.
+- Not measured: a USDT pool, where the allowance has to be set to zero first (a transaction more); a close sent as one batch; a flip.
+
+**How it was run.** `r1safe-*` and `r18safe-*` are the runs of the scorecard (`r1stop-*` and `r18stop-*` with their stops of 5% and 6%, `r1score-*`, `r18score-*`) with `costs.gas_units: { open: 780000, close: 425000, swap: 455000 }` in the file's `set` block and nothing else changed: R1's forward region, 16 runs on the two 0.3% pools, and R18's frozen setting, 8 runs on the four ETH pools. The base config keeps its figures, since the forward runs' identity hangs on them. `lpbot select scorecard` now says what its runs charge an action and never averages runs that differ in it.
+
+| | Capital | Gas price | At 930,000 | At the Safe's 1,660,000 | The Safe's gas, the same entries |
+| --- | --- | --- | --- | --- | --- |
+| R1 | $2,000 | 0.9 gwei | +19.4% | +17.8% | |
+| R1 | $2,000 | as paid | +7.9% | +6.1% | +4.6% |
+| R1 | $6,000 | 0.9 gwei | +20.5% | +20.0% | |
+| R1 | $6,000 | as paid | +8.7% | +10.1% | +1.9% |
+| R18 | $2,000 | 0.9 gwei | +41.3% | +38.1% | |
+| R18 | $2,000 | as paid | +15.3% | +12.0% | +7.2% |
+| R18 | $6,000 | 0.9 gwei | +42.9% | +42.4% | |
+| R18 | $6,000 | as paid | +23.4% | +24.4% | +22.7% |
+
+The last column is explained below. By period, at $2,000, read off the equity line as the scorecard does:
+
+| | April 2023 to April 2025 | May to August 2025 | September 2025 to November 2026 |
+| --- | --- | --- | --- |
+| R1 at 0.9 gwei, at 930,000 | +10.0% | +2.4% | +5.7% |
+| R1 at 0.9 gwei, the Safe's | +9.3% | +2.1% | +5.3% |
+| R1 at the gas paid, at 930,000 | +1.0% | +1.0% | +5.7% |
+| R1 at the gas paid, the Safe's | +0.5% | +0.5% | +5.0% |
+| R1 at the gas paid, the Safe's, the same entries | +0.2% | 0.0% | +4.3% |
+| R18 at 0.9 gwei, at 930,000 | +15.5% | +12.4% | +8.5% |
+| R18 at 0.9 gwei, the Safe's | +13.9% | +12.1% | +7.8% |
+| R18 at the gas paid, at 930,000 | −3.9% | +10.5% | +7.9% |
+| R18 at the gas paid, the Safe's | −5.1% | +9.8% | +6.6% |
+| R18 at the gas paid, the Safe's, the same entries | −7.6% | +8.5% | +5.7% |
+| Lending USDC | +12.4% | +1.3% | +4.7% |
+
+- **At a fixed 0.9 gwei the Safe's gas is a plain cost.** The campaigns are the same, 16 a run for R1 and 34 for R18, and gas goes from 1.9% to 3.3% of the capital for R1 and from 3.9% to 6.9% for R18 at $2,000: 1.6 and 3.2 points of 44 months. At $6,000 it is half a point. No verdict changes.
+- **R18 with its direction hedged away keeps +1.7% of its +38.1%,** down from +4.7%, and at the gas paid it is at −10.1%. It was a bet on direction before; the fees now pay for even less of the range.
+- **At the gas paid, the same entries cost far more through the Safe** (the last column: the Safe's figures with a gas multiple of 56, which is a hundred round trips at 930,000, so the entries are those the base figures let in). R1 falls from +7.9% to +4.6% at $2,000 and from +8.7% to +1.9% at $6,000, where 11 of 16 runs end above zero and the worst campaign loses 12.2%. R18 falls from +15.3% to +7.2% and from +23.4% to +22.7%. This is the nearest a backtest comes to a file frozen on the base figures and traded through the Safe: its entries are decided at 930,000 and paid for at 1,660,000.
+- **The gas multiple, counted in the Safe's units, wins back about half of that at $2,000 and more than all of it at $6,000.** `entry.min_gas_multiple: 100` refuses an entry smaller than a hundred round trips, and counts a round trip in the units the run is charged. At the Safe's figures the gas price that keeps a run out falls to 56% of what it was, about 8 gwei from about 15 at $2,000. It kept out or put off the entries whose gas was dearest: R1 +6.1% and +10.1%, R18 +12.0% and +24.4%. At $6,000 that is above the scorecard of 8 December, because the entries it refused, most of them in 2023 and 2024 when a round trip cost over 1% of the capital, lost on average (R1 made 11.2 campaigns a run instead of 13.5). It is the gas cap's finding again (R8, 8 December): at $6,000 a tighter gate on gas was worth more than it cost.
+- **What costs is the exit in a crash, which nothing gates.** One run's campaign of 7 October 2025 (USDC/WETH 0.3%, 600 ticks, a 4% fall) shows it. At the base figures it was stopped on 10 October at 20:48 UTC, having paid $9.86 in gas, and lost $101.50. With the same entry at the Safe's figures its stop fired at 17:35, in the first leg of that day's fall, the campaign's gas came to $53.82, 2.7% of the capital, and it lost $137.60. With the gate at the Safe's figures the run waited 73 minutes for gas to ease before entering, paid $13.95 and lost $105.90. A close with its swap is 880,000 gas, sent when everyone else is sending.
+- **Since September 2025, at the gas paid, R1 is level with lending and R18 a point or two above it:** R1 +5.0% (+4.3% with the same entries), R18 +6.6% (+5.7%), lending +4.7% on USDC and +4.3% on USDT. A campaign there cost R1 0.17% of $2,000 in gas and R18 0.26%, where the base figures had 0.13% and 0.15%.
+
+**The twins at the Safe's gas** (`r1safetwin-fwd-*`, `r18safetwin-more-*`: the twins of 8 December with the same `set` line, at $2,000 and 0.9 gwei).
+
+| | Twins | Average | Median | Best | The family | Twins at least as good |
+| --- | --- | --- | --- | --- | --- | --- |
+| R1 at 930,000 | 400 | +1.9% | +2.1% | +48.4% | +19.4% | 21 of 400 |
+| R1 at the Safe's | 400 | +0.3% | +0.8% | +45.5% | +17.8% | 21 of 400 |
+| R18 at 930,000 | 864 | −5.5% | −8.2% | +89.2% | +41.3% | 24 of 864 |
+| R18 at the Safe's | 864 | −8.1% | −11.0% | +83.7% | +38.1% | 26 of 864 |
+
+- **R1 keeps its distance:** 17.5 points over its average twin at either figure, and 21 twins of 400 do at least as well, as many as before. Its twins open 17.9 campaigns a run to its 16.1 and pay about as much more.
+- **R18's lead over its best random set shrinks from 3.2 points to 0.6.** By set (a seed and a rate over the eight runs of pool and placement; these are 108 of the 138 sets it was held against on 8 December, the first 30 were not run again), the average set goes from −5.5% to −8.1% and none reaches the setting. But the best set trades at the lowest rate and loses 0.6 points to the Safe's gas, where R18, at 34 campaigns a run, loses 3.2: +37.5% against +38.1%. A rule that trades that often pays most for dearer actions.
+
+**The forward paper runs** charge the base figures and stay frozen. To 9 December the sixteen band-farming runs have paid 0.3% of their capital in gas over 1.5 campaigns a run, the dip buyer's sixteen 0.1% and the regime family's twenty-eight, at $10,000, under 0.05%. Through the Safe that would be about 1.8 times as much: 0.2 points more so far for band farming and less for the others, beside results of −3.1%, +3.0% and −0.7%. Their gas multiple of 100 is counted at 930,000, so live they would enter up to a round trip of 1.8% of the capital, not 1%.
+
+Reading them showed a wrong label. The scorecard puts the band runs on two lines: ten at the gas paid (−4.9%, 0.4% in gas) and six at "1 gwei" (0.0%). The six are the runs on the thinnest pools (one of the four USDC pools, two of the four USDT pools), which had not traded yet when the run was set up; a run named its gas by whether prices had been read by then, not by what its config asks for. All sixteen paid each block's own gas (0.19 to 4.47 gwei on average over a run). The label now follows the config, and the six runs' tables will say so once the paper runs restart on that build; their identity does not change.
+
+**What follows.**
+
+- **Every new screen charges the Safe's gas** (`docs/PIPELINE.md`, "How every candidate is scored"), its twins too, and a family screened before today is rescored before it goes on. The scorecards of 8 December stand as what they were: results at a plain account's gas.
+- **R1 and R18 stay where they are, R18 with less room.** At today's gas neither loses its case to 730,000 gas more a campaign, and neither had much of one against lending to begin with. R18's margin over the best of its random sets is now inside a point.
+- **A new file sets its gas multiple knowing the units:** 100 at the Safe's figures is a round trip of 1% of the capital, about what was meant. The forward files are not touched.
+- **The stop is dearer again than its number** (`docs/DECISIONS.md`, L4): in a crash it pays the gas spike on a close of five transactions. That adds to the case for the hold limit and the size of the position as the first bounds on loss, and it is a reason to price the stop on honest fills and the Safe's gas together before the owner sets it (decision 10 of the audit).
+- **For the owner:** a close sent as one batch through MultiSend would be one transaction instead of five and should use less gas; it needs a delegate call from the Safe, which the plan advises against (`docs/PLAN.md`, the open decision on batches). It was not measured.
+
 ## 8 December 2026, last: every position emptied on the 24 pools since 2023
 
 **The question.** Everything else in this log is our own rules replayed on one price path. The audit's action 14 (the pipeline's C1) asks the chain instead: of every position anyone opened and emptied on the stored pools, which kinds ended ahead of holding their deposit, on which pools and in which markets, and do the providers who won keep winning? Its clusters of winners were to become S0 cards.

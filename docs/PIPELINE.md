@@ -23,14 +23,14 @@ The owner will put $2,000 to $6,000 in, across all strategies. Gas, from the sto
 | mid-2024 to mid-2025 | 6 to 8 | 21 to 25 | 50 to 54 |
 | Since about September 2025 | 0.12 to 0.15 | 0.9 | 5 |
 
-A campaign that opens, closes and swaps once uses about 930,000 gas. At ETH at $1,690:
+A campaign that opens, closes and swaps once uses about 1,660,000 gas through the Safe and its roles module, where every call is a transaction of its own (measured on a fork on 8 and 9 December 2026: `docs/RESEARCH.md`, 9 December 2026). The base config charges 930,000, a plain account's figure, and every screen before 9 December 2026 ran with it. At ETH at $1,690, through the Safe:
 
 | Gas | Cost of a campaign | Share of $2,000 | Of $4,000 | Of $6,000 |
 | --- | --- | --- | --- | --- |
-| 0.15 gwei (median now) | $0.24 | 0.01% | 0.01% | 0.00% |
-| 0.9 gwei (90th percentile now) | $1.41 | 0.07% | 0.04% | 0.02% |
-| 5 gwei (99th percentile now) | $7.86 | 0.39% | 0.20% | 0.13% |
-| 25 gwei (median in 2023) | $39.29 | 1.97% | 0.98% | 0.66% |
+| 0.15 gwei (median now) | $0.42 | 0.02% | 0.01% | 0.01% |
+| 0.9 gwei (90th percentile now) | $2.52 | 0.13% | 0.06% | 0.04% |
+| 5 gwei (99th percentile now) | $14.03 | 0.70% | 0.35% | 0.23% |
+| 25 gwei (median in 2023) | $70.14 | 3.51% | 1.75% | 1.17% |
 
 What follows from it:
 
@@ -63,6 +63,7 @@ The same scorecard for all, so candidates can be ranked against each other and n
 - **Where it came from.** Fees, price (direction and the rest, from `delta_hedge_pnl`), gas and swaps, per campaign and in total: the E6 split. A candidate that wins on direction is a bet on ETH and is labelled so.
 - **Periods.** April 2023 to April 2025 (expensive gas, ETH from $1,800 to $4,000 and back), May 2025 to August 2025, September 2025 to November 2026 (today's gas), and forward. A result that appears in one period only is reported as that.
 - **Capital.** $2,000 and $6,000. A candidate that needs more to beat its gas is out of range for this owner.
+- **The Safe's gas.** From 9 December 2026 a new screen charges what a campaign uses through the Safe, in its file's `set` block: `costs.gas_units: { open: 780000, close: 425000, swap: 455000 }`. The base config's 450,000, 300,000 and 180,000 stay, since the forward runs' identity hangs on them; the scorecard says which a run was charged and never averages the two. A family screened before that date is rescored at the Safe's gas before it goes on (R1 and R18 were: `r1safe-*`, `r18safe-*`).
 - **Out of sample only counts once.** Each family's card records every grid it ran and every setting it tried (the ledger). The more settings a family tried, the higher its bar: it must beat the best of as many random-entry twins as it tried settings, not the average one.
 - **What "promising" means.** Passed S2 and S3 with today's gas, at $2,000, on more than one pool, with the E6 split saying where it earns.
 

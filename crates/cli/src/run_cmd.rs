@@ -1815,7 +1815,10 @@ pub(crate) fn setup(
         } else {
             settings.shape.name().to_string()
         },
-        gas_prices: if settings.block_fees.is_some() {
+        // What the config asks for, not whether prices were read here: a
+        // forward run whose pool has not traded in its window yet has
+        // none so far, and is fed each block's as the blocks come.
+        gas_prices: if gas_from_chain(config)? {
             "chain".to_string()
         } else {
             "fixed".to_string()
@@ -3501,6 +3504,43 @@ pub(crate) mod tests {
         );
         assert!(gas_from_chain(&config).is_err());
         assert!(priority_fee(&config).is_err());
+    }
+
+    #[test]
+    fn a_run_says_which_gas_its_config_asks_for() {
+        let (root, runs, _) = demo("gas-label", 10);
+        let lake = root.join("lake");
+        let mut caches = Caches::default();
+        let plain = setup(&runs[1], &lake, "ethereum", &mut caches, "backtest").unwrap();
+        assert!(plain.settings.block_fees.is_some(), "the demo stores gas");
+        assert_eq!(plain.info.gas_prices, "chain");
+
+        let mut fixed = runs[1].clone();
+        fixed
+            .config
+            .extra
+            .get_mut("costs")
+            .and_then(Value::as_mapping_mut)
+            .unwrap()
+            .insert("gas".into(), Value::from("fixed"));
+        let ready = setup(&fixed, &lake, "ethereum", &mut caches, "backtest").unwrap();
+        assert!(ready.settings.block_fees.is_none());
+        assert_eq!(ready.info.gas_prices, "fixed");
+
+        // A window the pool has not traded in yet, as a forward run's on
+        // its first day: the day is stored and holds no event, so there
+        // are no prices to read so far, and the gas is still the chain's.
+        EventStore::new(&lake)
+            .write_day("ethereum", plain.pool, day("2026-01-11"), &[], false)
+            .unwrap();
+        let mut ahead = runs[1].clone();
+        let window = ahead.config.window.as_mut().unwrap();
+        window.from = "2026-01-11".into();
+        window.to = "open".into();
+        let ready = setup(&ahead, &lake, "ethereum", &mut caches, "paper").unwrap();
+        assert!(ready.settings.block_fees.is_none());
+        assert_eq!(ready.info.gas_prices, "chain");
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
