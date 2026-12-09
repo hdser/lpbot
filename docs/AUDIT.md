@@ -246,8 +246,8 @@ Eighteen actions over three horizons. Nothing here changes a frozen forward file
 | 7 | A dust trial of the pipes (action 17) before any candidate passes | The plan leaves it open; F7 is the case for it, after action 16 |
 | 8 | Whether idle dollars may sit in a lending market | It would enter the Safe's roles policy; it changes the benchmark and R1's economics |
 | 9 | Disk: when to prune the archive | About four months of room at today's pace |
-| 10 | The stop on a forward rule | None, wider, or the 5% and 6% the files have. In sample no stop made 12 points more on R1 at twice the drawdown; on 4 December a stop sold 6% down at best and 11% to 12% down at a live delay (`docs/RESEARCH.md`, 8 December 2026, later) |
-| 11 | The executor's exit tolerance and retries (pull request 71) | As built: 0.3% under the pool's price when sent, tried again at every step with no backoff |
+| 10 | The stop on a forward rule | None, wider, or the 5% and 6% the files have. In sample no stop made 12 points more on R1 at twice the drawdown; on 4 December a stop sold 6% down at best and 11% to 12% down at a live delay (`docs/RESEARCH.md`, 8 December 2026, later). Priced again on 9 December with the Safe's gas, the gas paid, the files' entries and fills a block late (`docs/RESEARCH.md`, 9 December 2026, later): on R1 no stop +14.9%, 5% +5.6%, 8% +7.2%, 12% +9.1% at $2,000, no stop ahead in every period and setting at twice the drawdown, and a wider stop worse than either choice; on R18 a stop wider than 6% is worse on every count, and between 6% and none the sign turns with the period |
+| 11 | The executor's exit tolerance and retries (pull request 71) | As built: 0.3% under the pool's price when sent, tried again at every step with no backoff. Nothing bounds the gas an exit pays: in the backtests of 9 December a stop paid 8% to 24% of a $6,000 position on 5 August and 13 April 2024, at 200 to 550 gwei. Whether a stop waits while its exit would cost more than a set share of the position is not built or measured |
 | 12 | Whether families and their joint line go on the ladder dashboard | It needs new columns on `standings` or a table |
 
 ### Where the action plan stood that evening
@@ -260,7 +260,7 @@ Eighteen actions over three horizons. Nothing here changes a frozen forward file
 | 4 | Passing and dropping forward | Proposed in the pipeline (pull request 69) and in `selection/ladder.proposed.yml` (pull request 70). The owner sets the numbers |
 | 5 | The cooling | `deploy/host/lpbot-no-turbo.service` is written (pull request 69); the owner installs it. The fan needs a look in person |
 | 6 | The scorecard | Done. The runs and the tables are in the research log, and `lpbot select scorecard <family>` (the pipeline's build B1) prints them from the stored runs: on R1 and R18 it gives the log's lines to the tenth. Its periods are read off the equity line, so they differ a little from the log's, which dated a campaign's result at its close (noted there) |
-| 7 | The stop | Done: `docs/RESEARCH.md`, 8 December 2026, later |
+| 7 | The stop | Done: `docs/RESEARCH.md`, 8 December 2026, later. Priced again with the Safe's gas, the gas paid and fills a transaction could get on 9 December 2026 (`r1stopsafe-*`, `r18stopsafe-*`, 864 runs): the trade is the same, 9 to 12 points of 44 months on R1 for half the drawdown |
 | 8 | The twins | Done for every forward setting of R1 and for R18 on all its pools, R18 against 138 random sets (none reached it; the best came within three points). The forward twin files the ladder's `beat_twins` gate needs are written and the nightly job replays them (pull request 70) |
 | 9 | The gas cap | Built (`entry.max_gas_gwei`, pull request 73) and screened on R1 (R8) |
 | 10 | The joint view and bets | Built (pull request 70) |

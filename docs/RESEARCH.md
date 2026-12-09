@@ -2,6 +2,78 @@
 
 What backtests on real history have shown, newest first. Each entry names the experiment files, so every figure can be rerun: `cargo run --release -p lpbot -- run <file>`, then `lpbot load-results` to see the runs in Grafana. All results here are in-sample unless an entry says otherwise.
 
+## 9 December 2026, later: the stop, priced with the Safe's gas and fills a transaction could get
+
+**The question.** The stop was studied on 8 December at a plain account's gas, a fixed 0.9 gwei and fills at the decision price. Each of those has since been corrected on its own: fills after the block's events (8 December), the Safe's gas (this morning). The owner is to set the stop of a forward rule (`docs/AUDIT.md`, decision 10: none, wider, or the 5% and 6% the files have). What does each choice make with all three corrections at once?
+
+**How it was run.** `r1stopsafe-*` and `r18stopsafe-*`, 864 runs. R1's forward region (16 settings on the two 0.3% pools) with no stop and with stops of 5%, 8% and 12%; R18's frozen setting (8 runs on the four ETH pools) with none, 6%, 10% and 15%: the grids of 8 December. Every run charges the Safe's gas (`costs.gas_units: { open: 780000, close: 425000, swap: 455000 }`). Step by step: gas fixed at 0.9 gwei; each block's own gas, with a gas multiple of 100 and of 56 (56 lets in the entries the forward files make, whose 100 is counted at 930,000); then the files' entries with every action filled after the events of the block it lands in, 1 and 12 blocks after its decision (`sim.fill: block_end`). At $2,000, and from the gas paid on at $6,000 too. April 2023 to November 2026, in sample, on the laptop's store. "The forward case" is the nearest a backtest comes to a forward file traded live: the Safe's gas, each block's price, the files' entries, filled one block late.
+
+| R1, 16 runs | No stop | 5% | 8% | 12% |
+| --- | --- | --- | --- | --- |
+| At 930,000 gas and 0.9 gwei (8 December) | +31.5% | +19.4% | +22.0% | +25.6% |
+| The Safe's gas, 0.9 gwei | +29.9% | +17.8% | +20.4% | +24.0% |
+| At the gas paid, a gas multiple of 100 | +15.4% | +6.1% | +7.9% | +9.8% |
+| The files' entries (a multiple of 56) | +14.9% | +4.6% | +7.3% | +9.5% |
+| Filled 1 block late: the forward case | +14.9% | +5.6% | +7.2% | +9.1% |
+| Filled 12 blocks late | +14.4% | +4.4% | +6.4% | +7.7% |
+| $6,000, the gas paid, a multiple of 100 | +19.9% | +10.1% | +12.0% | +14.5% |
+| $6,000, the forward case | +15.2% | +3.3% | +7.4% | +9.8% |
+| $6,000, filled 12 blocks late | +15.0% | +3.3% | +7.4% | +9.3% |
+
+| R18, 8 runs | No stop | 6% | 10% | 15% |
+| --- | --- | --- | --- | --- |
+| At 930,000 gas and 0.9 gwei (8 December) | +52.5% | +41.3% | +31.4% | +34.6% |
+| The Safe's gas, 0.9 gwei | +49.1% | +38.1% | +28.0% | +33.6% |
+| At the gas paid, a gas multiple of 100 | +23.8% | +12.0% | +12.4% | +15.3% |
+| The files' entries (a multiple of 56) | +18.6% | +7.2% | +4.8% | +5.6% |
+| Filled 1 block late: the forward case | +18.5% | +9.4% | +5.2% | +7.0% |
+| Filled 12 blocks late | +13.1% | +7.2% | +3.6% | +6.6% |
+| $6,000, the gas paid, a multiple of 100 | +32.8% | +24.4% | +19.8% | +16.6% |
+| $6,000, the forward case | +18.1% | +25.6% | +13.9% | +13.4% |
+| $6,000, filled 12 blocks late | +14.2% | +22.0% | +8.7% | +10.8% |
+
+The forward case in full. The periods are April 2023 to April 2025, May to August 2025 and September 2025 to November 2026, read off the equity line. A stop's loss is counted on what went into the campaign, as the stop itself is, and its gas is the campaign's, in the same terms. Lending the same dollars made +19.2% on USDC (+12.4%, +1.3%, +4.7%) and +17.7% on USDT.
+
+| The forward case | Result | By period | Runs above zero | Drawdown, average and worst | Stops | A stop realises, on average and at worst | Of that, gas |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| R1, $2,000, no stop | +14.9% | +6.0%, +3.5%, +5.3% | 16 of 16 | 15.4%, 31.9% | | | |
+| R1, $2,000, 5% | +5.6% | +0.3%, +0.9%, +4.4% | 16 | 7.4%, 18.9% | 24 | −5.8%, −7.1% | 1.4 |
+| R1, $2,000, 8% | +7.2% | +3.0%, +1.5%, +2.6% | 14 | 9.4%, 32.4% | 14 | −9.5%, −11.9% | 1.7 |
+| R1, $2,000, 12% | +9.1% | +6.0%, +3.5%, −0.5% | 16 | 10.0%, 22.0% | 8 | −14.6%, −14.7% | 2.3 |
+| R1, $6,000, no stop | +15.2% | +3.6%, +5.2%, +6.2% | 15 | 16.1%, 31.5% | | | |
+| R1, $6,000, 5% | +3.3% | −4.7%, +2.4%, +5.5% | 12 | 10.1%, 22.6% | 32 | −5.9%, −11.1% | 1.5 |
+| R1, $6,000, 8% | +7.4% | +0.4%, +3.3%, +3.6% | 14 | 9.4%, 28.2% | 16 | −8.6%, −10.0% | 0.6 |
+| R1, $6,000, 12% | +9.8% | +3.6%, +5.2%, +0.9% | 15 | 10.1%, 20.0% | 8 | −13.3%, −13.5% | 0.8 |
+| R18, $2,000, no stop | +18.5% | −9.6%, +8.0%, +20.1% | 5 of 8 | 29.4%, 42.8% | | | |
+| R18, $2,000, 6% | +9.4% | −7.7%, +8.4%, +8.6% | 5 | 21.5%, 35.1% | 39 | −6.4%, −8.7% | 0.8 |
+| R18, $2,000, 10% | +5.2% | −13.4%, +7.9%, +10.7% | 5 | 28.6%, 48.9% | 28 | −11.1%, −13.4% | 1.0 |
+| R18, $2,000, 15% | +7.0% | −17.1%, +7.5%, +16.6% | 4 | 32.8%, 52.3% | 16 | −15.7%, −19.8% | 1.7 |
+| R18, $6,000, no stop | +18.1% | −14.2%, +9.4%, +22.9% | 6 | 36.5%, 50.2% | | | |
+| R18, $6,000, 6% | +25.6% | +1.1%, +11.9%, +12.6% | 7 | 19.0%, 39.0% | 43 | −6.3%, −15.9% | 0.6 |
+| R18, $6,000, 10% | +13.9% | −9.5%, +9.8%, +13.6% | 6 | 28.1%, 50.3% | 30 | −11.0%, −20.6% | 0.9 |
+| R18, $6,000, 15% | +13.4% | −16.4%, +9.3%, +20.6% | 4 | 34.5%, 50.7% | 20 | −15.3%, −20.5% | 1.0 |
+
+- **R1: no stop is ahead of every stop, in every row, every period and every setting.** Setting by setting it ended ahead in each of the eight 600-tick settings and level in the 1,200-tick ones, where a stop hardly ever fires. In the forward case the files' 5% stop costs 9.3 points of 44 months at $2,000 and 11.9 at $6,000, and buys half the drawdown: 7.4% on average against 15.4%, 18.9% at worst against 31.9%. The three corrections moved the level of every column and left that trade where 8 December had it, at 12 points.
+- **All of it is the 600-tick range.** At 600 ticks no stop makes +25.4% with a drawdown of 28.6% on average, and the 5% stop +6.9% with 12.8%. At 1,200 ticks every column is +4.4% with a drawdown of 2.1%: the wider range does what the stop is for, and earns a quarter of what lending paid.
+- **A wider stop is not a cheaper stop.** The 8% stop fires 14 times, leaves two runs below zero and a worst drawdown as deep as no stop's. The 12% stop fired once in 44 months, in all eight 600-tick runs, on 10 October 2025. The campaigns opened on 7 October show the whole order: the 5% stops sold from 15:32 UTC at a loss of 6.9%; the 8% stops between 19:30 and 20:52 at 9.3%; the 12% stops at 21:13 at 14.6%; and with no stop the hold limit ended them one or two weeks later at a loss of 5.4%. Until September 2025 a 12% stop is no stop, and since then it is the worst column. One event decides that, which is the point: a wide stop is hit only in the falls where selling costs most.
+- **What a stop realises past its level is about the campaign's gas:** 0.8, 1.5 and 2.6 points past the 5%, 8% and 12% at $2,000, where the stopped campaigns paid 1.4, 1.7 and 2.3 points in gas, most of it for the close. The entry of 8 December counted a stop's loss on the starting capital (−6.3% for the 5% stop), which overstates the gap where a run had grown: of what went in it was −5.4%.
+- **A stopped campaign pays about three times the gas of any other:** in R1's forward case at $2,000, 1.4% of the capital, against 0.5% for a campaign ended by its hold limit and 0.3% for a round trip. A stop fires when everyone is sending, and its close is five transactions. Two days show where that leads at $6,000, where the gas multiple had let the entry in:
+  - **5 August 2024,** R1 with its 5% stop on WETH/USDT 0.3%: opened at 04:26 UTC, stopped at 06:25 with the base fee at 224 gwei. $476 of gas, 7.9% of the capital, and a loss of 10.4% of it.
+  - **13 April 2024,** R18 with its 6% stop on WETH/USDT 0.05%: stopped at 19:56 UTC with the base fee at 206 gwei. $604 of gas, 10.1% of the capital, and a loss of 15.5% of it; filled twelve blocks late, at 302 gwei, $865 and 19.9%. With a 10% stop the same campaign was stopped twelve minutes later, as the base fee went from 232 gwei to 547 within a dozen blocks: filled there, its gas came to $1,434, 23.9% of the capital, and it lost 34.8%.
+  - At $2,000 neither campaign existed: the gas multiple had kept the run out that week. It gates the entry. Nothing bounds what an exit pays.
+- **Later fills cost little on average and a great deal on the worst day,** as on 8 December. Twelve blocks cost R1 up to a point and a half. R18 acts more often and loses up to 5 points, stop or no stop.
+- **R18: the stops do not order, and the sign turns with the period.** The 6% stop is ahead of 10% and 15% in seven of the eight cells at the gas paid, with a drawdown of 18% to 22% on average against 25% to 36%, and the wider stops and no stop leave runs halted by the run's own 50% limit. Between 6% and none the sample does not decide: none is ahead at $2,000 (+18.5% against +9.4%, in five of the eight settings) and the stop at $6,000 (+25.6% against +18.1%, in five of eight). To April 2025 the stop saved 2 to 15 points; since September 2025 it has cost 10 to 12. Eight runs on one price path do not settle a choice whose sign depends on the year.
+- **At the gas paid, R18's result is its two 0.3% pools.** In the forward case at $2,000 they make +31% to +58% under every stop, and the two 0.05% pools lose on average under every stop, −3% to −51%. With the files' stop, seven of the eight runs were above zero at a fixed 0.9 gwei; at the gas paid five are.
+- **Against lending** no column of R1 gets there at the gas paid: +14.9% without a stop over the 44 months in which lending made +19.2% and +17.7%. R18 without a stop is level with it, at a drawdown of 29% on average.
+
+**What follows.**
+
+- **For the owner's decision 10.** On R1 the choice is between no stop and the files' 5%, and it is a price: 9 to 12 points of 44 months for half the drawdown. A wider stop is worse than either. On R18 a stop wider than 6% is worse on every count, and between 6% and none this sample cannot say. In every case the first bounds on a loss are the width of the range, the hold limit and the size of the position (`docs/DECISIONS.md`, L4).
+- **No stop is not safe.** As on 8 December, the window holds no fall that did not bounce within two weeks, and the hold limit bounds a campaign's loss only as far as the range is narrow.
+- **An exit's gas has no bound, and that is new.** The gas multiple and the gas cap gate entries; a stop pays whatever the block asks, and on two days of 44 months that was 8% to 24% of a $6,000 position. Worth measuring before a real position: a stop that waits while its own exit would cost more than a set share of the position, against the fall it would sit through. It is not built, and it belongs with the audit's decision 11 on the exit's tolerance and retries.
+- **R18's 0.05% pools** lose at the gas paid whatever the stop. The four forward band runs on them are to be read with that.
+- The forward files stay as they are.
+
 ## 9 December 2026: the gas a campaign pays through the Safe
 
 **The question.** Every backtest in this log charged a campaign 930,000 gas: 450,000 to open, 300,000 to close and 180,000 for a swap, the figures of a plain account (`config/mainnet.yml`, `costs.gas_units`). Live, each call goes through the Safe and its roles module as a transaction of its own. The fork test of 8 December put a round trip at 1.64 million. What do R1 and band farming (R18) make when they are charged that? In sample, April 2023 to November 2026, on the laptop's store, like the entry it corrects (8 December 2026, later).
@@ -54,7 +126,7 @@ The last column is explained below. By period, at $2,000, read off the equity li
 - **R18 with its direction hedged away keeps +1.7% of its +38.1%,** down from +4.7%, and at the gas paid it is at −10.1%. It was a bet on direction before; the fees now pay for even less of the range.
 - **At the gas paid, the same entries cost far more through the Safe** (the last column: the Safe's figures with a gas multiple of 56, which is a hundred round trips at 930,000, so the entries are those the base figures let in). R1 falls from +7.9% to +4.6% at $2,000 and from +8.7% to +1.9% at $6,000, where 11 of 16 runs end above zero and the worst campaign loses 12.2%. R18 falls from +15.3% to +7.2% and from +23.4% to +22.7%. This is the nearest a backtest comes to a file frozen on the base figures and traded through the Safe: its entries are decided at 930,000 and paid for at 1,660,000.
 - **The gas multiple, counted in the Safe's units, wins back about half of that at $2,000 and more than all of it at $6,000.** `entry.min_gas_multiple: 100` refuses an entry smaller than a hundred round trips, and counts a round trip in the units the run is charged. At the Safe's figures the gas price that keeps a run out falls to 56% of what it was, about 8 gwei from about 15 at $2,000. It kept out or put off the entries whose gas was dearest: R1 +6.1% and +10.1%, R18 +12.0% and +24.4%. At $6,000 that is above the scorecard of 8 December, because the entries it refused, most of them in 2023 and 2024 when a round trip cost over 1% of the capital, lost on average (R1 made 11.2 campaigns a run instead of 13.5). It is the gas cap's finding again (R8, 8 December): at $6,000 a tighter gate on gas was worth more than it cost.
-- **What costs is the exit in a crash, which nothing gates.** One run's campaign of 7 October 2025 (USDC/WETH 0.3%, 600 ticks, a 4% fall) shows it. At the base figures it was stopped on 10 October at 20:48 UTC, having paid $9.86 in gas, and lost $101.50. With the same entry at the Safe's figures its stop fired at 17:35, in the first leg of that day's fall, the campaign's gas came to $53.82, 2.7% of the capital, and it lost $137.60. With the gate at the Safe's figures the run waited 73 minutes for gas to ease before entering, paid $13.95 and lost $105.90. A close with its swap is 880,000 gas, sent when everyone else is sending.
+- **What costs is the exit in a crash, which nothing gates.** One run's campaign of 7 October 2025 (USDC/WETH 0.3%, 600 ticks, a 4% fall) shows it. At the base figures it was stopped on 10 October at 18:48 UTC, having paid $9.86 in gas, and lost $101.50. With the same entry at the Safe's figures its stop fired at 15:35, in the first leg of that day's fall, the campaign's gas came to $53.82, 2.7% of the capital, and it lost $137.60. With the gate at the Safe's figures the run waited 73 minutes for gas to ease before entering, paid $13.95 and lost $105.90. A close with its swap is 880,000 gas, sent when everyone else is sending.
 - **Since September 2025, at the gas paid, R1 is level with lending and R18 a point or two above it:** R1 +5.0% (+4.3% with the same entries), R18 +6.6% (+5.7%), lending +4.7% on USDC and +4.3% on USDT. A campaign there cost R1 0.17% of $2,000 in gas and R18 0.26%, where the base figures had 0.13% and 0.15%.
 
 **The twins at the Safe's gas** (`r1safetwin-fwd-*`, `r18safetwin-more-*`: the twins of 8 December with the same `set` line, at $2,000 and 0.9 gwei).
