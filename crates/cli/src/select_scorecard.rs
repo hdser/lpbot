@@ -34,6 +34,9 @@ pub struct ScoreRun {
     /// What gas it was charged: `as paid` for each block's own price, or
     /// the fixed price, such as `0.9 gwei`.
     pub gas: String,
+    /// The gas it charges to open, to close and for a swap
+    /// (`costs.gas_units`), where its stored config says all three.
+    pub gas_units: Option<[u64; 3]>,
     pub start_capital: f64,
     pub result_pct: f64,
     pub fees: f64,
@@ -47,23 +50,43 @@ pub struct ScoreRun {
     pub campaigns: Vec<(f64, Option<f64>)>,
 }
 
-/// The gas a run was charged, from its row of the runs table.
+/// The `costs` of a run's stored config, from its row of the runs table.
+fn stored_costs(runs: &Table) -> Option<serde_yaml::Value> {
+    cell_text(runs, "config_yaml")
+        .and_then(|yaml| serde_yaml::from_str::<serde_yaml::Value>(&yaml).ok())
+        .and_then(|config| config.get("costs").cloned())
+}
+
+/// The gas price a run was charged, from its row of the runs table.
 fn gas_label(runs: &Table) -> String {
     if cell_text(runs, "gas_prices").as_deref() == Some("chain") {
         return "as paid".to_string();
     }
-    let fixed = cell_text(runs, "config_yaml")
-        .and_then(|yaml| serde_yaml::from_str::<serde_yaml::Value>(&yaml).ok())
-        .and_then(|config| {
-            config
-                .get("costs")
-                .and_then(|costs| costs.get("gas_price_gwei"))
-                .and_then(serde_yaml::Value::as_f64)
-        });
+    let fixed = stored_costs(runs).and_then(|costs| {
+        costs
+            .get("gas_price_gwei")
+            .and_then(serde_yaml::Value::as_f64)
+    });
     match fixed {
         Some(gwei) => format!("{gwei} gwei"),
         None => "fixed".to_string(),
     }
+}
+
+/// The gas a run charges to open, to close and for a swap, from its row
+/// of the runs table. `None` unless its stored config says all three: what
+/// the engine takes for a missing one is not the scorecard's to guess.
+fn gas_units(runs: &Table) -> Option<[u64; 3]> {
+    let costs = stored_costs(runs)?;
+    let units = costs.get("gas_units")?;
+    let of = |action: &str| {
+        units
+            .get(action)
+            .and_then(serde_yaml::Value::as_f64)
+            .filter(|gas| gas.is_finite() && *gas >= 0.0)
+            .map(|gas| gas as u64)
+    };
+    Some([of("open")?, of("close")?, of("swap")?])
 }
 
 /// A `--where` argument, `<setting>=<value>`.
@@ -152,6 +175,7 @@ pub fn read_runs(
                 window_to: text("window_to")?,
                 capital_usd: float("capital_usd")?,
                 gas: gas_label(&table),
+                gas_units: gas_units(&table),
                 start_capital: float("start_capital")?,
                 result_pct: float("result_pct")?,
                 fees: float("fees")?,
@@ -267,8 +291,8 @@ pub struct ScoreLine {
     pub periods: Vec<Option<f64>>,
 }
 
-/// One line for `runs`, which share a capital and a gas.
-fn score_line(runs: &[&ScoreRun], splits: &[u64]) -> ScoreLine {
+/// One line for `runs`, which share a capital and a gas, named `gas`.
+fn score_line(runs: &[&ScoreRun], gas: &str, splits: &[u64]) -> ScoreLine {
     let count = runs.len().max(1) as f64;
     let of_capital = |run: &ScoreRun, amount: f64| 100.0 * amount / run.start_capital;
     let average =
@@ -310,7 +334,7 @@ fn score_line(runs: &[&ScoreRun], splits: &[u64]) -> ScoreLine {
         .collect();
     ScoreLine {
         capital_usd: runs.first().map_or(f64::NAN, |run| run.capital_usd),
-        gas: runs.first().map(|run| run.gas.clone()).unwrap_or_default(),
+        gas: gas.to_string(),
         runs: runs.len(),
         result,
         above_zero: runs.iter().filter(|run| run.result_pct > 0.0).count(),
@@ -457,23 +481,42 @@ pub struct TwinLine {
     pub family: Option<(f64, usize)>,
 }
 
+/// A round trip's gas: an open, a close and one swap.
+fn round_trip(units: [u64; 3]) -> u64 {
+    units.iter().sum()
+}
+
 /// The capital and gas a run is grouped by. Capitals are whole dollars in
-/// every experiment, so a cent apart is the same capital.
-fn group_of(run: &ScoreRun) -> (i64, String) {
+/// every experiment, so a cent apart is the same capital. With `mixed`,
+/// the runs on the card do not all charge an action the same gas, and a
+/// run's gas also says its round trip: runs that pay differently for the
+/// same campaign are never one line.
+fn group_of(run: &ScoreRun, mixed: bool) -> (i64, String) {
     let capital = if run.capital_usd.is_finite() {
         run.capital_usd.round() as i64
     } else {
         i64::MIN
     };
-    (capital, run.gas.clone())
+    let gas = match (mixed, run.gas_units) {
+        (false, _) => run.gas.clone(),
+        (true, Some(units)) => {
+            format!("{}, {} a round trip", run.gas, grouped(round_trip(units)))
+        }
+        (true, None) => format!("{}, units not stored", run.gas),
+    };
+    (capital, gas)
 }
 
 /// The twins' runs by capital and gas, each group against the family's
 /// line of the same two.
-fn twin_lines(twins: &[ScoreRun], lines: &BTreeMap<(i64, String), ScoreLine>) -> Vec<TwinLine> {
+fn twin_lines(
+    twins: &[ScoreRun],
+    lines: &BTreeMap<(i64, String), ScoreLine>,
+    mixed: bool,
+) -> Vec<TwinLine> {
     let mut groups: BTreeMap<(i64, String), Vec<&ScoreRun>> = BTreeMap::new();
     for twin in twins {
-        groups.entry(group_of(twin)).or_default().push(twin);
+        groups.entry(group_of(twin, mixed)).or_default().push(twin);
     }
     groups
         .iter()
@@ -520,6 +563,10 @@ pub struct Scorecard {
     pub to: String,
     /// The days the periods are cut at.
     pub splits: Vec<Day>,
+    /// What the runs and the twins charge to open, to close and for a
+    /// swap: one entry when they all charge the same, and `None` for runs
+    /// whose stored config does not say.
+    pub gas_units: Vec<Option<[u64; 3]>>,
     pub lines: Vec<ScoreLine>,
     pub benchmarks: Vec<Benchmark>,
     pub twins: Vec<TwinLine>,
@@ -527,7 +574,9 @@ pub struct Scorecard {
 
 /// The scorecard of `runs`: one line for each capital and gas, in that
 /// order, the benchmarks over the same days, the held ones first, and
-/// the family's random-entry `twins` by the same capital and gas.
+/// the family's random-entry `twins` by the same capital and gas. Where
+/// the runs and twins do not all charge an action the same gas, a line's
+/// gas is its price and its round trip.
 pub fn scorecard(
     family: &str,
     runs: &[ScoreRun],
@@ -539,13 +588,21 @@ pub fn scorecard(
     splits.sort();
     splits.dedup();
     let cuts: Vec<u64> = splits.iter().map(|day| day.start()).collect();
+    let gas_units: Vec<Option<[u64; 3]>> = runs
+        .iter()
+        .chain(twins)
+        .map(|run| run.gas_units)
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    let mixed = gas_units.len() > 1;
     let mut groups: BTreeMap<(i64, String), Vec<&ScoreRun>> = BTreeMap::new();
     for run in runs {
-        groups.entry(group_of(run)).or_default().push(run);
+        groups.entry(group_of(run, mixed)).or_default().push(run);
     }
     let lines: BTreeMap<(i64, String), ScoreLine> = groups
         .iter()
-        .map(|(group, runs)| (group.clone(), score_line(runs, &cuts)))
+        .map(|(group, runs)| (group.clone(), score_line(runs, &group.1, &cuts)))
         .collect();
     let distinct = |of: &dyn Fn(&ScoreRun) -> String| -> Vec<String> {
         runs.iter()
@@ -575,10 +632,11 @@ pub fn scorecard(
                 .max()
                 .unwrap_or_default()
         },
-        twins: twin_lines(twins, &lines),
+        twins: twin_lines(twins, &lines, mixed),
         lines: lines.into_values().collect(),
         benchmarks,
         splits,
+        gas_units,
     }
 }
 
@@ -635,20 +693,44 @@ fn signed_or_empty(value: Option<f64>) -> String {
     value.map(signed).unwrap_or_default()
 }
 
+/// A whole number with its thousands apart: `1,660,000`.
+fn grouped(whole: u64) -> String {
+    let digits = whole.to_string();
+    let mut text = String::new();
+    for (index, digit) in digits.chars().enumerate() {
+        if index > 0 && (digits.len() - index).is_multiple_of(3) {
+            text.push(',');
+        }
+        text.push(digit);
+    }
+    text
+}
+
 fn dollars(capital: f64) -> String {
     if !capital.is_finite() {
         return "unknown".to_string();
     }
-    let whole = capital.round() as i64;
-    let digits = whole.abs().to_string();
-    let mut grouped = String::new();
-    for (index, digit) in digits.chars().enumerate() {
-        if index > 0 && (digits.len() - index).is_multiple_of(3) {
-            grouped.push(',');
-        }
-        grouped.push(digit);
+    format!("${}", grouped(capital.round().abs() as u64))
+}
+
+/// The line that says what gas the runs charge an action, or that they
+/// differ. Empty when no stored config says.
+fn gas_units_text(units: &[Option<[u64; 3]>]) -> String {
+    match units {
+        [Some(units)] => format!(
+            "Gas charged: {} to open, {} to close and {} for a swap, so {} a round trip with \
+             one swap.\n",
+            grouped(units[0]),
+            grouped(units[1]),
+            grouped(units[2]),
+            grouped(round_trip(*units))
+        ),
+        [] | [None] => String::new(),
+        _ => "The runs do not all charge the same gas for an action, so each line's gas also \
+              says its round trip: an open, a close and one swap. Runs that differ in it are \
+              never one line.\n"
+            .to_string(),
     }
-    format!("${grouped}")
 }
 
 /// A table in Markdown, its columns padded so it also reads in a
@@ -712,6 +794,7 @@ pub fn scorecard_text(card: &Scorecard) -> String {
         card.from,
         card.to
     );
+    text.push_str(&gas_units_text(&card.gas_units));
     let _ = writeln!(
         text,
         "\nIn percent of the starting capital, in the value token, averaged over the runs of a \

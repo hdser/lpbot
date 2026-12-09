@@ -22,6 +22,8 @@ struct Run<'a> {
     drawdown: f64,
     /// `chain`, or the fixed gwei.
     gas_prices: Option<f64>,
+    /// The gas to open, to close and for a swap, where the config says.
+    gas_units: Option<[u64; 3]>,
     /// Days after the window's first, equity, price.
     line: &'a [(u64, f64, f64)],
     /// Each campaign's result and `delta_hedge_pnl`.
@@ -44,6 +46,7 @@ fn run<'a>(id: &'a str) -> Run<'a> {
         gas: 0.0,
         drawdown: 0.0,
         gas_prices: Some(0.9),
+        gas_units: None,
         line: &[(0, 2_000.0, 0.0005), (30, 2_000.0, 0.0005)],
         campaigns: &[],
         without_hedge: false,
@@ -57,9 +60,12 @@ fn first_day() -> u64 {
 fn store(results: &Path, run: &Run) {
     let text = |v: &str| Column::Text(vec![Some(v.to_string())]);
     let float = |v: f64| Column::Float(vec![Some(v)]);
+    let units = run.gas_units.map_or(String::new(), |[open, close, swap]| {
+        format!(", gas_units: {{ open: {open}, close: {close}, swap: {swap} }}")
+    });
     let config = match run.gas_prices {
-        Some(gwei) => format!("costs: {{ gas: fixed, gas_price_gwei: {gwei} }}\n"),
-        None => "costs: { gas: chain, gas_price_gwei: 1.0 }\n".to_string(),
+        Some(gwei) => format!("costs: {{ gas: fixed, gas_price_gwei: {gwei}{units} }}\n"),
+        None => format!("costs: {{ gas: chain, gas_price_gwei: 1.0{units} }}\n"),
     };
     let runs = Table {
         name: "runs".into(),
@@ -613,6 +619,178 @@ fn the_gas_is_named_from_the_run() {
         )],
     };
     assert_eq!(gas_label(&table), "fixed");
+}
+
+/// What the base config charges, and what a campaign through the Safe
+/// measured.
+const BASE_UNITS: [u64; 3] = [450_000, 300_000, 180_000];
+const SAFE_UNITS: [u64; 3] = [780_000, 425_000, 455_000];
+
+#[test]
+fn the_gas_an_action_is_charged_is_read_from_the_stored_config() {
+    let results = temp("units");
+    store(&results, &run("unsaid"));
+    store(
+        &results,
+        &Run {
+            gas_units: Some(SAFE_UNITS),
+            ..run("safe")
+        },
+    );
+    let runs = read_runs(std::slice::from_ref(&results), &[], &[]).unwrap();
+    let units: Vec<(&str, Option<[u64; 3]>)> = runs
+        .iter()
+        .map(|run| (run.run_id.as_str(), run.gas_units))
+        .collect();
+    assert_eq!(units, [("safe", Some(SAFE_UNITS)), ("unsaid", None)]);
+
+    // One of the three missing, or not a count of gas: not guessed.
+    let stored = |costs: &str| Table {
+        name: "runs".into(),
+        columns: vec![(
+            "config_yaml".into(),
+            Column::Text(vec![Some(format!("costs: {costs}\n"))]),
+        )],
+    };
+    assert_eq!(
+        gas_units(&stored(
+            "{ gas_units: { open: 450000, close: 300000, swap: 180000 } }"
+        )),
+        Some(BASE_UNITS)
+    );
+    assert_eq!(
+        gas_units(&stored("{ gas_units: { open: 450000, close: 300000 } }")),
+        None
+    );
+    assert_eq!(
+        gas_units(&stored(
+            "{ gas_units: { open: -1, close: 300000, swap: 180000 } }"
+        )),
+        None
+    );
+    assert_eq!(gas_units(&stored("{ gas: chain }")), None);
+    assert_eq!(round_trip(SAFE_UNITS), 1_660_000);
+}
+
+#[test]
+fn runs_that_charge_an_action_differently_are_never_one_line() {
+    let results = temp("mixed-units");
+    store(
+        &results,
+        &Run {
+            result_pct: 8.0,
+            gas_units: Some(BASE_UNITS),
+            ..run("base")
+        },
+    );
+    for (id, result) in [("safe-a", 5.0), ("safe-b", 7.0)] {
+        store(
+            &results,
+            &Run {
+                result_pct: result,
+                gas_units: Some(SAFE_UNITS),
+                ..run(id)
+            },
+        );
+    }
+    // Twins at the Safe's gas: held against the family's line at it.
+    for (id, result) in [("t1", 2.0), ("t2", 6.5)] {
+        store(
+            &results,
+            &Run {
+                experiment: "scoretwin-usdc",
+                result_pct: result,
+                gas_units: Some(SAFE_UNITS),
+                ..run(id)
+            },
+        );
+    }
+    let family = read_runs(std::slice::from_ref(&results), &["score-".to_string()], &[]).unwrap();
+    let twins = read_runs(
+        std::slice::from_ref(&results),
+        &["scoretwin-".to_string()],
+        &[],
+    )
+    .unwrap();
+    let card = scorecard("R1", &family, &twins, &[], Vec::new());
+    assert_eq!(card.gas_units, [Some(BASE_UNITS), Some(SAFE_UNITS)]);
+    let lines: Vec<(&str, usize, f64)> = card
+        .lines
+        .iter()
+        .map(|line| (line.gas.as_str(), line.runs, line.result))
+        .collect();
+    assert_eq!(
+        lines,
+        vec![
+            ("0.9 gwei, 1,660,000 a round trip", 2, 6.0),
+            ("0.9 gwei, 930,000 a round trip", 1, 8.0),
+        ]
+    );
+    assert_eq!(card.twins.len(), 1);
+    assert_eq!(card.twins[0].gas, "0.9 gwei, 1,660,000 a round trip");
+    // The family made 6% at the Safe's gas: one twin did at least as well.
+    assert_eq!(card.twins[0].family, Some((6.0, 1)));
+    let text = scorecard_text(&card);
+    assert!(
+        text.contains("do not all charge the same gas for an action"),
+        "{text}"
+    );
+    assert!(!text.contains("Gas charged:"), "{text}");
+
+    // The family alone at one set of units: twins at another have no
+    // line of it to be held against, and each line's gas still says so.
+    let base: Vec<ScoreRun> = family
+        .iter()
+        .filter(|run| run.gas_units == Some(BASE_UNITS))
+        .cloned()
+        .collect();
+    let card = scorecard("R1", &base, &twins, &[], Vec::new());
+    assert_eq!(card.lines[0].gas, "0.9 gwei, 930,000 a round trip");
+    assert_eq!(card.twins[0].family, None);
+
+    // A run whose config does not say, beside one that does.
+    store(&results, &run("unsaid"));
+    let all = read_runs(std::slice::from_ref(&results), &["score-".to_string()], &[]).unwrap();
+    let card = scorecard("R1", &all, &[], &[], Vec::new());
+    assert!(card
+        .lines
+        .iter()
+        .any(|line| line.gas == "0.9 gwei, units not stored" && line.runs == 1));
+}
+
+#[test]
+fn runs_that_all_charge_the_same_say_it_once() {
+    let results = temp("one-units");
+    for id in ["a", "b"] {
+        store(
+            &results,
+            &Run {
+                gas_units: Some(SAFE_UNITS),
+                ..run(id)
+            },
+        );
+    }
+    let runs = read_runs(std::slice::from_ref(&results), &[], &[]).unwrap();
+    let card = scorecard("R1", &runs, &[], &[], Vec::new());
+    assert_eq!(card.gas_units, [Some(SAFE_UNITS)]);
+    assert_eq!(card.lines.len(), 1);
+    assert_eq!(card.lines[0].gas, "0.9 gwei");
+    let text = scorecard_text(&card);
+    assert_eq!(
+        text.lines().nth(1),
+        Some(
+            "Gas charged: 780,000 to open, 425,000 to close and 455,000 for a swap, so \
+             1,660,000 a round trip with one swap."
+        ),
+        "{text}"
+    );
+
+    // No stored config says: no such line.
+    assert_eq!(gas_units_text(&[None]), "");
+    assert_eq!(gas_units_text(&[]), "");
+    assert_eq!(grouped(0), "0");
+    assert_eq!(grouped(999), "999");
+    assert_eq!(grouped(1_000), "1,000");
 }
 
 #[test]

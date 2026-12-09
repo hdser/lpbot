@@ -143,6 +143,7 @@ costs:                               # what the simulator charges
   gas: chain                         # chain: each block's base fee plus priority fee, stored by `lpbot gas-history`; fixed: gas_price_gwei on every block
   priority_fee_gwei: median          # on top of the base fee; median is the median tip of the last 20 blocks, as a wallet sets it
   gas_price_gwei: 1.0                # with gas: fixed
+  # What an action is charged, in gas. These are a plain account's figures. Through the Safe and its roles module, where each call is its own transaction, a campaign measured 780000 to open, 425000 to close and 455000 for a swap with its approval (crates/exec/tests/safe_fork.rs on a fork, 8 and 9 December 2026): a scoring file sets those in its `set` block (experiments/r1safe-*.yml). The values here stay as they are, since changing them would change the identity of every run on this file, the forward ones too.
   gas_units: { open: 450000, close: 300000, swap: 180000 }
   # eth_price_usd: 2000              # only for pools that hold no WETH
   # swap_route: own                  # own: swaps through the run's pool; best: through whichever stored pool of the pair gives most (backtests only)
