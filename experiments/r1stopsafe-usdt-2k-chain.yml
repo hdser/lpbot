@@ -1,0 +1,35 @@
+# The stop priced with the gas a campaign uses through the Safe (docs/RESEARCH.md, 9 December 2026, later; the
+# audit's decision 10). R1's forward region (falls of 4% and 5%, 600 and 1,200 ticks, holds of 7 and 14 days)
+# with no stop and with stops at 5%, 8% and 12%, charged 780,000 gas to open, 425,000 to close and 455,000 for a
+# swap (crates/exec/tests/safe_fork.rs). $2,000 a run, at each block's gas price, April 2023 to November 2026.
+# On WETH/USDT 0.3%. Each with a gas multiple of 100 and of 56; 56 lets in the entries a file frozen on the base
+# config's gas lets in (100 times 930,000 over 1,660,000), which is what the forward files do. 64 runs.
+#
+#   LPBOT_DATA_DIR=<a store from 2023> cargo run --release -p lpbot -- run experiments/r1stopsafe-usdt-2k-chain.yml --results-dir runs/stop-safe
+
+experiment: r1stopsafe-usdt-2k-chain
+base: config/mainnet.yml
+mode: backtest
+window: { from: 2023-04-01, to: 2026-11-30 }
+run: { capital_usd: 2000, loss_limit_pct: 50, autonomy: auto }
+strategy: eth-zone-roundtrip
+set:
+  costs.gas_units: { open: 780000, close: 425000, swap: 455000 }
+sweep:
+  pool:
+    - "0x4e68Ccd3E89f51C3074ca5072bbAC773960dFa36"   # WETH/USDT 0.3%
+  value_token: [USDT]
+  capital_share: [1.0]
+  signal_step: [5m]
+  entry.check_every: [5m]
+  entry.min_gas_multiple: [100, 56]
+  patience.mode: [wait]
+  entry.width_ticks: [600, 1200]
+  exit.max_hold: [7d, 14d]
+  exit.after_round_trips: [1]
+  entry.cooldown: [1d]
+  entry.reposition: [false]
+  entry.move_direction: [down]
+  entry.after_move_pct: [4, 5]
+  entry.move_window: [4h]
+  exit.max_loss_pct: [null, 5, 8, 12]
