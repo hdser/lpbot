@@ -136,6 +136,7 @@ fn settings(rule: FixedRule) -> Settings {
         max_hold: None,
         max_loss_pct: None,
         max_drawdown_pct: None,
+        max_exit_gas_pct: None,
         exit_on_return_ticks: None,
         after_round_trips: None,
         cooldown: None,
@@ -4031,6 +4032,324 @@ fn closes_and_stops_are_never_held_by_the_gas_cap() {
     let out = run(snapshot, &events, &limited).unwrap();
     assert_eq!(out.campaigns[0].exit_reason, "loss_limit");
     assert_eq!(out.campaigns[0].closed_block, 1_003);
+}
+
+// --- the bound on an exit's gas (`exit.max_gas_pct`) ------------------------
+
+/// The run of `closes_and_stops_are_never_held_by_the_gas_cap`, with a bound
+/// on what an exit pays in gas: in from block 1,001 with about one value
+/// token, where 500,000 gas (a close and its swap) costs 0.55% of what went
+/// in at 11 gwei and 5.05% at 101.
+fn bounded(bound: Option<f64>, fees: &Arc<BlockFees>) -> Settings {
+    Settings {
+        max_exit_gas_pct: bound,
+        ..capped(None, fees)
+    }
+}
+
+#[test]
+fn an_exit_waits_while_its_gas_is_over_the_bound_and_goes_at_the_first_block_under_it() {
+    // At -50 in block 1,002 the campaign is the other token, 0.4% under
+    // what went in after the open's gas of 0.55%; gas is at 101 gwei from
+    // there to block 1,005, and back at 11 from block 1,006.
+    let (snapshot, events) = block_by_block(&[5, 6, -50, -60, -61, -62, -63, -64, -65]);
+    let fees = base_fees(&[10, 10, 100, 100, 100, 100, 10, 10, 10]);
+    let seconds = |blocks: u64| blocks * 12;
+    for (rule, reason) in [
+        (
+            Settings {
+                max_loss_pct: Some(0.8),
+                ..bounded(None, &fees)
+            },
+            "stop_loss",
+        ),
+        (
+            Settings {
+                // From its best, the capital before the open's gas.
+                max_drawdown_pct: Some(0.8),
+                ..bounded(None, &fees)
+            },
+            "trailing_stop",
+        ),
+        (
+            // Open one block when block 1,002 ends.
+            Settings {
+                max_hold: Some(seconds(1)),
+                ..bounded(None, &fees)
+            },
+            "max_hold",
+        ),
+    ] {
+        let with = |bound| Settings {
+            max_exit_gas_pct: bound,
+            ..rule.clone()
+        };
+        let free = run(snapshot.clone(), &events, &with(None)).unwrap();
+        let first = &free.campaigns[0];
+        assert_eq!(first.exit_reason, reason);
+        assert_eq!((first.opened_block, first.closed_block), (1_001, 1_003));
+        // The close and its swap at 101 gwei: 5.05% of what went in.
+        let exit_gas_pct = 500_000.0 * 101e-9 / first.amount_in * 100.0;
+        assert!((5.0..5.1).contains(&exit_gas_pct), "{exit_gas_pct}");
+
+        // Held at the ends of blocks 1,002 to 1,005; decided at the end of
+        // block 1,006, where the same exit costs 0.55%, and filled in 1,007.
+        let held = run(snapshot.clone(), &events, &with(Some(2.0))).unwrap();
+        let waited = &held.campaigns[0];
+        assert_eq!(waited.exit_reason, reason, "{reason}");
+        assert_eq!((waited.opened_block, waited.closed_block), (1_001, 1_007));
+        assert_eq!(waited.amount_in, first.amount_in);
+        // It paid the gas of block 1,007 for its exit, not that of 1,003.
+        let saved = 500_000.0 * 90e-9;
+        assert!(
+            (first.gas - waited.gas - saved).abs() < 1e-9,
+            "{reason}: {} against {}",
+            first.gas,
+            waited.gas
+        );
+        assert_conserved(&held);
+
+        // A bound no exit's gas reaches changes nothing. One just over what
+        // this exit costs lets it go as without a bound (the campaigns after
+        // it put less in, so the same gas is a larger share of them); one
+        // just under it holds it.
+        assert!(
+            run(snapshot.clone(), &events, &with(Some(6.0))).unwrap() == free,
+            "{reason} at 6%"
+        );
+        let loose = run(
+            snapshot.clone(),
+            &events,
+            &with(Some(exit_gas_pct * 1.000_1)),
+        )
+        .unwrap();
+        assert!(loose.campaigns[0] == free.campaigns[0], "{reason}");
+        let tight = run(
+            snapshot.clone(),
+            &events,
+            &with(Some(exit_gas_pct * 0.999_9)),
+        )
+        .unwrap();
+        assert_eq!(tight.campaigns[0].closed_block, 1_007, "{reason}");
+    }
+}
+
+#[test]
+fn a_held_exit_is_asked_again_at_each_block_and_dropped_when_its_rule_is_no_longer_met() {
+    // The stop is met at the end of block 1,002 and held; price is back
+    // over the range in block 1,004, so when gas is cheap again the campaign
+    // is whole and the stop has nothing to do.
+    let (snapshot, events) = block_by_block(&[5, 6, -50, -60, 5, 6, 7, 8, 9]);
+    let fees = base_fees(&[10, 10, 100, 100, 100, 100, 10, 10, 10]);
+    let stop = |bound| Settings {
+        max_loss_pct: Some(0.8),
+        ..bounded(bound, &fees)
+    };
+    let free = run(snapshot.clone(), &events, &stop(None)).unwrap();
+    assert_eq!(free.campaigns[0].exit_reason, "stop_loss");
+    assert_eq!(free.campaigns[0].closed_block, 1_003);
+
+    let held = run(snapshot, &events, &stop(Some(2.0))).unwrap();
+    let first = &held.campaigns[0];
+    assert_ne!(first.exit_reason, "stop_loss");
+    assert!(first.closed_block > 1_004, "{}", first.closed_block);
+    // It came back with the fees of both passes and paid no exit at 101
+    // gwei: better off than the stop that sold at -60.
+    assert!(
+        first.result > free.campaigns[0].result,
+        "{} against {}",
+        first.result,
+        free.campaigns[0].result
+    );
+    assert_conserved(&held);
+}
+
+#[test]
+fn the_bound_on_an_exits_gas_counts_the_swap_only_when_there_is_something_to_swap() {
+    // Price stays over the range: the position is the value token it went
+    // in with and has earned nothing, so ending it is a close and no swap,
+    // 300,000 gas, 0.33% of what went in at 11 gwei. With the other token
+    // to sell it would be 500,000 and 0.55%.
+    let (snapshot, events) = block_by_block(&[5, 6, 7, 8, 9, 10]);
+    let fees = base_fees(&[10; 6]);
+    let hold = |bound| Settings {
+        max_hold: Some(12),
+        ..bounded(bound, &fees)
+    };
+    let free = run(snapshot.clone(), &events, &hold(None)).unwrap();
+    assert_eq!(free.campaigns[0].exit_reason, "max_hold");
+    assert_eq!(free.campaigns[0].closed_block, 1_003);
+    // Between the two costs the close goes through.
+    assert_eq!(
+        run(snapshot.clone(), &events, &hold(Some(0.4))).unwrap(),
+        free
+    );
+    // Under the close's own cost it is held at every block: the campaign is
+    // still open when the history ends.
+    let never = run(snapshot.clone(), &events, &hold(Some(0.3))).unwrap();
+    assert_eq!(never.campaigns.len(), 1);
+    assert_ne!(never.campaigns[0].exit_reason, "max_hold");
+
+    // Down through the range the position is the other token: the same
+    // bound of 0.4% now holds the exit, since its swap is counted.
+    let (snapshot, events) = block_by_block(&[5, 6, -50, -60, -61, -62]);
+    let free = run(snapshot.clone(), &events, &hold(None)).unwrap();
+    assert_eq!(free.campaigns[0].closed_block, 1_003);
+    let held = run(snapshot, &events, &hold(Some(0.4))).unwrap();
+    assert_ne!(held.campaigns[0].exit_reason, "max_hold");
+}
+
+#[test]
+fn the_bound_on_an_exits_gas_never_holds_the_loss_limit_or_a_patience_close() {
+    let (snapshot, events) = block_by_block(&[5, 6, -50, -60, -61, -62, -63, -64]);
+    let fees = base_fees(&[10, 10, 100, 100, 100, 100, 10, 10]);
+    // The patience rule's close, decided at the end of block 1,002 with the
+    // exit at 5.05% of what went in, against a bound of 2%.
+    let closing = Settings {
+        policy: Policy::Fixed(FixedRule::Close),
+        ..bounded(Some(2.0), &fees)
+    };
+    let out = run(snapshot.clone(), &events, &closing).unwrap();
+    assert_eq!(out.campaigns[0].exit_reason, "patience_close");
+    assert_eq!(out.campaigns[0].closed_block, 1_003);
+    // The loss limit, with a stop that is met and held beside it.
+    let limited = Settings {
+        loss_limit: LossLimit::new(0.8).unwrap(),
+        max_loss_pct: Some(0.8),
+        ..bounded(Some(2.0), &fees)
+    };
+    let out = run(snapshot.clone(), &events, &limited).unwrap();
+    assert_eq!(out.campaigns[0].exit_reason, "loss_limit");
+    assert_eq!(out.campaigns[0].closed_block, 1_003);
+    assert!(out.summary.halted_by_loss_limit);
+
+    // With a fixed gas price the bound is held against that price: ten
+    // gwei, 0.5% of what went in for a close and its swap.
+    let fixed = |bound| Settings {
+        max_exit_gas_pct: bound,
+        max_loss_pct: Some(0.8),
+        gas: priced(),
+        ..every_block(Fill::BlockStart)
+    };
+    let free = run(snapshot.clone(), &events, &fixed(None)).unwrap();
+    assert_eq!(free.campaigns[0].exit_reason, "stop_loss");
+    assert_eq!(
+        run(snapshot.clone(), &events, &fixed(Some(0.6))).unwrap(),
+        free
+    );
+    let never = run(snapshot.clone(), &events, &fixed(Some(0.4))).unwrap();
+    assert_ne!(never.campaigns[0].exit_reason, "stop_loss");
+
+    // A bound that is not a percentage above 0 is refused by name.
+    for bound in [0.0, -1.0, f64::NAN, f64::INFINITY] {
+        match run(snapshot.clone(), &events, &fixed(Some(bound))) {
+            Err(SimError::Settings(message)) => {
+                assert!(message.contains("exit.max_gas_pct"), "{message}")
+            }
+            other => panic!("expected a refusal of {bound}, got {other:?}"),
+        }
+    }
+}
+
+#[test]
+fn the_trace_shows_an_exit_held_for_its_gas_and_the_rule_that_asked() {
+    let (snapshot, events) = block_by_block(&[5, 6, -50, -60, -61, -62, -63, -64, -65]);
+    let fees = base_fees(&[10, 10, 100, 100, 100, 100, 10, 10, 10]);
+    let stop = Settings {
+        max_loss_pct: Some(0.8),
+        ..bounded(Some(2.0), &fees)
+    };
+    let (out, trace) = run_traced(snapshot.clone(), &events, &stop).unwrap();
+    assert_eq!(out, run(snapshot, &events, &stop).unwrap());
+    // The entry, the blocks the stop was held at, then the stop.
+    let held = spans(&trace)
+        .into_iter()
+        .find(|span| span.blocker.kind == BlockerKind::ExitGas)
+        .expect("a span for the held exit");
+    assert_eq!((held.first.block, held.last.block), (1_002, 1_005));
+    assert_eq!(held.looks, 4);
+    assert_eq!(held.blocker.rule, Some("stop_loss"));
+    let gas = held.blocker.measure.unwrap();
+    assert_eq!(
+        (gas.what, gas.min, gas.max),
+        (What::ExitGas, None, Some(2.0))
+    );
+    assert!((5.0..5.1).contains(&gas.value.unwrap()), "{gas:?}");
+    let closed = actions(&trace)[1];
+    assert_eq!((closed.action, closed.reason), ("close", Some("stop_loss")));
+    assert_eq!(closed.decided.block, 1_006);
+    assert_eq!(closed.filled.unwrap().block, 1_007);
+    // The span sits between the entry and the close.
+    let order: Vec<&str> = trace
+        .items
+        .iter()
+        .filter_map(|item| match item {
+            Item::Action(action) if action.campaign == 1 => Some(action.action),
+            Item::Blocked(span) if span.blocker.kind == BlockerKind::ExitGas => Some("held"),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(order, ["open", "held", "close"]);
+}
+
+#[test]
+fn an_agents_exit_and_a_followed_providers_are_not_held_by_the_bound_on_an_exits_gas() {
+    let ticks: Vec<i32> = (5..22).collect();
+    let (snapshot, events) = block_by_block(&ticks);
+    // Gas at 101 gwei in blocks 1,003 to 1,008 and at 11 around them. Price
+    // stays over each range, so an exit is a close alone: 3.05% of what
+    // went in at 101 gwei, 0.33% at 11.
+    let mut gwei = vec![10; ticks.len()];
+    gwei[3..9].fill(100);
+    let fees = base_fees(&gwei);
+    let near = AgentAction::Enter {
+        lower_pct: 0.1,
+        upper_pct: 1.0,
+    };
+    // A hold limit of two blocks on the agent's campaign, opened in 1,001.
+    let deciding = |bound, decisions: Vec<AgentDecision>| Settings {
+        agent: Some(AgentPlan { decisions }),
+        max_hold: Some(24),
+        ..bounded(bound, &fees)
+    };
+    let enter = || vec![decision(T0, near, DAY)];
+    let free = run(snapshot.clone(), &events, &deciding(None, enter())).unwrap();
+    let first = &free.campaigns[0];
+    assert_eq!(first.exit_reason, "max_hold");
+    assert_eq!((first.opened_block, first.closed_block), (1_001, 1_004));
+    // The campaign's own rule is held from the end of block 1,003 to that
+    // of 1,008, and followed at the end of 1,009.
+    let held = run(snapshot.clone(), &events, &deciding(Some(1.0), enter())).unwrap();
+    assert_eq!(held.campaigns[0].exit_reason, "max_hold");
+    assert_eq!(held.campaigns[0].closed_block, 1_010);
+    // The agent's own exit, decided at its look in block 1,005 with the
+    // rule still held, goes through.
+    let leaving = vec![
+        decision(T0, near, 60),
+        decision(T0 + 60, AgentAction::Exit, DAY),
+    ];
+    let out = run(snapshot.clone(), &events, &deciding(Some(1.0), leaving)).unwrap();
+    assert_eq!(out.campaigns[0].exit_reason, "agent_exit");
+    assert_eq!(out.campaigns[0].closed_block, 1_006);
+
+    // So does the exit of a followed provider, who closes in block 1,005.
+    let following = |bound| Settings {
+        follow: Some(vec![FollowSpan {
+            open_time: T0,
+            close_time: Some(T0 + 60),
+            lower: -40,
+            upper: -20,
+        }]),
+        follow_join_within: 36,
+        max_hold: Some(24),
+        ..bounded(bound, &fees)
+    };
+    let free = run(snapshot.clone(), &events, &following(None)).unwrap();
+    assert_eq!(free.campaigns[0].exit_reason, "max_hold");
+    assert_eq!(free.campaigns[0].closed_block, 1_004);
+    let out = run(snapshot, &events, &following(Some(1.0))).unwrap();
+    assert_eq!(out.campaigns[0].exit_reason, "leader_exit");
+    assert_eq!(out.campaigns[0].closed_block, 1_006);
 }
 
 #[test]

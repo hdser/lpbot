@@ -307,6 +307,7 @@ pub const OPTIONAL_SETTINGS: &[(&str, &[&str])] = &[
     ("entry.random", &["seed", "rate"]),
     ("entry.max_gas_gwei", &[]),
     ("entry.min_gap_ticks", &[]),
+    ("exit.max_gas_pct", &[]),
     ("exit.trend_min_pct", &[]),
     ("exit.trend_max_pct", &[]),
     ("agent.mandate", &[]),
@@ -655,6 +656,13 @@ mod tests {
             assert!(strategy["entry"].get("min_gap_ticks").is_none());
         }
         assert!(check_optional("entry.min_gap_ticks", &[]).unwrap().is_ok());
+        // The bound on an exit's gas, added on 9 December 2026.
+        for strategy in base["strategies"].as_sequence().unwrap() {
+            assert!(strategy
+                .get("exit")
+                .is_none_or(|exit| exit.get("max_gas_pct").is_none()));
+        }
+        assert!(check_optional("exit.max_gas_pct", &[]).unwrap().is_ok());
 
         // The cap is a strategy setting, swept though the base leaves it out.
         assert!(check_optional("entry.max_gas_gwei", &[]).unwrap().is_ok());

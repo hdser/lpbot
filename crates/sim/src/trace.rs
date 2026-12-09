@@ -3,9 +3,10 @@
 //! The engine fills a [`Trace`] beside its output when one is switched on
 //! ([`crate::engine::run_traced`], [`crate::engine::Stream::traced`]): why a
 //! flat run made no entry at each look, the first condition that stopped it
-//! in the order the engine checks them, merged into spans; and every action,
-//! with what was measured when it was decided and what it got when it was
-//! carried out. Nothing in the engine reads a trace, so a run's output is
+//! in the order the engine checks them, merged into spans; the blocks at
+//! which a campaign's exit was held for its gas (`exit.max_gas_pct`), merged
+//! the same way; and every action, with what was measured when it was
+//! decided and what it got when it was carried out. Nothing in the engine reads a trace, so a run's output is
 //! the same with one and without.
 //!
 //! Everything here is for reading: percentages and prices are floating
@@ -86,6 +87,9 @@ pub enum What {
     /// Passes a day of a resting range on the longest lookback, against
     /// those of the range the zone choice now prefers (`entry.move_margin`).
     OwnPasses,
+    /// What ending the campaign would be charged in gas at the block's
+    /// price, in percent of what went in (`exit.max_gas_pct`).
+    ExitGas,
 }
 
 impl What {
@@ -112,6 +116,7 @@ impl What {
             What::OutOfRange => "seconds_out_of_range",
             What::Gap => "gap_pct",
             What::OwnPasses => "own_passes_per_day",
+            What::ExitGas => "exit_gas_pct",
         }
     }
 }
@@ -163,8 +168,9 @@ impl Measure {
 }
 
 /// The condition that stopped an entry at a look. The first eight are
-/// checked at the look, in this order; the rest when the entry it scheduled
-/// came to be filled.
+/// checked at the look, in this order; the next six when the entry it
+/// scheduled came to be filled. The last is not about an entry: it held a
+/// campaign's exit at the end of a block.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BlockerKind {
     /// `entry.cooldown`: a campaign ended too recently.
@@ -199,6 +205,10 @@ pub enum BlockerKind {
     BuysNothing,
     /// The run had stopped trading, or held a position already.
     NotFlat,
+    /// An exit rule asked for the open campaign to end, and the gas of
+    /// ending it was over the bound (`exit.max_gas_pct`): it stays open, and
+    /// the next block asks again.
+    ExitGas,
 }
 
 impl BlockerKind {
@@ -220,6 +230,7 @@ impl BlockerKind {
             BlockerKind::NoLiquidity => "no_liquidity",
             BlockerKind::BuysNothing => "buys_nothing",
             BlockerKind::NotFlat => "not_flat",
+            BlockerKind::ExitGas => "exit_gas",
         }
     }
 }
@@ -246,7 +257,8 @@ pub struct Range {
     pub price_high: f64,
 }
 
-/// Why a look made no entry.
+/// Why a look made no entry, or why a block's end left a campaign open that
+/// an exit rule had asked to end.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Blocker {
     pub kind: BlockerKind,
@@ -260,6 +272,9 @@ pub struct Blocker {
     /// For `GasMultiple`: the cap on the entry's share of the liquidity in
     /// its range had shrunk it first.
     pub capped: bool,
+    /// For `ExitGas`: the exit rule that asked for the campaign to end, as
+    /// a campaign's `exit_reason` names it.
+    pub rule: Option<&'static str>,
 }
 
 impl Blocker {
@@ -270,15 +285,18 @@ impl Blocker {
             candidates: Vec::new(),
             landed: None,
             capped: false,
+            rule: None,
         }
     }
 }
 
-/// Consecutive looks that made no entry for the same reason.
+/// Consecutive looks that made no entry for the same reason, or consecutive
+/// block ends at which a campaign's exit was held for its gas.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Span {
     pub first: At,
     pub last: At,
+    /// How many looks; for an exit held, how many block ends.
     pub looks: u32,
     /// The condition, as the last look of the span measured it.
     pub blocker: Blocker,
@@ -397,11 +415,13 @@ pub struct Trace {
 }
 
 impl Trace {
-    /// A look at `at` that made no entry. It joins the span before it when
-    /// that one is the last item and has the same kind of blocker.
+    /// A look at `at` that made no entry, or a block end at `at` that held
+    /// an exit. It joins the span before it when that one is the last item
+    /// and has the same kind of blocker and, for an exit held, the same
+    /// rule asking: a stop held, then a round trip held, are two spans.
     pub fn blocked(&mut self, at: At, blocker: Blocker) {
         if let Some(Item::Blocked(span)) = self.items.last_mut() {
-            if span.blocker.kind == blocker.kind {
+            if span.blocker.kind == blocker.kind && span.blocker.rule == blocker.rule {
                 span.blocker = blocker;
                 span.count(at);
                 return;
@@ -521,6 +541,49 @@ mod tests {
     }
 
     #[test]
+    fn an_exit_held_is_one_span_for_each_rule_that_asked() {
+        let held = |rule: &'static str, cost: f64| Blocker {
+            rule: Some(rule),
+            ..Blocker::new(
+                BlockerKind::ExitGas,
+                Some(Measure::new(What::ExitGas, Some(cost)).at_most(2.0)),
+            )
+        };
+        let mut trace = Trace::default();
+        trace.action(open(100));
+        // The stop asks at two block ends, then, price back, the round trip.
+        trace.blocked(at(200), held("stop_loss", 6.9));
+        trace.blocked(at(212), held("stop_loss", 5.1));
+        trace.blocked(at(224), held("round_trip_exit", 3.0));
+        trace.blocked(at(236), held("round_trip_exit", 2.1));
+        trace.blocked(at(248), held("round_trip_exit", 2.6));
+        let spans: Vec<_> = trace
+            .spans()
+            .map(|span| {
+                (
+                    span.blocker.rule,
+                    span.looks,
+                    span.first.time,
+                    span.last.time,
+                )
+            })
+            .collect();
+        assert_eq!(
+            spans,
+            [
+                (Some("stop_loss"), 2, 200, 212),
+                (Some("round_trip_exit"), 3, 224, 248)
+            ]
+        );
+        // Each keeps the least and the most its exit would have cost.
+        let later = trace.spans().nth(1).unwrap();
+        assert_eq!(
+            (later.low, later.high),
+            (Some((2.1, 236)), Some((3.0, 224)))
+        );
+    }
+
+    #[test]
     fn every_measurement_and_condition_has_a_name_of_its_own() {
         let whats = [
             What::Move,
@@ -543,6 +606,7 @@ mod tests {
             What::OutOfRange,
             What::Gap,
             What::OwnPasses,
+            What::ExitGas,
         ];
         let names: std::collections::BTreeSet<_> = whats.iter().map(|w| w.name()).collect();
         assert_eq!(names.len(), whats.len());
@@ -562,6 +626,7 @@ mod tests {
             BlockerKind::NoLiquidity,
             BlockerKind::BuysNothing,
             BlockerKind::NotFlat,
+            BlockerKind::ExitGas,
         ];
         let names: std::collections::BTreeSet<_> = kinds.iter().map(|k| k.name()).collect();
         assert_eq!(names.len(), kinds.len());

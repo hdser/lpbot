@@ -415,6 +415,14 @@ fn measure_text(context: &Context, measure: &Measure) -> String {
             }
         ),
         What::OwnPasses => format!("its range is crossed {value:.2} times a day"),
+        What::ExitGas => format!(
+            "ending it would have cost {} of what went in in gas{}",
+            pct(value),
+            match measure.max {
+                Some(most) => format!(" (an exit waits above {})", pct(most)),
+                None => String::new(),
+            }
+        ),
     }
 }
 
@@ -600,6 +608,23 @@ fn blocker_text(context: &Context, span: &Span) -> String {
                 None => format!("the gas cap{cap}."),
             }
         }
+        BlockerKind::ExitGas => {
+            let rule = blocker
+                .rule
+                .map_or_else(String::new, |rule| format!(" ({rule})"));
+            let most = measure
+                .and_then(|m| m.max)
+                .map_or_else(String::new, |most| {
+                    format!("; an exit waits above {}", pct(most))
+                });
+            let cost = seen(span, pct).map_or_else(String::new, |was| {
+                format!(", and ending it would have cost {was} of what went in in gas")
+            });
+            format!(
+                "the bound on an exit's gas. An exit rule{rule} asked for the campaign to \
+                 end{cost}{most}."
+            )
+        }
         // Met when the entry a look decided came to land.
         kind => {
             let entry = if several {
@@ -641,12 +666,19 @@ fn blocker_text(context: &Context, span: &Span) -> String {
 }
 
 fn span_text(context: &Context, span: &Span) -> String {
+    // An exit held is counted at every block end; a look is paced by
+    // `entry.check_every`.
+    let (what, counted) = if span.blocker.kind == BlockerKind::ExitGas {
+        ("exit held", "block ends")
+    } else {
+        ("no entry", "looks")
+    };
     let (when, looks) = if span.looks == 1 {
-        (utc(span.first.time), "no entry".to_string())
+        (utc(span.first.time), what.to_string())
     } else {
         (
             format!("{} to {}", utc(span.first.time), utc(span.last.time)),
-            format!("no entry at {} looks", span.looks),
+            format!("{what} at {} {counted}", span.looks),
         )
     };
     format!("{when}  {looks}: {}", blocker_text(context, span))
@@ -922,6 +954,7 @@ fn item_json(item: &Item) -> Value {
             })).collect::<Vec<_>>(),
             "landed": span.blocker.landed.as_ref().map(at_json),
             "capped": span.blocker.capped,
+            "rule": span.blocker.rule,
         }),
         Item::Action(action) => json!({
             "kind": "action",
@@ -1198,6 +1231,59 @@ mod tests {
         // A stretch with nothing in it says so.
         let empty = text_lines(&context, &out(), &trace, Some(day("2026-12-06")), None);
         assert!(empty[3].starts_with("Nothing to explain"), "{}", empty[3]);
+    }
+
+    #[test]
+    fn an_exit_held_for_its_gas_names_the_rule_and_what_ending_would_have_cost() {
+        let held = |cost: f64| Blocker {
+            rule: Some("stop_loss"),
+            ..Blocker::new(
+                BlockerKind::ExitGas,
+                Some(Measure::new(What::ExitGas, Some(cost)).at_most(2.0)),
+            )
+        };
+        let mut trace = Trace::default();
+        trace.blocked(at(DEC1 + 3_600, 1_300.0), held(7.9));
+        trace.blocked(at(DEC1 + 3_612, 1_298.0), held(5.2));
+        trace.blocked(at(DEC1 + 3_624, 1_297.0), held(2.4));
+        let lines = text_lines(&context(), &out(), &trace, None, None);
+        assert_eq!(
+            lines[2],
+            "2026-12-01T01:00:00Z to 2026-12-01T01:00:24Z  exit held at 3 block ends: the bound \
+             on an exit's gas. An exit rule (stop_loss) asked for the campaign to end, and ending \
+             it would have cost between 2.40% and 7.90% of what went in in gas; an exit waits \
+             above 2.00%."
+        );
+        // One block end, and the same figure as a measurement on its own.
+        let mut once = Trace::default();
+        once.blocked(at(DEC1 + 3_600, 1_300.0), held(7.9));
+        let lines = text_lines(&context(), &out(), &once, None, None);
+        assert!(
+            lines[2].starts_with("2026-12-01T01:00:00Z  exit held: the bound on an exit's gas."),
+            "{}",
+            lines[2]
+        );
+        assert_eq!(
+            measure_text(
+                &context(),
+                &Measure::new(What::ExitGas, Some(7.9)).at_most(2.0)
+            ),
+            "ending it would have cost 7.90% of what went in in gas (an exit waits above 2.00%)"
+        );
+
+        let parsed: Vec<Value> = json_lines(&context(), &out(), &trace, None, None)
+            .iter()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        let span = &parsed[1];
+        assert_eq!(
+            (&span["kind"], &span["by"], &span["rule"]),
+            (&json!("blocked"), &json!("exit_gas"), &json!("stop_loss"))
+        );
+        assert_eq!(span["looks"], 3);
+        assert_eq!(span["measure"]["what"], "exit_gas_pct");
+        assert_eq!(span["measure"]["max"], 2.0);
+        assert_eq!(span["high"]["value"], 7.9);
     }
 
     #[test]
