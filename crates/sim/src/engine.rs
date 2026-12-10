@@ -568,9 +568,9 @@ pub struct Settings {
     /// the range around the price and an agent's move to another range, the
     /// actions the live trader's gas check holds back
     /// (`lpbot_exec::trader::kind_of`). The next look or decision tries
-    /// again. Closes, stops and withdrawals are never held, and an action
-    /// already decided is carried out whatever gas costs where it lands.
-    /// `None`: no cap.
+    /// again. Closes, stops and withdrawals are never held by it (what an
+    /// exit may pay is `max_exit_gas_pct`), and an action already decided
+    /// is carried out whatever gas costs where it lands. `None`: no cap.
     pub max_gas_gwei: Option<f64>,
     /// A position wholly in the other token for this many seconds is
     /// closed, whatever the patience rule says. `None`: no limit.
@@ -593,6 +593,21 @@ pub struct Settings {
     /// A campaign whose value has fallen by this many percent of what went
     /// in from its best since entry is closed. `None`: no stop.
     pub max_drawdown_pct: Option<f64>,
+    /// The bound on what an exit pays in gas (`exit.max_gas_pct`): a
+    /// campaign's own exit rule (`max_hold`, `max_loss_pct`,
+    /// `max_drawdown_pct`, `exit_on_return_ticks`, the trend exit,
+    /// `after_round_trips`) is not followed at the end of a block where
+    /// ending the campaign would be charged more than this many percent of
+    /// what went into it: the close, and the swap back when the position or
+    /// its fees hold any of the other token, at that block's gas price. The
+    /// campaign stays open, and the next block asks the rule again: it must
+    /// still be met there. A cost exactly at the bound passes. The rest of
+    /// what the run decides at that block goes on as with the rule not met.
+    /// It never holds the loss limit, a close the patience rule decides, a
+    /// step aside, a reposition, a followed provider's exit or an agent's,
+    /// and an exit already decided is carried out whatever gas costs in the
+    /// block it lands in. `None`: no bound.
+    pub max_exit_gas_pct: Option<f64>,
     /// Once price has been this many ticks past the range on the other
     /// token's side, the campaign is closed as soon as price is back in
     /// the range. `None`: never.
@@ -3122,7 +3137,7 @@ impl<'a> Engine<'a> {
         state: &str,
     ) {
         if self.leg.is_some() {
-            if let Some(reason) = self.campaign_exit(time, equity, state) {
+            if let Some(reason) = self.campaign_exit(time, block, equity, state) {
                 self.schedule(block, Action::Close { reason });
             } else if self
                 .following
@@ -3195,7 +3210,7 @@ impl<'a> Engine<'a> {
         state: &str,
     ) -> Result<(), SimError> {
         if self.leg.is_some() {
-            if let Some(reason) = self.campaign_exit(time, equity, state) {
+            if let Some(reason) = self.campaign_exit(time, block, equity, state) {
                 self.agent_reenter = None;
                 self.schedule(block, Action::Close { reason });
                 return Ok(());
@@ -3437,9 +3452,68 @@ impl<'a> Engine<'a> {
         })
     }
 
-    /// The exit rule, if any, that ends the open campaign now, given the
-    /// run's equity and the position's state.
-    fn campaign_exit(&self, time: u64, equity: f64, state: &str) -> Option<&'static str> {
+    /// The exit rule, if any, that ends the open campaign at the end of
+    /// this block: the one `exit_rule` names, unless ending the campaign
+    /// here would pay more gas than the bound allows
+    /// (`Settings::max_exit_gas_pct`). Held, the campaign stays open and
+    /// the next block asks again.
+    fn campaign_exit(
+        &mut self,
+        time: u64,
+        block: u64,
+        equity: f64,
+        state: &str,
+    ) -> Option<&'static str> {
+        let rule = self.exit_rule(time, equity, state)?;
+        let Some(bound) = self.s.max_exit_gas_pct else {
+            return Some(rule);
+        };
+        match self.exit_gas_pct() {
+            Some(gas) if gas > bound => {
+                if self.tracing.is_some() {
+                    let at = self.at(time, block);
+                    let held = Blocker {
+                        rule: Some(rule),
+                        ..Blocker::new(
+                            BlockerKind::ExitGas,
+                            Some(Measure::new(What::ExitGas, Some(gas)).at_most(bound)),
+                        )
+                    };
+                    if let Some(tracing) = &mut self.tracing {
+                        tracing.trace.blocked(at, held);
+                    }
+                }
+                None
+            }
+            _ => Some(rule),
+        }
+    }
+
+    /// What ending the open campaign at the end of this block would be
+    /// charged in gas, in percent of what went into it: the close, and the
+    /// swap back when the position or its fees hold any of the other token
+    /// (as `close_out` charges them), at the gas price of the block being
+    /// handled. `None` with no campaign open, or one nothing went into.
+    fn exit_gas_pct(&self) -> Option<f64> {
+        let (leg, campaign) = (self.leg.as_ref()?, self.campaign.as_ref()?);
+        let amount = to_f64(campaign.amount_in);
+        if amount <= 0.0 {
+            return None;
+        }
+        let (_, other) = self.holdings(leg).ok()?;
+        let (_, fee_other) = self.leg_fees(leg);
+        let swap_units = if other.is_zero() && fee_other.is_zero() {
+            0
+        } else {
+            self.s.gas.swap_units
+        };
+        let cost = self.gas_cost(self.s.gas.close_units + swap_units);
+        Some(to_f64(cost) / amount * 100.0)
+    }
+
+    /// The exit rule, if any, that asks for the open campaign to end now,
+    /// given the run's equity and the position's state.
+    fn exit_rule(&self, time: u64, equity: f64, state: &str) -> Option<&'static str> {
         let campaign = self.campaign.as_ref()?;
         if self
             .s
@@ -4233,7 +4307,7 @@ impl<'a> Engine<'a> {
 
         // The campaign's own exits come first: its time, its stops, and
         // the return after a deep excursion.
-        if let Some(reason) = self.campaign_exit(time, equity, state) {
+        if let Some(reason) = self.campaign_exit(time, block, equity, state) {
             self.schedule(block, Action::Close { reason });
             return Ok(());
         }
@@ -4576,6 +4650,7 @@ impl<'a> Stream<'a> {
         for (value, key) in [
             (settings.max_loss_pct, "exit.max_loss_pct"),
             (settings.max_drawdown_pct, "exit.max_drawdown_pct"),
+            (settings.max_exit_gas_pct, "exit.max_gas_pct"),
             (settings.width_vol_multiple, "entry.width_vol_multiple"),
         ] {
             if !positive(value) {

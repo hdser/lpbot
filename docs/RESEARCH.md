@@ -2,6 +2,69 @@
 
 What backtests on real history have shown, newest first. Each entry names the experiment files, so every figure can be rerun: `cargo run --release -p lpbot -- run <file>`, then `lpbot load-results` to see the runs in Grafana. All results here are in-sample unless an entry says otherwise.
 
+## 9 December 2026, last: a bound on what an exit pays in gas
+
+**The question.** The entry below found two days on which a stop paid 8% to 24% of a $6,000 position in gas. Would a campaign's own exits do better waiting while ending it costs more than a set share of the position, and what does the wait cost when price goes on falling?
+
+**A correction first.** That entry says nothing bounds what an exit pays. That holds for backtests and paper runs, not for `lpbot live`, which has had a cap of its own since it was built: an exit's transaction is sent only while the base fee is under five times `--max-gas-gwei` (150 gwei unless given), and above it the exit is put off and tried again at every step (`lpbot_exec::submit::FeePolicy`; "gas is over the cap" in `deploy/RUNBOOK.md`). It is a gas price and not a share: at 150 gwei and $3,000 an ether a close and its swap through the Safe (880,000 gas) cost about $400, 7% of a $6,000 position and 20% of a $2,000 one. Both stops of that entry were asked above 200 gwei, so the live trader would have put both off. The engine does not model that cap, so those backtests paid for exits a live run would have waited out.
+
+**What was built.** `exit.max_gas_pct` (`docs/DESIGN.md`, "Each campaign's own exits"), off unless an experiment sets it. At the end of a block where one of the campaign's own exit rules is met (the hold limit, the stop, the trailing stop, the return and trend exits, the round trip), the engine works out what ending the campaign there would be charged, the close and the swap when there is something to swap, and when that is more than the bound, in percent of what went into the campaign, the rule is not followed. The next block asks again, so the rule must still be met: a stop that price has come back from is dropped, not carried out late. It never holds the run's loss limit, a close the patience rule decides, a followed provider's exit or an agent's. It is the engine's, so it holds in a backtest, a paper run and the run a live trader follows alike. `lpbot explain` shows each stretch an exit was held, the rule that asked and what ending would have cost.
+
+**How it was run.** `r1exitgas-*` and `r18exitgas-*`, 960 runs: R1's forward region (16 settings) without a stop and with the files' 5%, R18's frozen setting (8 runs) without one and with its 6%, each with no bound and with bounds of 1%, 2%, 5% and 10%, at $2,000 and $6,000, filled 1 and 12 blocks late. The rest is the forward case of the entry below: the Safe's gas, each block's price, the files' entries (a gas multiple of 56), fills after the events of the block (`sim.fill: block_end`), April 2023 to November 2026, in sample, on the laptop's store. A bound reads as a gas price. At $3,000 an ether, 1% of a $2,000 position buys an exit at about 8 gwei and of a $6,000 one at 23; 2% is 15 and 45 gwei; 5% is 38 and 114; 10% is 76 and 227.
+
+Result, with the average and the worst drawdown in brackets, filled one block late:
+
+| R1, 16 runs | $2,000, no stop | $2,000, 5% stop | $6,000, no stop | $6,000, 5% stop |
+| --- | --- | --- | --- | --- |
+| No bound | +14.9% (15.4%, 31.9%) | +5.6% (7.4%, 18.9%) | +15.2% (16.1%, 31.5%) | +3.3% (10.1%, 22.6%) |
+| 1% | +15.0% (15.4%, 31.9%) | +6.6% (6.9%, 16.9%) | +16.2% (16.0%, 31.5%) | +7.4% (7.6%, 14.2%) |
+| 2% | +14.9% (15.4%, 31.9%) | +5.7% (7.4%, 18.9%) | +15.4% (16.1%, 31.5%) | +6.6% (7.9%, 14.2%) |
+| 5% | the same as no bound | the same | the same | +6.5% (8.0%, 14.2%) |
+| 10% | the same | the same | the same | the same |
+
+| R18, 8 runs | $2,000, no stop | $2,000, 6% stop | $6,000, no stop | $6,000, 6% stop |
+| --- | --- | --- | --- | --- |
+| No bound | +18.5% (29.4%, 42.8%) | +9.4% (21.5%, 35.1%) | +18.1% (36.5%, 50.2%) | +25.6% (19.0%, 39.0%) |
+| 1% | +18.9% (29.4%, 42.8%) | +9.1% (22.3%, 40.4%) | +26.3% (33.9%, 41.5%) | +27.1% (19.0%, 33.5%) |
+| 2% | the same as no bound | +10.4% (20.8%, 31.4%) | +18.2% (36.5%, 50.2%) | +26.5% (18.3%, 33.3%) |
+| 5% | the same | the same | the same | +25.6% (19.0%, 39.0%) |
+| 10% | the same | the same | the same | the same |
+
+Each run against its twin without a bound, in points of the capital, with the 5% and 6% stops. "Exits moved" counts the campaigns that opened in the same block as in the twin and closed in another:
+
+| | Bound | Result, on average | Worst run, best run | Runs better, worse | Worst drawdown | Exits moved | Later by, on average and at most |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| R1, $2,000 | 1% | +1.0 | 0.0, +2.8 | 8, 0 of 16 | 18.9% to 16.9% | 10 of 160 | 1.9 h, 2.3 h |
+| R1, $2,000 | 2% | +0.0 | 0.0, +0.5 | 1, 0 | 18.9% | 1 | 0.2 h |
+| R1, $6,000 | 1% | +4.1 | 0.0, +17.0 | 11, 0 | 22.6% to 14.2% | 16 of 206 | 1.0 h, 2.0 h |
+| R1, $6,000 | 2% | +3.4 | 0.0, +15.6 | 8, 0 | 22.6% to 14.2% | 11 | 0.4 h, 1.0 h |
+| R1, $6,000 | 5% | +3.2 | 0.0, +15.2 | 4, 0 | 22.6% to 14.2% | 7 | 0.5 h, 0.9 h |
+| R18, $2,000 | 1% | −0.3 | −7.2, +5.1 | 3, 2 of 8 | 35.1% to 40.4% | 11 of 176 | 3.0 h, 11.7 h |
+| R18, $2,000 | 2% | +1.0 | 0.0, +5.7 | 2, 0 | 35.1% to 31.4% | 2 | 1.7 h, 1.7 h |
+| R18, $6,000 | 1% | +1.5 | −7.3, +10.6 | 3, 1 | 39.0% to 33.5% | 9 of 220 | 14.6 h, 62.9 h |
+| R18, $6,000 | 2% | +0.9 | 0.0, +6.5 | 2, 0 | 39.0% to 33.3% | 2 | 1.8 h, 3.5 h |
+| R18, $6,000 | 5% | −0.0 | −0.0, 0.0 | 0, 1 | 39.0% | 1 | 2.4 h |
+
+- **A 10% bound never held an exit, and at $2,000 neither did a 5% one.** The gas multiple lets a $2,000 run in only while gas is under about 7 gwei (at $3,000 an ether), and no rule of its campaigns asked for an exit at five times that. Where a bound loose enough to leave ordinary exits alone could act, it had two days in 44 months to act on, both at $6,000.
+- **R1: no bound was worse than none, and what the bound gained is one day.** Of 512 pairs of runs two are worse, each by 0.03 points, both filled twelve blocks late at 1%. At $6,000 with the 5% stop, bounds of 1%, 2% and 5% add 4.1, 3.4 and 3.2 points, put 15 runs of 16 above zero against 12, and take the worst drawdown from 22.6% to 14.2%. At 5% four runs are better and twelve are the same to the last cent: the four 600-tick settings on WETH/USDT 0.3%, on 5 August 2024. That campaign opened at 04:26 UTC with $5,845. At 06:25 the stop asked, 5.2% down, with gas above 200 gwei: ending it would have cost 6.9% of what went in.
+  - Without a bound it closed there: $477 of gas, 10.7% of what went in lost.
+  - With the 2% bound the stop was held at that block. In the next one price was 2% higher and the stop was no longer asked. At 07:17 the round-trip rule asked and was held for 18 blocks, at 2.0% to 2.6%; it closed at 07:28 at 56 gwei, $162 of gas in all, 0.5% lost. The 5% bound let the round trip out ten minutes sooner (0.8% lost); the 1% bound waited until 08:23 (0.5% made).
+  - Of the ten points between the two, five to six and a half are gas. The rest is that ETH was 10% higher an hour after the stop asked, which is selling near the low again (`docs/DECISIONS.md`, L7), not the bound's doing: it cannot know a bounce from a fall.
+- **A 1% bound is the entry's own gate turned on the exit.** With a gas multiple of 56 an entry's round trip costs at most 1.8% of what goes in, and the close and the swap are 53% of it: 0.95%. So a 1% bound lets a campaign out only at about the gas price it went in at. On R1 that still gained: at $2,000 with the stop ten campaigns waited two hours on average, paid 1.2% in gas where they had paid 2.6%, and the cell gains a point with no run worse; without a stop, round trips and hold limits that waited an hour add a point at $6,000 and nothing at $2,000.
+- **On R18 the 1% bound sat through a fall.** On 2 February 2025 at 22:32 UTC the 6% stop of a $2,000 campaign on WETH/USDT 0.05% asked, 6.05% down, with gas at 7 gwei: ending it would have cost 1.09% of what went in, nine hundredths of a point over the bound. It was held for 11 hours 40 minutes, 2,368 block ends, while ETH went from $2,853 to $2,572 and the exit's cost went as high as 90% of the position. It closed at 10:13 on 3 February, 16.3% down against 6.5%, having saved nothing: its gas was 1.7% against 1.6%. The campaign on USDC/WETH 0.05% did the same (16.0% down against 8.0%). The cell loses 0.3 points on average and 7.2 in its worst run, and its worst drawdown goes from 35.1% to 40.4%; filled twelve blocks late, 1.3 points, 7.8, and 38.6% to 43.7%.
+- **Nothing bounds how long a held exit waits, or how far price may fall meanwhile.** That is the hole, and February 2025 is what it costs. The same hole from its harmless side: at $6,000 and 1%, a two-week hold limit on WETH/USDT 0.05% waited another 63 hours in April 2023 for gas to come down.
+- **On R18 the 2% bound helped or changed nothing, and the 5% bound shows why a looser bound is not a milder one.** On 13 April 2024 at 19:56 UTC the 6% stop of the $6,000 campaign on WETH/USDT 0.05% asked with gas above 200 gwei. Without a bound it closed there: 15.9% lost, 10.4 points of it gas. The 2% bound held it for three and a half hours, through 655 block ends at up to 26% of what went in, and closed it at 23:27 at 45 gwei and a price 1.1% lower: 9.4% lost, 2.9 of it gas. The 5% bound let it out after two hours twenty at 120 gwei, in the middle of the fall, at $2,892 against $3,069: 16.3% lost. The 4.3 points of gas it saved went on a price 5.8% lower. The wait ends where gas happens to cross the bound, wherever price is then.
+- **R18 at $6,000 without a stop: the 1% bound's 8.1 points are not the bound's.** The exits it moved account for 0.7 of them. The rest is one run of the eight (WETH/USDT 0.05%, ranges left where they were placed): without the bound its own 50% loss limit halted it in April 2025, and with it the run parted from its twin at the 63-hour wait of April 2023 and ended at −4.6%. Two paths of one run on either side of a limit say nothing about the bound. The cell with the stop reads the same way: the exits moved account for 0.1 of its 1.5 points, and its worst run, 7.3 points down, moved one exit for a quarter of a point more and then parted from its twin.
+- **Twelve blocks late a bound is worth more,** since an exit decided in a spike lands deeper in it: with the stops at $6,000, R1 gains 3.9, 3.2 and 3.0 points at 1%, 2% and 5%, and R18 5.2, 2.1 and 0.7, with no run worse. The bound is asked when the exit is decided, not where it lands.
+- **What a stop realises.** R1 at $6,000: 11.1% of what went in at worst without a bound, 6.2% to 6.4% with one of 1% to 5%, and a stopped campaign's gas goes from 1.5% to 0.5%. R18 at $6,000: 15.9% at worst, 9.4% at 2%, 16.3% at 5%. R18 at $2,000 and 1%: 8.7% at worst becomes 16.3%.
+
+**What follows.**
+
+- **For the owner's decision 11.** The setting exists and is off; the forward files are as they were. In sample a 2% bound was never worse than none on R1 (128 pairs of runs) and worse once on R18 (one pair of 64, by 0.4 points), and most of what it gained is two days at $6,000. That shows the mechanism does what it was built to do. It does not show that 2% is the number: two events decide every figure above.
+- **1% is too tight at these sizes:** it is the gas the entry itself accepted. **5% is about where the live trader's own cap already sits** for a $6,000 position: 150 gwei was 4.8% of it on 5 August 2024 and 7.0% on 13 April. For a $2,000 position that cap was 14% and 20% on those days, above anything measured here.
+- **Not to be used on a real position before it has a longest wait.** Neither the bound nor the live trader's five-times cap has one: an exit put off is tried again at every step for as long as gas stays over it. In the engine the run's loss limit is the only thing behind a held exit. Not built: a longest wait, a fall past which the bound no longer holds, and the trader's gas-price cap in the engine, so that a backtest waits where the live trader would.
+- **At $2,000 the question hardly arises:** the gas multiple keeps a small position out of the weeks in which an exit is dear. The bound is a setting for the size at which the multiple lets an entry in at 20 gwei and more.
+
 ## 9 December 2026, later: the stop, priced with the Safe's gas and fills a transaction could get
 
 **The question.** The stop was studied on 8 December at a plain account's gas, a fixed 0.9 gwei and fills at the decision price. Each of those has since been corrected on its own: fills after the block's events (8 December), the Safe's gas (this morning). The owner is to set the stop of a forward rule (`docs/AUDIT.md`, decision 10: none, wider, or the 5% and 6% the files have). What does each choice make with all three corrections at once?
@@ -60,7 +123,7 @@ The forward case in full. The periods are April 2023 to April 2025, May to Augus
 - **A stopped campaign pays about three times the gas of any other:** in R1's forward case at $2,000, 1.4% of the capital, against 0.5% for a campaign ended by its hold limit and 0.3% for a round trip. A stop fires when everyone is sending, and its close is five transactions. Two days show where that leads at $6,000, where the gas multiple had let the entry in:
   - **5 August 2024,** R1 with its 5% stop on WETH/USDT 0.3%: opened at 04:26 UTC, stopped at 06:25 with the base fee at 224 gwei. $476 of gas, 7.9% of the capital, and a loss of 10.4% of it.
   - **13 April 2024,** R18 with its 6% stop on WETH/USDT 0.05%: stopped at 19:56 UTC with the base fee at 206 gwei. $604 of gas, 10.1% of the capital, and a loss of 15.5% of it; filled twelve blocks late, at 302 gwei, $865 and 19.9%. With a 10% stop the same campaign was stopped twelve minutes later, as the base fee went from 232 gwei to 547 within a dozen blocks: filled there, its gas came to $1,434, 23.9% of the capital, and it lost 34.8%.
-  - At $2,000 neither campaign existed: the gas multiple had kept the run out that week. It gates the entry. Nothing bounds what an exit pays.
+  - At $2,000 neither campaign existed: the gas multiple had kept the run out that week. It gates the entry. Nothing bounds what an exit pays in a backtest or a paper run (the live trader puts an exit off above five times its gas cap: the entry above).
 - **Later fills cost little on average and a great deal on the worst day,** as on 8 December. Twelve blocks cost R1 up to a point and a half. R18 acts more often and loses up to 5 points, stop or no stop.
 - **R18: the stops do not order, and the sign turns with the period.** The 6% stop is ahead of 10% and 15% in seven of the eight cells at the gas paid, with a drawdown of 18% to 22% on average against 25% to 36%, and the wider stops and no stop leave runs halted by the run's own 50% limit. Between 6% and none the sample does not decide: none is ahead at $2,000 (+18.5% against +9.4%, in five of the eight settings) and the stop at $6,000 (+25.6% against +18.1%, in five of eight). To April 2025 the stop saved 2 to 15 points; since September 2025 it has cost 10 to 12. Eight runs on one price path do not settle a choice whose sign depends on the year.
 - **At the gas paid, R18's result is its two 0.3% pools.** In the forward case at $2,000 they make +31% to +58% under every stop, and the two 0.05% pools lose on average under every stop, −3% to −51%. With the files' stop, seven of the eight runs were above zero at a fixed 0.9 gwei; at the gas paid five are.
@@ -70,7 +133,7 @@ The forward case in full. The periods are April 2023 to April 2025, May to Augus
 
 - **For the owner's decision 10.** On R1 the choice is between no stop and the files' 5%, and it is a price: 9 to 12 points of 44 months for half the drawdown. A wider stop is worse than either. On R18 a stop wider than 6% is worse on every count, and between 6% and none this sample cannot say. In every case the first bounds on a loss are the width of the range, the hold limit and the size of the position (`docs/DECISIONS.md`, L4).
 - **No stop is not safe.** As on 8 December, the window holds no fall that did not bounce within two weeks, and the hold limit bounds a campaign's loss only as far as the range is narrow.
-- **An exit's gas has no bound, and that is new.** The gas multiple and the gas cap gate entries; a stop pays whatever the block asks, and on two days of 44 months that was 8% to 24% of a $6,000 position. Worth measuring before a real position: a stop that waits while its own exit would cost more than a set share of the position, against the fall it would sit through. It is not built, and it belongs with the audit's decision 11 on the exit's tolerance and retries.
+- **An exit's gas has no bound in a backtest, and that is new.** The gas multiple and the gas cap gate entries; a stop pays whatever the block asks, and on two days of 44 months that was 8% to 24% of a $6,000 position. Worth measuring before a real position: a stop that waits while its own exit would cost more than a set share of the position, against the fall it would sit through. It belongs with the audit's decision 11 on the exit's tolerance and retries. Built and measured the same day: the entry above.
 - **R18's 0.05% pools** lose at the gas paid whatever the stop. The four forward band runs on them are to be read with that.
 - The forward files stay as they are.
 

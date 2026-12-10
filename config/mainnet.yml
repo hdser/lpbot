@@ -93,6 +93,7 @@ strategies:
     #   band_max: null                 # and at most here
     # entry.place: (optional)          # where a one-sided entry goes: zone (the range crossed most among those crossed lately; the default) | nearest (next to the price, crossed or not)
     # entry.random: (optional)         # the random-entry twin, { seed: 1, rate: 0.05 }: a look with a range to enter starts a campaign only by that chance, on top of the other gates; a baseline, not a strategy
+    # exit.max_gas_pct: (optional)     # the most an exit may pay in gas, in percent of what went into the campaign: while ending it would cost more at a block's gas price (the close, and the swap back when it holds the other token), none of the campaign's own exit rules (max_hold, max_loss_pct, max_drawdown_pct, exit_on_return_pct, the trend exit, after_round_trips) is followed, and the next block asks again. It never holds the loss limit or a close the patience rule decides. Set it in a sweep (`exit.max_gas_pct: [2]`)
     patience:
       mode: adaptive                 # or a fixed rule: wait | flip | close
       decide_every: 1h

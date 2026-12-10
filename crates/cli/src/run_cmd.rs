@@ -593,6 +593,27 @@ pub fn max_gas_gwei(strategy: &StrategyConfig) -> Result<Option<f64>> {
     }
 }
 
+/// The bound on what an exit pays in gas, in percent of what went into the
+/// campaign (`exit.max_gas_pct`): left out or null for none. Anything that
+/// is not a number above 0 is refused, since a bound read as no bound would
+/// let an exit pay what it was told not to.
+pub fn max_exit_gas_pct(strategy: &StrategyConfig) -> Result<Option<f64>> {
+    match lookup(&strategy.extra, &["exit", "max_gas_pct"]) {
+        None | Some(Value::Null) => Ok(None),
+        Some(value) => value
+            .as_f64()
+            .filter(|pct| pct.is_finite() && *pct > 0.0)
+            .map(Some)
+            .ok_or_else(|| {
+                anyhow!(
+                    "exit.max_gas_pct must be a number of percent above 0, such as 2 (the most \
+                     the gas of ending a campaign may be, of what went into it, for one of its \
+                     exit rules to be followed), or left out for no bound"
+                )
+            }),
+    }
+}
+
 /// Which state of the pool an action is filled on in the block it lands in
 /// (`sim.fill`): `block_start`, before that block's events (the default
 /// when left out or null), or `block_end`, after them.
@@ -1329,6 +1350,7 @@ fn settings(
         max_hold: optional_duration(&strategy.extra, &["exit", "max_hold"])?,
         max_loss_pct: number(&strategy.extra, &["exit", "max_loss_pct"]),
         max_drawdown_pct: number(&strategy.extra, &["exit", "max_drawdown_pct"]),
+        max_exit_gas_pct: max_exit_gas_pct(strategy)?,
         exit_on_return_ticks: number(&strategy.extra, &["exit", "exit_on_return_pct"])
             .map(pct_to_ticks),
         after_round_trips: number(&strategy.extra, &["exit", "after_round_trips"])
@@ -3583,6 +3605,50 @@ pub(crate) mod tests {
         entry.insert("min_gap_ticks".into(), Value::from(300));
         let ready = setup(&ahead, &lake, "ethereum", &mut caches, "backtest").unwrap();
         assert_eq!(ready.settings.min_gap, 300);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn the_bound_on_an_exits_gas_is_a_percentage_or_left_out() {
+        assert_eq!(max_exit_gas_pct(&strategy(BASE)).unwrap(), None);
+        let with = |exit: &str| strategy(&format!("{BASE}exit: {exit}\n"));
+        assert_eq!(
+            max_exit_gas_pct(&with("{ max_gas_pct: null }")).unwrap(),
+            None
+        );
+        assert_eq!(
+            max_exit_gas_pct(&with("{ max_gas_pct: 2 }")).unwrap(),
+            Some(2.0)
+        );
+        assert_eq!(
+            max_exit_gas_pct(&with("{ max_gas_pct: 0.5 }")).unwrap(),
+            Some(0.5)
+        );
+        // A bound that cannot be read is refused, never taken for no bound.
+        for bad in ["2%", "0", "-1", "true", "[2]"] {
+            let refused = max_exit_gas_pct(&with(&format!("{{ max_gas_pct: {bad} }}")))
+                .unwrap_err()
+                .to_string();
+            assert!(refused.contains("exit.max_gas_pct"), "{bad}: {refused}");
+        }
+
+        // Set in an experiment, it reaches the engine; left out, it is off,
+        // as in every run before it existed.
+        let (root, runs, _) = demo("exit-gas", 11);
+        let lake = root.join("lake");
+        let mut caches = Caches::default();
+        let plain = setup(&runs[1], &lake, "ethereum", &mut caches, "backtest").unwrap();
+        assert_eq!(plain.settings.max_exit_gas_pct, None);
+        let mut bounded = runs[1].clone();
+        let exit = bounded.config.strategies[0]
+            .extra
+            .entry("exit".into())
+            .or_insert_with(|| Value::Mapping(Default::default()))
+            .as_mapping_mut()
+            .unwrap();
+        exit.insert("max_gas_pct".into(), Value::from(2));
+        let ready = setup(&bounded, &lake, "ethereum", &mut caches, "backtest").unwrap();
+        assert_eq!(ready.settings.max_exit_gas_pct, Some(2.0));
         let _ = std::fs::remove_dir_all(&root);
     }
 
