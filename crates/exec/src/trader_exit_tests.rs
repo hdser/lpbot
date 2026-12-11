@@ -68,6 +68,8 @@ struct World {
     swap_impact_ppm: u32,
     /// What is sent stays pending until `release`.
     hold: bool,
+    /// The base fee the node reports, in wei a gas.
+    base_fee: u128,
     /// What is sent is forgotten: it never reaches a block.
     drop: bool,
 }
@@ -345,6 +347,7 @@ impl World {
             swaps_reverting: 0,
             swap_impact_ppm: 0,
             hold: false,
+            base_fee: 1_000_000_000,
             drop: false,
         }
     }
@@ -356,7 +359,7 @@ impl Node for Chain {
         Ok(w.nonce + w.pending.len() as u64)
     }
     fn base_fee(&self) -> anyhow::Result<u128> {
-        Ok(1_000_000_000)
+        Ok(self.w.borrow().base_fee)
     }
     fn block_number(&self) -> anyhow::Result<u64> {
         Ok(self.w.borrow().block)
@@ -543,6 +546,7 @@ fn trader<'a>(chain: &'a Chain, journal: &Path) -> Trader<'a> {
             priority_wei: 1_000_000_000,
             cap_wei: 30_000_000_000,
             exit_cap_wei: 150_000_000_000,
+            exit_wait: None,
             bump_ppm: 125_000,
             wait_blocks: 3,
             gas_margin_ppm: 300_000,
@@ -1626,6 +1630,163 @@ fn an_open_action_of_another_run_holds_this_one_and_an_open_entry_is_told_the_ou
         settled.said
     );
     assert_eq!(chain.mined(), ["approve", "mint"]);
+    assert!(!is_open(&path));
+    std::fs::remove_file(path).unwrap();
+}
+
+/// Gas over the exits' cap puts an exit off at every try. With a longest
+/// wait it is sent that long after gas first put it off, whatever gas
+/// costs then; without one it waits for as long as gas stays dear.
+#[test]
+fn an_exit_that_gas_has_put_off_for_the_longest_it_waits_is_sent_whatever_gas_costs() {
+    const GWEI: u128 = 1_000_000_000;
+    let since =
+        |path: &Path| gas_since(&open_entries(&Journal::new(path).read().unwrap()).unwrap());
+    let at = |t: &mut Trader<'_>, now: u64| {
+        t.resume(&State::Running, now, &mut signer(), &mut || {}, 2)
+            .unwrap()
+    };
+    let chain = Chain::fallen(1_460);
+    // The exits' cap is 150 gwei.
+    chain.set(|w| w.base_fee = 200 * GWEI);
+    let path = temp("gas-wait");
+    let mut t = trader(&chain, &path);
+    t.fees.exit_wait = Some(60);
+    let refusal = act_close(&mut t, &engines_close(1_260), &State::Running).unwrap_err();
+    let Refusal::PutOff { attempt: 1, reason } = &refusal else {
+        panic!("{refusal:?}")
+    };
+    assert!(over_cap(reason), "{reason}");
+    assert!(chain.mined().is_empty(), "nothing was sent");
+    assert_eq!(since(&path), Some(NOW));
+    // Thirty seconds on gas is as dear: put off again, counted from the
+    // first of the tries gas put off.
+    assert!(matches!(
+        at(&mut t, NOW + 30),
+        Resumed::PutOff { attempt: 2, .. }
+    ));
+    assert_eq!(since(&path), Some(NOW));
+    assert_eq!(t.exit_gas_waited(NOW + 59).unwrap(), None);
+    assert_eq!(t.exit_gas_waited(NOW + 60).unwrap(), Some(60));
+    // Without a longest wait nothing says it has waited, however long.
+    let mut patient = trader(&chain, &path);
+    assert_eq!(patient.exit_gas_waited(NOW + 86_400).unwrap(), None);
+    assert!(matches!(
+        at(&mut patient, NOW + 45),
+        Resumed::PutOff { attempt: 3, .. }
+    ));
+    assert_eq!(since(&path), Some(NOW));
+    assert!(chain.mined().is_empty());
+
+    // A minute after the first try it goes, at twice the base fee and the
+    // tip, and the policy is as it was for whatever comes next.
+    let Resumed::Finished(acted) = at(&mut t, NOW + 60) else {
+        panic!("not finished")
+    };
+    assert_eq!(acted.outcome, Outcome::Adopt(None));
+    assert_eq!(
+        chain.mined(),
+        ["decrease", "collect", "burn", "approve", "swap"]
+    );
+    assert_eq!(t.fees.exit_cap_wei, 150 * GWEI);
+    let offered: Vec<u128> = Journal::new(&path)
+        .read()
+        .unwrap()
+        .iter()
+        .filter_map(|e| match e {
+            Entry::Sent {
+                max_fee_per_gas, ..
+            } => Some(*max_fee_per_gas),
+            _ => None,
+        })
+        .collect();
+    assert!(!offered.is_empty());
+    assert!(offered.iter().all(|fee| *fee == 401 * GWEI), "{offered:?}");
+    assert!(!is_open(&path));
+    std::fs::remove_file(&path).unwrap();
+
+    // A try that something else stops does not start the count anew: gas
+    // going over and under the cap while the price moves cannot keep an
+    // exit waiting for longer than the wait.
+    let chain = Chain::fallen(1_460);
+    chain.set(|w| w.base_fee = 200 * GWEI);
+    let path = temp("gas-wait-on");
+    let mut t = trader(&chain, &path);
+    t.fees.exit_wait = Some(60);
+    act_close(&mut t, &engines_close(1_260), &State::Running).unwrap_err();
+    assert_eq!(since(&path), Some(NOW));
+    // Gas is back; the burn lands and the swap would fail.
+    chain.set(|w| {
+        w.base_fee = GWEI;
+        w.swaps_failing_simulation = 1;
+    });
+    let Resumed::PutOff { reason, .. } = at(&mut t, NOW + 20) else {
+        panic!("not put off")
+    };
+    assert!(!over_cap(&reason), "{reason}");
+    assert_eq!(since(&path), Some(NOW), "carried on the line");
+    assert_eq!(t.exit_gas_waited(NOW + 59).unwrap(), None);
+    // Gas is dear again 70 seconds after the first try: the swap goes.
+    chain.set(|w| w.base_fee = 200 * GWEI);
+    assert_eq!(t.exit_gas_waited(NOW + 70).unwrap(), Some(70));
+    assert!(matches!(at(&mut t, NOW + 70), Resumed::Finished(_)));
+    assert!(!is_open(&path));
+    std::fs::remove_file(path).unwrap();
+
+    // An exit that something else put off first waits for gas from the
+    // first try gas put off.
+    let chain = Chain::fallen(1_460);
+    chain.set(|w| w.swaps_failing_simulation = 1);
+    let path = temp("gas-wait-later");
+    let mut t = trader(&chain, &path);
+    t.fees.exit_wait = Some(60);
+    act_close(&mut t, &engines_close(1_260), &State::Running).unwrap_err();
+    assert_eq!(since(&path), None);
+    chain.set(|w| w.base_fee = 200 * GWEI);
+    assert!(matches!(at(&mut t, NOW + 30), Resumed::PutOff { .. }));
+    assert_eq!(since(&path), Some(NOW + 30));
+    assert_eq!(t.exit_gas_waited(NOW + 89).unwrap(), None);
+    assert!(matches!(at(&mut t, NOW + 90), Resumed::Finished(_)));
+    assert!(!is_open(&path));
+    std::fs::remove_file(path).unwrap();
+
+    // The exit-all that takes the place of an exit gas had put off counts
+    // from that exit's first such try, not from its own.
+    let chain = Chain::fallen(1_460);
+    chain.set(|w| w.base_fee = 200 * GWEI);
+    let path = temp("gas-wait-exit-all");
+    let mut t = trader(&chain, &path);
+    t.fees.exit_wait = Some(60);
+    act_close(&mut t, &engines_close(1_260), &State::Running).unwrap_err();
+    assert!(matches!(at(&mut t, NOW + 10), Resumed::PutOff { .. }));
+    assert!(t.supersede("run/exit-all/9").unwrap());
+    let exiting = State::Exiting("x".into());
+    let refusal = t
+        .exit_all(
+            "run/exit-all/9",
+            "run",
+            true,
+            &exiting,
+            NOW + 20,
+            &mut signer(),
+            &mut || {},
+        )
+        .unwrap()
+        .unwrap_err();
+    assert!(
+        matches!(&refusal, Refusal::PutOff { attempt: 1, reason } if over_cap(reason)),
+        "{refusal:?}"
+    );
+    assert_eq!(since(&path), Some(NOW), "handed on by the exit it replaced");
+    assert_eq!(t.exit_gas_waited(NOW + 59).unwrap(), None);
+    let done = t
+        .resume(&exiting, NOW + 60, &mut signer(), &mut || {}, 2)
+        .unwrap();
+    assert!(matches!(done, Resumed::Finished(_)), "{done:?}");
+    assert_eq!(
+        chain.mined(),
+        ["decrease", "collect", "burn", "approve", "swap"]
+    );
     assert!(!is_open(&path));
     std::fs::remove_file(path).unwrap();
 }

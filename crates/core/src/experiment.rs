@@ -308,6 +308,8 @@ pub const OPTIONAL_SETTINGS: &[(&str, &[&str])] = &[
     ("entry.max_gas_gwei", &[]),
     ("entry.min_gap_ticks", &[]),
     ("exit.max_gas_pct", &[]),
+    ("exit.max_gas_gwei", &[]),
+    ("exit.max_gas_wait", &[]),
     ("exit.trend_min_pct", &[]),
     ("exit.trend_max_pct", &[]),
     ("agent.mandate", &[]),
@@ -663,6 +665,15 @@ mod tests {
                 .is_none_or(|exit| exit.get("max_gas_pct").is_none()));
         }
         assert!(check_optional("exit.max_gas_pct", &[]).unwrap().is_ok());
+        // The cap on an exit's gas price and the longest an exit waits for
+        // gas, added on 11 December 2026.
+        for strategy in base["strategies"].as_sequence().unwrap() {
+            assert!(strategy.get("exit").is_none_or(|exit| {
+                exit.get("max_gas_gwei").is_none() && exit.get("max_gas_wait").is_none()
+            }));
+        }
+        assert!(check_optional("exit.max_gas_gwei", &[]).unwrap().is_ok());
+        assert!(check_optional("exit.max_gas_wait", &[]).unwrap().is_ok());
 
         // The cap is a strategy setting, swept though the base leaves it out.
         assert!(check_optional("entry.max_gas_gwei", &[]).unwrap().is_ok());

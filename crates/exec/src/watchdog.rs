@@ -1072,6 +1072,7 @@ mod tests {
                 priority_wei: 1_000_000_000,
                 cap_wei: 100_000_000_000,
                 exit_cap_wei: 500_000_000_000,
+                exit_wait: None,
                 bump_ppm: 125_000,
                 wait_blocks: 2,
                 gas_margin_ppm: 300_000,

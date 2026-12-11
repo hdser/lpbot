@@ -119,6 +119,25 @@ pub fn done_ids(entries: &[Entry]) -> BTreeSet<String> {
         .collect()
 }
 
+/// The longest an exit waits for gas, given as `--exit-gas-wait`: a
+/// duration above 0 such as `1h`, in seconds. Left out, there is none, and
+/// an exit waits for as long as gas stays over its cap. Anything else is
+/// refused: a wait read as none would leave an exit waiting where it was
+/// told to go.
+pub fn parse_exit_gas_wait(text: Option<&str>) -> Result<Option<u64>> {
+    text.map(|wait| {
+        crate::run_cmd::parse_duration(wait.trim())
+            .filter(|seconds| *seconds > 0)
+            .ok_or_else(|| {
+                anyhow::anyhow!(
+                    "--exit-gas-wait {wait}: give the longest an exit waits for gas as a \
+                     duration above 0, such as 1h, or leave it out for no limit"
+                )
+            })
+    })
+    .transpose()
+}
+
 /// The fee tiers given as `--twin-fees`: parts per million separated by
 /// commas, in the order they are tried. `none`, or nothing, is none.
 pub fn parse_twin_fees(text: &str) -> Result<Vec<u32>> {
@@ -494,6 +513,9 @@ pub struct LiveArgs<'a> {
     pub state_dir: PathBuf,
     pub limits: Limits,
     pub gas_cap_wei: u128,
+    /// The longest an exit waits for gas under its cap, in seconds
+    /// (`--exit-gas-wait`); `None`: for as long as gas stays over it.
+    pub exit_gas_wait: Option<u64>,
     /// The watchdog's endpoint and the heartbeat key; `None` runs without
     /// a watchdog.
     pub heartbeat: Option<HeartbeatArg>,
@@ -805,6 +827,7 @@ pub fn live(args: LiveArgs<'_>) -> Result<()> {
         priority_wei: 1_000_000_000,
         cap_wei: args.gas_cap_wei,
         exit_cap_wei: args.gas_cap_wei.saturating_mul(5),
+        exit_wait: args.exit_gas_wait,
         bump_ppm: 125_000,
         wait_blocks: 3,
         gas_margin_ppm: 300_000,
@@ -1165,6 +1188,19 @@ mod tests {
         // Nothing listens on port 1: reported, not a panic.
         assert!(beater.beat(1_002).is_err());
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn the_longest_an_exit_waits_for_gas_is_a_duration_or_left_out() {
+        assert_eq!(parse_exit_gas_wait(None).unwrap(), None);
+        assert_eq!(parse_exit_gas_wait(Some("1h")).unwrap(), Some(3_600));
+        assert_eq!(parse_exit_gas_wait(Some(" 30m ")).unwrap(), Some(1_800));
+        assert_eq!(parse_exit_gas_wait(Some("90s")).unwrap(), Some(90));
+        // Never read as no limit when it cannot be read as one.
+        for bad in ["", "0s", "none", "60", "-1h", "soon"] {
+            let error = parse_exit_gas_wait(Some(bad)).unwrap_err().to_string();
+            assert!(error.contains("--exit-gas-wait"), "{bad}: {error}");
+        }
     }
 
     #[test]

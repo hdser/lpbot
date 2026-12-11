@@ -2,6 +2,115 @@
 
 What backtests on real history have shown, newest first. Each entry names the experiment files, so every figure can be rerun: `cargo run --release -p lpbot -- run <file>`, then `lpbot load-results` to see the runs in Grafana. All results here are in-sample unless an entry says otherwise.
 
+## 11 December 2026: the longest an exit waits for gas
+
+**The question.** The entry below ends on a hole: an exit held for its gas has no longest wait, under the engine's bound or under the live trader's own cap, and on 2 to 3 February 2025 a tight bound sat through a fall for eleven hours. What does a longest wait save and cost, and what would the live trader's cap have done on the same history?
+
+**What was built.** Three settings, each off unless set, and what `lpbot explain` says of them (`docs/DESIGN.md`, "Each campaign's own exits" and "Which pre-trade checks are built").
+
+- `exit.max_gas_wait`: the longest an exit waits for gas. Under `exit.max_gas_pct` the bound holds the exits of one campaign for at most that long in all: a rule held at one block end is withheld until the next, those times are added up over the campaign, and once the sum is the wait or more a rule that asks is followed whatever ending the campaign costs.
+- `exit.max_gas_gwei`: the live trader's cap on an exit's gas price, in the engine. A close due in a block whose gas price is above it stays decided and is tried at the next block, with the position open meanwhile. Unlike the bound it is asked where the exit lands, it holds every exit, the loss limit's included, and it never drops one. With a longest wait, an exit put off that long since it was first due goes at the next block.
+- `lpbot live --exit-gas-wait`: the same longest wait for the live trader's cap, which had none. The journal's `put_off` lines carry the time gas first put the exit off (`gas_since`); that long after it, the exit's tries are sent with no cap on their fee. Nothing starts the count anew, and the exit-all that takes an exit's place goes on from that exit's count. Without the flag the trader is as it was.
+- `lpbot explain` shows each stretch an exit was put off by the cap, with the gas prices it saw, and says of an exit that went because it had waited for how long it had.
+
+**A first version counted wrongly, and the runs showed it.** The wait under the bound was first counted as one unbroken stretch of block ends, starting anew whenever no rule asked. On 2 February 2025 a 15-minute wait then let the stop out 44 minutes after it first asked: price crossed the stop's level back and forth, the stop asked at 116 block ends in those 44 minutes, and no unbroken stretch reached 15 minutes before 23:16. A longest wait that a wavering price can stretch is not one. The count is now the time withheld in all, and every figure below is from that version. The live trader's count was made a hard one for the same reason: a try that something else stops (the floor, a failed simulation) does not start it anew.
+
+**How it was run.** `r1exitwait-*` and `r18exitwait-*`, 1,248 runs, on the forward case of the entry below: the Safe's gas at each block's price, the files' entries (a gas multiple of 56), every action filled one block late after that block's events. R1's 16 forward settings and R18's setting on its four pools in both placements (8 runs), without a stop and with the files' (5% and 6%), at $2,000 and $6,000. The `bound` files: bounds of 1%, 2% and 5% with waits of 15 minutes, 1 hour and 4 hours (864 runs); their twins with no wait are the entry below's runs. The `cap` files: the cap at 150 gwei, the live trader's default, with no wait and with the three (384 runs). April 2023 to November 2026, in sample, on the laptop's store.
+
+**How long gas stays dear, whatever a strategy holds.** Counted from the stored gas history (`<lake>/gas`, every block from April 2023 to early December 2026, 9.6 million): stretches of consecutive blocks with the base fee at or over a price, at 12 seconds a block. This is what the live trader's cap waits out: it sends an exit at the first step with the base fee under it.
+
+| Base fee at or over | Hours in all | Stretches | Half are under | Longest | 15 minutes or more | 1 hour or more | 4 hours or more |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 50 gwei | 1,259 | 17,000 | 24 s | 117 h | 592 | 155 | 40 |
+| 100 gwei | 170 | 2,519 | 36 s | 13.3 h | 99 | 27 | 6 |
+| 150 gwei | 44 | 1,021 | 24 s | 5.5 h | 39 | 5 | 1 |
+| 300 gwei | 2.9 | 72 | 36 s | 27 min | 3 | 0 | 0 |
+
+Over 150 gwei, the live trader's default cap: 44 hours in 44 months, and five stretches of an hour or more. The longest by far is 5 May 2023 from 13:49 UTC, five and a half hours at up to 299 gwei, in the memecoin days of that May (6 and 10 May have 80 and 61 minutes). Then 13 April 2024 (87 minutes, up to 586 gwei), 5 August 2024 (84 minutes from 01:07, up to 702), 19 January 2025 (52), 10 October 2025 (45), 3 February 2025 (43 minutes from 01:57, up to 826) and 4 December 2026 (35). No exit of the runs below fell due on 5 May 2023, so they never met the one stretch longer than four hours.
+
+**The cap at 150 gwei** (`cap` files). Result, with the worst drawdown in brackets:
+
+| | R1, $6,000, 5% stop (16 runs) | R18, $6,000, 6% stop (8 runs) |
+| --- | --- | --- |
+| No cap | +3.3% (22.6%) | +25.6% (39.0%) |
+| Cap, no longest wait | +4.6% (18.6%) | +25.5% (40.1%) |
+| Cap, at most 15 minutes | +4.6% (18.8%) | +23.2% (50.3%, one run halted) |
+| Cap, at most 1 hour | the same as no wait | +24.9% (43.9%) |
+| Cap, at most 4 hours | the same as no wait | the same as no wait |
+
+In the six other cells of each family ($2,000 with and without the stop, $6,000 without) the cap changed no run, with any wait.
+
+**The bound** (`bound` files, with the twins of the entry below). With the stops:
+
+| Bound, longest wait | R1, $2,000, 5% stop | R1, $6,000, 5% stop | R18, $2,000, 6% stop | R18, $6,000, 6% stop |
+| --- | --- | --- | --- | --- |
+| No bound | +5.6% (18.9%) | +3.3% (22.6%) | +9.4% (35.1%) | +25.6% (39.0%) |
+| 1%, none | +6.6% (16.9%) | +7.4% (14.2%) | +9.1% (40.4%) | +27.1% (33.5%) |
+| 1%, 15 minutes | +6.5% (16.9%) | +6.6% (14.2%) | +10.7% (34.8%) | +28.5% (29.3%) |
+| 1%, 1 hour | +6.5% (16.9%) | +7.3% (14.2%) | +10.5% (33.6%) | +24.1% (44.0%) |
+| 1%, 4 hours | +6.6% (16.9%) | +7.4% (14.2%) | +5.8% (50.0%, one run halted) | +25.5% (33.8%) |
+| 2%, none | +5.7% (18.9%) | +6.6% (14.2%) | +10.4% (31.4%) | +26.5% (33.3%) |
+| 2%, 15 minutes | the same | the same | the same | +23.1% (50.7%, one run halted) |
+| 2%, 1 hour | the same | the same | the same | +25.0% (44.0%) |
+| 2%, 4 hours | the same | the same | the same | the same |
+| 5%, none | +5.6% (18.9%) | +6.5% (14.2%) | +9.4% (35.1%) | +25.6% (39.0%) |
+| 5%, 15 minutes | the same | the same | the same | +23.2% (50.7%, one run halted) |
+| 5%, 1 hour | the same | the same | the same | +24.9% (44.0%) |
+| 5%, 4 hours | the same | the same | the same | the same |
+
+Each run against its twin with the same bound or cap and no longest wait, all 1,152 pairs (a run counts as changed from 0.005 points of the capital):
+
+| | At most 15 minutes | At most 1 hour | At most 4 hours |
+| --- | --- | --- | --- |
+| 1% bound, 96 runs each | 35 changed: 3 better, 32 worse | 29: 2 better, 27 worse | 7: none better, 7 worse |
+| 2% bound | 3: all worse | 1: worse | none |
+| 5% bound | 1: worse | 1: worse | none |
+| Cap at 150 gwei | 5: all worse | 1: worse | none |
+
+- **Where a wait was reached it sent the exit out at the wrong moment, with two exceptions that are one event.** Of 83 changed runs five are better. Four are the two $2,000 runs of 2 February 2025 under the 1% bound, with waits of 15 minutes and an hour. The fifth parted from its twin in April 2023 and was not in the pool on 13 April 2024, which says nothing about a wait. A wait of four hours changed nothing under the 2% and 5% bounds and under the cap, in 288 runs: nothing those held lasted that long.
+- **The wait counts the time a rule was held, not how much later the exit is.** On 5 August 2024 the 2% bound's exit left an hour after its twin's, and no wait changed it: the stop was held at one block end and then no longer asked, and the round trip was held for 18 more, four minutes in all.
+- **2 to 3 February 2025: a short wait gave back most of what the tight bound lost, and four hours found the bottom.** R18 at $2,000 on WETH/USDT 0.05%, ranges moved, the 6% stop first asked at 22:32 UTC with ending the campaign at 1.09% of what went in:
+
+  | 1% bound, longest wait | Closed | Lost, of what went in | Of it gas |
+  | --- | --- | --- | --- |
+  | No bound | 2 February 22:32 | 6.5% | 1.6% |
+  | None | 3 February 10:13 | 16.3% | 1.7% |
+  | 15 minutes | 2 February 23:06 | 10.6% | 4.4% |
+  | 1 hour | 3 February 00:16 | 8.1% | 2.2% |
+  | 4 hours | 3 February 03:17 | 31.9% | 15.0% |
+
+  With 15 minutes the stop was held at 71 block ends and went at 23:06, 6.8% under what went in, at 26 gwei. With an hour, at 260 block ends, and it went at 00:16 at 11 gwei. With four hours it was held at 967 block ends while ending the campaign went as high as 90% of what went in, and its time was up at 03:17: price 16.6% under and gas at 113 gwei, little more than half an hour after the base fee had come down from 826 gwei. The run ended at its own 50% loss limit. The campaign on USDC/WETH 0.05% did the same: 8.0% with no bound, 15.8% with no wait, 10.6%, 8.9% and 28.1%. Even the best of them is behind having no bound.
+- **13 April 2024: a wait shorter than the spike pays for the spike and for the fall.** R18 at $6,000 on WETH/USDT 0.05%, the 6% stop asked at 19:56 UTC, at the start of 87 minutes over 150 gwei:
+
+  | | Closed | Lost, of what went in | Of it gas |
+  | --- | --- | --- | --- |
+  | No bound, no cap | 19:56 | 15.9% | 10.4% |
+  | 2% bound, no wait or 4 hours | 23:27 | 9.4% | 2.9% |
+  | 5% bound, no wait or 4 hours | 22:17 | 16.3% | 6.1% |
+  | 2% or 5% bound, 1 hour | 20:57 | 22.0% | 11.3% |
+  | 2% or 5% bound, 15 minutes | 20:12 | 35.0% | 25.4% |
+  | Cap, no wait or 4 hours | 21:23 | 17.7% | 7.0% |
+  | Cap, 1 hour | 20:57 | 21.8% | 11.1% |
+  | Cap, 15 minutes | 20:11 | 35.9% | 25.0% |
+
+  Fifteen minutes in, the exit went at 554 gwei with price 4.3% lower than at 19:56: $1,476 of gas on $5,822. An hour in, at 239 gwei and 5.4% lower. All three 15-minute runs ended at their 50% loss limit. The cap by itself did worse than no cap here: it put the exit off for 279 blocks, saved 3.4 points of gas and sold 5.5% lower. Only the 2% bound, which waited three and a half hours for 45 gwei, came out ahead, and a wait of four hours left it alone by half an hour.
+- **5 August 2024: the cap's one clear gain, and a wait took a little of it back.** R1 at $6,000, the four 600-tick settings on WETH/USDT 0.3%: the 5% stop was decided at 06:25 UTC and put off for 30 blocks, 19 minutes, at 156 to 323 gwei. It landed at 06:44 at 143 gwei: 6.3% to 6.6% lost against 10.7% to 11.1%, gas 5.5% to 5.7% against 8.1% to 8.5%. The cell gains 1.4 points and its worst drawdown goes from 22.6% to 18.6%. A wait of 15 minutes sent it at 06:40, four minutes before gas came under the cap, for a quarter of a point more.
+- **On R1 a wait under the 1% bound gives the bound's gain back as gas.** At $6,000 a 15-minute wait moved 12 campaigns in each cell, of the 210 and 216 that opened as in the twin: out 0.8 hours sooner on average, 0.93 points of what went in worse, 0.92 of it gas. The cell without a stop goes from +16.2% back to +15.2%, what it makes with no bound. An hour moved 10 campaigns by 0.1 to 0.2 points. At $2,000 one campaign moved in each cell.
+- **The harmless side of the hole stays harmless.** The two-week hold limit that waited 63 hours for gas in April 2023 (R18, $6,000, 1%) went out 59 to 63 hours sooner. The campaigns a wait moved in that cell lost 0.4 points of what went in on average and 1.3 at most.
+- **Runs that part from their twin.** A campaign that ends at another block opens the next one elsewhere, and from there two runs are two paths. The largest differences above are that and not the wait: R18 at $6,000 without a stop under 1% and an hour is 27 points behind its twin in one run, while the five exits the wait moved in that cell cost 0.4 points each on average.
+
+**What follows.**
+
+- **The hole of the entry below is closed in the code, and everything is off.** No forward file and no default sets `exit.max_gas_wait`, `exit.max_gas_gwei` or `--exit-gas-wait`; a run without them is as it was.
+- **For the owner's decision 11: no length of wait did well on all three days.** February 2025 wanted minutes, and no bound at all did better still. 13 April 2024 wanted more than three and a half hours, 5 August 2024 more than 19 minutes. A wait ends at a time, and what it costs is where price and gas are at that time, which it does not look at.
+- **What the history supports is a long wait behind a loose bound: a backstop, not a tool.** Four hours changed no run under the 2% and 5% bounds or under the cap, and the gas history has one stretch over 150 gwei longer than that in 44 months. Fifteen minutes and an hour were worse than no wait wherever they acted, February 2025 apart. So if a forward rule or the live trader carries a bound or the cap, a wait of four hours behind it costs nothing in sample and ends the case where gas never comes back. Three days decide this, as two decided the entry below.
+- **A 1% bound is out, with or without a wait.** With none it sat through eleven hours of a fall, with four hours it sold the bottom at 15% in gas, and with a short one it gave back on R1 what it had gained.
+- **The cap is not a free good.** On its two days it gained four points once and lost nearly two once, selling 5.5% lower to save 3.4 points of gas. It is there to keep a transaction out of a spike, and half the stretches over 150 gwei are over in two blocks; over 87 minutes it is a bet on the price.
+- **"Whatever gas costs" has no ceiling.** Once the wait is up, the exit goes at any price: at 300 gwei and $3,000 an ether a close and its swap through the Safe cost about $790, 13% of a $6,000 position and 40% of a $2,000 one. For a small position the wait is the wrong end to be short on. Not built: a second, higher cap that still holds after the wait.
+- **Not built, and less clean than it sounded:** a fall past which nothing holds an exit, the other half of the entry below's list. On 13 April 2024 the campaign was 10.9% under what went in fifteen minutes after the stop asked, with gas at 554 gwei: a rule that lets go at a fall of 10% would have sold there.
+
+**What it leaves out.** Everything is in sample, and three days carry it. Only waits of 15 minutes, an hour and four hours, and only fills one block late: an exit that lands twelve blocks late in a spike was not rerun. The engine's cap looks at the gas price it charges (base fee and tip) and the live trader at the base fee alone. In a run that `lpbot live` follows the engine's wait and the trader's add up, so such a run should leave the engine's cap out (`docs/DESIGN.md`). The live trader's wait is tested on the trader's mock chain, not on a fork. The gas history ends in early December 2026 and its newest stretch over 150 gwei, 35 minutes on 4 December 2026, is after the runs' last day.
+
 ## 9 December 2026, last: a bound on what an exit pays in gas
 
 **The question.** The entry below found two days on which a stop paid 8% to 24% of a $6,000 position in gas. Would a campaign's own exits do better waiting while ending it costs more than a set share of the position, and what does the wait cost when price goes on falling?
@@ -51,7 +160,7 @@ Each run against its twin without a bound, in points of the capital, with the 5%
   - With the 2% bound the stop was held at that block. In the next one price was 2% higher and the stop was no longer asked. At 07:17 the round-trip rule asked and was held for 18 blocks, at 2.0% to 2.6%; it closed at 07:28 at 56 gwei, $162 of gas in all, 0.5% lost. The 5% bound let the round trip out ten minutes sooner (0.8% lost); the 1% bound waited until 08:23 (0.5% made).
   - Of the ten points between the two, five to six and a half are gas. The rest is that ETH was 10% higher an hour after the stop asked, which is selling near the low again (`docs/DECISIONS.md`, L7), not the bound's doing: it cannot know a bounce from a fall.
 - **A 1% bound is the entry's own gate turned on the exit.** With a gas multiple of 56 an entry's round trip costs at most 1.8% of what goes in, and the close and the swap are 53% of it: 0.95%. So a 1% bound lets a campaign out only at about the gas price it went in at. On R1 that still gained: at $2,000 with the stop ten campaigns waited two hours on average, paid 1.2% in gas where they had paid 2.6%, and the cell gains a point with no run worse; without a stop, round trips and hold limits that waited an hour add a point at $6,000 and nothing at $2,000.
-- **On R18 the 1% bound sat through a fall.** On 2 February 2025 at 22:32 UTC the 6% stop of a $2,000 campaign on WETH/USDT 0.05% asked, 6.05% down, with gas at 7 gwei: ending it would have cost 1.09% of what went in, nine hundredths of a point over the bound. It was held for 11 hours 40 minutes, 2,368 block ends, while ETH went from $2,853 to $2,572 and the exit's cost went as high as 90% of the position. It closed at 10:13 on 3 February, 16.3% down against 6.5%, having saved nothing: its gas was 1.7% against 1.6%. The campaign on USDC/WETH 0.05% did the same (16.0% down against 8.0%). The cell loses 0.3 points on average and 7.2 in its worst run, and its worst drawdown goes from 35.1% to 40.4%; filled twelve blocks late, 1.3 points, 7.8, and 38.6% to 43.7%.
+- **On R18 the 1% bound sat through a fall.** On 2 February 2025 at 22:32 UTC the 6% stop of a $2,000 campaign on WETH/USDT 0.05% asked, 6.05% down, with gas at 7 gwei: ending it would have cost 1.09% of what went in, nine hundredths of a point over the bound. It was held for 11 hours 40 minutes, 2,368 block ends, while ETH went from $2,853 to $2,572 and the exit's cost went as high as 90% of the position. It closed at 10:13 on 3 February, 16.3% down against 6.5%, having saved nothing: its gas was 1.7% against 1.6%. The campaign on USDC/WETH 0.05% did the same (15.8% down against 8.0%). The cell loses 0.3 points on average and 7.2 in its worst run, and its worst drawdown goes from 35.1% to 40.4%; filled twelve blocks late, 1.3 points, 7.8, and 38.6% to 43.7%.
 - **Nothing bounds how long a held exit waits, or how far price may fall meanwhile.** That is the hole, and February 2025 is what it costs. The same hole from its harmless side: at $6,000 and 1%, a two-week hold limit on WETH/USDT 0.05% waited another 63 hours in April 2023 for gas to come down.
 - **On R18 the 2% bound helped or changed nothing, and the 5% bound shows why a looser bound is not a milder one.** On 13 April 2024 at 19:56 UTC the 6% stop of the $6,000 campaign on WETH/USDT 0.05% asked with gas above 200 gwei. Without a bound it closed there: 15.9% lost, 10.4 points of it gas. The 2% bound held it for three and a half hours, through 655 block ends at up to 26% of what went in, and closed it at 23:27 at 45 gwei and a price 1.1% lower: 9.4% lost, 2.9 of it gas. The 5% bound let it out after two hours twenty at 120 gwei, in the middle of the fall, at $2,892 against $3,069: 16.3% lost. The 4.3 points of gas it saved went on a price 5.8% lower. The wait ends where gas happens to cross the bound, wherever price is then.
 - **R18 at $6,000 without a stop: the 1% bound's 8.1 points are not the bound's.** The exits it moved account for 0.7 of them. The rest is one run of the eight (WETH/USDT 0.05%, ranges left where they were placed): without the bound its own 50% loss limit halted it in April 2025, and with it the run parted from its twin at the 63-hour wait of April 2023 and ended at −4.6%. Two paths of one run on either side of a limit say nothing about the bound. The cell with the stop reads the same way: the exits moved account for 0.1 of its 1.5 points, and its worst run, 7.3 points down, moved one exit for a quarter of a point more and then parted from its twin.
@@ -62,7 +171,7 @@ Each run against its twin without a bound, in points of the capital, with the 5%
 
 - **For the owner's decision 11.** The setting exists and is off; the forward files are as they were. In sample a 2% bound was never worse than none on R1 (128 pairs of runs) and worse once on R18 (one pair of 64, by 0.4 points), and most of what it gained is two days at $6,000. That shows the mechanism does what it was built to do. It does not show that 2% is the number: two events decide every figure above.
 - **1% is too tight at these sizes:** it is the gas the entry itself accepted. **5% is about where the live trader's own cap already sits** for a $6,000 position: 150 gwei was 4.8% of it on 5 August 2024 and 7.0% on 13 April. For a $2,000 position that cap was 14% and 20% on those days, above anything measured here.
-- **Not to be used on a real position before it has a longest wait.** Neither the bound nor the live trader's five-times cap has one: an exit put off is tried again at every step for as long as gas stays over it. In the engine the run's loss limit is the only thing behind a held exit. Not built: a longest wait, a fall past which the bound no longer holds, and the trader's gas-price cap in the engine, so that a backtest waits where the live trader would.
+- **Not to be used on a real position before it has a longest wait.** Neither the bound nor the live trader's five-times cap has one: an exit put off is tried again at every step for as long as gas stays over it. In the engine the run's loss limit is the only thing behind a held exit. Not built then: a longest wait, a fall past which the bound no longer holds, and the trader's gas-price cap in the engine, so that a backtest waits where the live trader would. The wait and the cap were built on 11 December (the entry above).
 - **At $2,000 the question hardly arises:** the gas multiple keeps a small position out of the weeks in which an exit is dear. The bound is a setting for the size at which the multiple lets an entry in at 20 gwei and more.
 
 ## 9 December 2026, later: the stop, priced with the Safe's gas and fills a transaction could get

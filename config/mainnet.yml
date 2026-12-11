@@ -94,6 +94,8 @@ strategies:
     # entry.place: (optional)          # where a one-sided entry goes: zone (the range crossed most among those crossed lately; the default) | nearest (next to the price, crossed or not)
     # entry.random: (optional)         # the random-entry twin, { seed: 1, rate: 0.05 }: a look with a range to enter starts a campaign only by that chance, on top of the other gates; a baseline, not a strategy
     # exit.max_gas_pct: (optional)     # the most an exit may pay in gas, in percent of what went into the campaign: while ending it would cost more at a block's gas price (the close, and the swap back when it holds the other token), none of the campaign's own exit rules (max_hold, max_loss_pct, max_drawdown_pct, exit_on_return_pct, the trend exit, after_round_trips) is followed, and the next block asks again. It never holds the loss limit or a close the patience rule decides. Set it in a sweep (`exit.max_gas_pct: [2]`)
+    # exit.max_gas_gwei: (optional)    # the cap on the gas price an exit's transaction pays, as the live trader has one (five times risk.max_gas_gwei): a close or a withdrawal due in a block above it is put off to the next block, with the position open meanwhile. It holds every exit, the loss limit's included, and never an entry. Set it in a sweep (`exit.max_gas_gwei: [150]`)
+    # exit.max_gas_wait: (optional)    # the longest an exit waits for gas under either of the two above, a duration such as 4h: the bound holds a campaign's exits for at most this long in all, and the cap an exit since it was first due; after it the exit goes whatever gas costs. Without it an exit waits for as long as gas stays dear
     patience:
       mode: adaptive                 # or a fixed rule: wait | flip | close
       decide_every: 1h

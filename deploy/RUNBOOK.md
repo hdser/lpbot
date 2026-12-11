@@ -417,6 +417,8 @@ When a run starts it prints, one line each, what its exits are held to and which
 | `--public-rpc` | none | A public endpoint whose head the node's is compared with before an entry; without it that check is left out |
 | `--max-head-lag-blocks` | 2 | Behind the public head by more than this, entries wait and exits go |
 | `--max-exit-failures` | 5 | Tries in a row after which the pause flag is set to exit |
+| `--max-gas-gwei` | 30 | The most an entry's transaction pays a gas. An exit's pays up to five times it (150 gwei), and is put off while the base fee is at or over that |
+| `--exit-gas-wait` | none | The longest an exit waits for gas, a duration such as `4h`: this long after the base fee over the exits' cap first put it off, its tries are sent whatever gas costs. Without it an exit waits for as long as gas stays that dear. Nothing starts the count anew, and the exit-all that takes an exit's place goes on from that exit's count. What waits of 15 minutes, an hour and four hours did on the stored history is in `docs/RESEARCH.md`, 11 December 2026 |
 
 ### An exit that keeps failing
 
@@ -430,7 +432,7 @@ After five tries in a row `lpbot live` prints `error: exit <id> has failed 5 tim
 | the transaction would fail, Too little received | The price moved more than the tolerance between reading it and simulating | Nothing for a few tries. If it goes on, start again with a wider `--exit-slippage-ppm` (at most `--max-slippage-ppm`) |
 | reverted | The same, on the chain: the try cost its gas | As above |
 | is still pending, or may still land | A transaction of the exit is in the mempool | Nothing: it is waited for, and nothing else is sent before it lands or is dropped |
-| gas is over the cap | The base fee is over five times `--max-gas-gwei` | Start again with a higher `--max-gas-gwei` |
+| gas is over the cap | The base fee is at or over five times `--max-gas-gwei`. Nothing was sent, and each such try counts toward the five | Nothing while gas is dear for minutes: it is tried at every step. There is no longest wait unless `lpbot live` was started with `--exit-gas-wait <duration>`: then, that long after gas first put the exit off, it is sent whatever gas costs, and the step says `has waited N s for gas`. The journal's `put_off` lines carry `gas_since`, the time of that first try. To let it go sooner, start again with a higher `--max-gas-gwei` |
 
 If it has to go now, take the position out and sell from the Safe by hand; the next step finds nothing left to do and closes the exit. `lpbot resume` clears the flag once the exit is done: until then entries are held.
 

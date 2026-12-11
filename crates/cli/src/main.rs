@@ -1154,6 +1154,12 @@ struct LiveArgs {
     /// The highest fee a gas an entry pays, in gwei; exits pay up to five times it.
     #[arg(long, default_value_t = 30.0)]
     max_gas_gwei: f64,
+    /// The longest an exit waits for gas, as a duration such as 4h: this
+    /// long after the base fee at or over five times --max-gas-gwei first
+    /// put an exit off, it is sent whatever gas costs. Without it an exit
+    /// waits for as long as gas stays that dear.
+    #[arg(long)]
+    exit_gas_wait: Option<String>,
     /// The watchdog's heartbeat endpoint (`http://<host>:<port>/heartbeat`):
     /// a signed beat at every step. Without it there is no watchdog.
     #[arg(long)]
@@ -1531,6 +1537,7 @@ fn real_main() -> Result<()> {
                         args.price_average_window
                     )
                 })?;
+            let exit_gas_wait = live_cmd::parse_exit_gas_wait(args.exit_gas_wait.as_deref())?;
             let twin_fees = live_cmd::parse_twin_fees(&args.twin_fees)?;
             live_cmd::live(live_cmd::LiveArgs {
                 runs: &runs,
@@ -1567,6 +1574,7 @@ fn real_main() -> Result<()> {
                     exit_max_deviation_ppm: args.exit_max_deviation_ppm,
                 },
                 gas_cap_wei: (args.max_gas_gwei * 1e9) as u128,
+                exit_gas_wait,
                 heartbeat,
                 max_exit_failures: args.max_exit_failures,
                 price_average: (price_average > 0).then_some(price_average),

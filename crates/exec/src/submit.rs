@@ -47,6 +47,11 @@ pub struct FeePolicy {
     pub cap_wei: u128,
     /// The highest an exit pays.
     pub exit_cap_wei: u128,
+    /// The longest an exit waits for gas under that cap, in seconds
+    /// (`lpbot live --exit-gas-wait`): this long after gas first put an
+    /// exit off, its tries are sent whatever gas costs. `None`: it waits
+    /// for as long as the base fee stays at or over the cap.
+    pub exit_wait: Option<u64>,
     /// How much a replacement raises both fees, in parts per million; nodes
     /// take a replacement only from 10% (100,000) up.
     pub bump_ppm: u32,
@@ -86,11 +91,26 @@ impl FeePolicy {
         (max_fee <= self.cap(exit)).then_some((max_fee, priority))
     }
 
+    /// The same policy for an exit that has waited the longest for gas: no
+    /// cap on what an exit pays, on its first fees or on a replacement.
+    pub fn without_exit_cap(self) -> Self {
+        Self {
+            exit_cap_wei: u128::MAX,
+            ..self
+        }
+    }
+
     pub fn gas_limit(&self, estimate: u64) -> u64 {
         estimate.saturating_add(
             (u128::from(estimate) * u128::from(self.gas_margin_ppm) / 1_000_000) as u64,
         )
     }
+}
+
+/// Whether an exit's put-off `reason` is gas over the cap
+/// ([`NotIn::OverCap`], as it prints): what the longest wait for gas counts.
+pub fn over_cap(reason: &str) -> bool {
+    reason.starts_with("gas is over the cap")
 }
 
 /// What came of a submission.
@@ -433,6 +453,7 @@ mod tests {
             priority_wei: 1_000_000_000,
             cap_wei: 40_000_000_000,
             exit_cap_wei: 200_000_000_000,
+            exit_wait: None,
             bump_ppm: 125_000,
             wait_blocks: 2,
             gas_margin_ppm: 250_000,
@@ -653,5 +674,33 @@ mod tests {
         .unwrap();
         assert!(landed.success);
         std::fs::remove_file(journal.path()).unwrap();
+    }
+
+    #[test]
+    fn an_exit_that_has_waited_the_longest_has_no_cap_and_an_entry_keeps_its_own() {
+        let p = policy();
+        let base = p.exit_cap_wei;
+        // At the exits' cap nothing of an exit is sent.
+        assert_eq!(p.first(base, true), None);
+        let lifted = p.without_exit_cap();
+        assert_eq!(
+            lifted.first(base, true),
+            Some((base * 2 + p.priority_wei, p.priority_wei))
+        );
+        // A replacement is raised with no ceiling either.
+        let first = lifted.first(base, true).unwrap();
+        assert!(lifted
+            .bump(first, true)
+            .is_some_and(|(fee, _)| fee > first.0));
+        assert_eq!(p.bump(first, true), None);
+        // An entry's cap is as it was.
+        assert_eq!(lifted.first(base, false), None);
+        assert_eq!((lifted.cap_wei, lifted.exit_wait), (p.cap_wei, p.exit_wait));
+
+        // What the wait counts is told from the reason as it is journaled.
+        assert!(over_cap(&NotIn::OverCap { base_gwei: 200 }.to_string()));
+        assert!(!over_cap(
+            &NotIn::WouldFail("Too little received".into()).to_string()
+        ));
     }
 }
