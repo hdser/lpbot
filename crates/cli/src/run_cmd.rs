@@ -614,6 +614,28 @@ pub fn max_exit_gas_pct(strategy: &StrategyConfig) -> Result<Option<f64>> {
     }
 }
 
+/// The cap on the gas price an exit's transaction pays, in gwei
+/// (`exit.max_gas_gwei`): left out or null for none. It is the live trader's
+/// own cap on exits, five times `risk.max_gas_gwei`, in a backtest and a
+/// paper run. Anything that is not a number above 0 is refused, since a cap
+/// read as no cap would let an exit pay what it was told to wait out.
+pub fn max_exit_gas_gwei(strategy: &StrategyConfig) -> Result<Option<f64>> {
+    match lookup(&strategy.extra, &["exit", "max_gas_gwei"]) {
+        None | Some(Value::Null) => Ok(None),
+        Some(value) => value
+            .as_f64()
+            .filter(|gwei| gwei.is_finite() && *gwei > 0.0)
+            .map(Some)
+            .ok_or_else(|| {
+                anyhow!(
+                    "exit.max_gas_gwei must be a number of gwei above 0, such as 150 (the most \
+                     the gas price, base fee and priority fee, may be in the block an exit \
+                     lands in), or left out for no cap"
+                )
+            }),
+    }
+}
+
 /// Which state of the pool an action is filled on in the block it lands in
 /// (`sim.fill`): `block_start`, before that block's events (the default
 /// when left out or null), or `block_end`, after them.
@@ -1351,6 +1373,8 @@ fn settings(
         max_loss_pct: number(&strategy.extra, &["exit", "max_loss_pct"]),
         max_drawdown_pct: number(&strategy.extra, &["exit", "max_drawdown_pct"]),
         max_exit_gas_pct: max_exit_gas_pct(strategy)?,
+        max_exit_gas_gwei: max_exit_gas_gwei(strategy)?,
+        max_exit_gas_wait: optional_duration(&strategy.extra, &["exit", "max_gas_wait"])?,
         exit_on_return_ticks: number(&strategy.extra, &["exit", "exit_on_return_pct"])
             .map(pct_to_ticks),
         after_round_trips: number(&strategy.extra, &["exit", "after_round_trips"])
@@ -3649,6 +3673,56 @@ pub(crate) mod tests {
         exit.insert("max_gas_pct".into(), Value::from(2));
         let ready = setup(&bounded, &lake, "ethereum", &mut caches, "backtest").unwrap();
         assert_eq!(ready.settings.max_exit_gas_pct, Some(2.0));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn the_cap_on_an_exits_gas_price_and_its_longest_wait_are_read_or_left_out() {
+        let with = |exit: &str| strategy(&format!("{BASE}exit: {exit}\n"));
+        let wait = |s: &StrategyConfig| optional_duration(&s.extra, &["exit", "max_gas_wait"]);
+        assert_eq!(max_exit_gas_gwei(&strategy(BASE)).unwrap(), None);
+        assert_eq!(wait(&strategy(BASE)).unwrap(), None);
+        let none = with("{ max_gas_gwei: null, max_gas_wait: null }");
+        assert_eq!(max_exit_gas_gwei(&none).unwrap(), None);
+        assert_eq!(wait(&none).unwrap(), None);
+        let set = with("{ max_gas_gwei: 150, max_gas_wait: 1h }");
+        assert_eq!(max_exit_gas_gwei(&set).unwrap(), Some(150.0));
+        assert_eq!(wait(&set).unwrap(), Some(3_600));
+        assert_eq!(wait(&with("{ max_gas_wait: 30m }")).unwrap(), Some(1_800));
+        // Neither is taken for nothing when it cannot be read.
+        for bad in ["150 gwei", "0", "-1", "true", "[150]"] {
+            let refused = max_exit_gas_gwei(&with(&format!("{{ max_gas_gwei: {bad} }}")))
+                .unwrap_err()
+                .to_string();
+            assert!(refused.contains("exit.max_gas_gwei"), "{bad}: {refused}");
+        }
+        for bad in ["60", "0s", "soon", "true"] {
+            let refused = wait(&with(&format!("{{ max_gas_wait: {bad} }}")))
+                .unwrap_err()
+                .to_string();
+            assert!(refused.contains("max_gas_wait"), "{bad}: {refused}");
+        }
+
+        // Set in an experiment, they reach the engine; left out, they are
+        // off, as in every run before they existed.
+        let (root, runs, _) = demo("exit-gas-wait", 11);
+        let lake = root.join("lake");
+        let mut caches = Caches::default();
+        let plain = setup(&runs[1], &lake, "ethereum", &mut caches, "backtest").unwrap();
+        assert_eq!(plain.settings.max_exit_gas_gwei, None);
+        assert_eq!(plain.settings.max_exit_gas_wait, None);
+        let mut waiting = runs[1].clone();
+        let exit = waiting.config.strategies[0]
+            .extra
+            .entry("exit".into())
+            .or_insert_with(|| Value::Mapping(Default::default()))
+            .as_mapping_mut()
+            .unwrap();
+        exit.insert("max_gas_gwei".into(), Value::from(150));
+        exit.insert("max_gas_wait".into(), Value::from("1h"));
+        let ready = setup(&waiting, &lake, "ethereum", &mut caches, "backtest").unwrap();
+        assert_eq!(ready.settings.max_exit_gas_gwei, Some(150.0));
+        assert_eq!(ready.settings.max_exit_gas_wait, Some(3_600));
         let _ = std::fs::remove_dir_all(&root);
     }
 

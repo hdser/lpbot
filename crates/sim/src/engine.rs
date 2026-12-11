@@ -608,6 +608,31 @@ pub struct Settings {
     /// and an exit already decided is carried out whatever gas costs in the
     /// block it lands in. `None`: no bound.
     pub max_exit_gas_pct: Option<f64>,
+    /// The cap on the gas price an exit's transaction pays, in gwei
+    /// (`exit.max_gas_gwei`): the live trader's own cap on exits, five
+    /// times its gas cap (`lpbot_exec::submit::FeePolicy::exit_cap_wei`),
+    /// in a backtest and a paper run. A close or a withdrawal that is due
+    /// in a block whose gas price is above the cap is not carried out
+    /// there: it stays decided and the next block tries again, with the
+    /// position open meanwhile and nothing else decided. The price is the
+    /// one the run would be charged in that block; a price exactly at the
+    /// cap passes. Unlike `max_exit_gas_pct` it is asked where the exit
+    /// lands, it holds every exit, the loss limit's included, and an exit
+    /// it holds is never dropped. `None`: no cap.
+    pub max_exit_gas_gwei: Option<f64>,
+    /// The longest an exit waits for gas, in seconds (`exit.max_gas_wait`).
+    /// `max_exit_gas_pct` holds the exits of one campaign for at most this
+    /// long in all: the time from each block end at which it held a rule to
+    /// the next block end is added up over the campaign, and once that is
+    /// the wait or more a rule that asks is followed whatever ending the
+    /// campaign costs, and that exit is carried out whatever the gas price
+    /// where it lands. The count is not started anew when the rule stops
+    /// asking for a while, only by a new campaign. An exit that
+    /// `max_exit_gas_gwei` has put off for this long since it was first
+    /// due is carried out at the next block whatever gas costs. `None`: an
+    /// exit waits as long as gas stays dear. It does nothing without one
+    /// of the two.
+    pub max_exit_gas_wait: Option<u64>,
     /// Once price has been this many ticks past the range on the other
     /// token's side, the campaign is closed as soon as price is back in
     /// the range. `None`: never.
@@ -1371,6 +1396,23 @@ struct Engine<'a> {
     fees: Option<Arc<BlockFees>>,
     /// The gas cap on entries in wei per gas (`Settings::max_gas_gwei`).
     gas_cap: Option<U256>,
+    /// The cap on an exit's gas price in wei per gas
+    /// (`Settings::max_exit_gas_gwei`).
+    exit_gas_cap: Option<U256>,
+    /// For how long the bound on an exit's gas has held the exits of a
+    /// campaign so far: the campaign, the seconds, and the time of the last
+    /// block end if a rule was held there (it is withheld until the next).
+    exit_held: Option<(u32, u64, Option<u64>)>,
+    /// Set by `campaign_exit` when it follows a rule only because the
+    /// campaign's exits had waited the longest: for how many seconds.
+    /// `schedule` takes it.
+    exit_waited: Option<u64>,
+    /// The exit waiting to be carried out had waited the longest under the
+    /// bound on its gas: the cap on its gas price does not put it off.
+    exit_forced: bool,
+    /// The exit due is being put off by the cap on its gas price: since
+    /// when, and the last block it was put off at.
+    exit_put_off: Option<(u64, u64)>,
     /// The action being carried out and its time, for the steps it takes.
     acting: (&'static str, u64),
     /// The capital share in parts per million.
@@ -1745,7 +1787,12 @@ impl<'a> Engine<'a> {
 
     /// Wei per gas in the block being handled.
     fn wei_per_gas(&self) -> U256 {
-        match self.fees.as_deref().and_then(|f| f.at(self.block)) {
+        self.wei_per_gas_at(self.block)
+    }
+
+    /// Wei per gas in `block`.
+    fn wei_per_gas_at(&self, block: u64) -> U256 {
+        match self.fees.as_deref().and_then(|f| f.at(block)) {
             Some((base, tip)) => U256::from(base) + self.gas.tip_wei.unwrap_or(U256::from(tip)),
             None => self.gas.fixed_wei_per_gas,
         }
@@ -2895,8 +2942,10 @@ impl<'a> Engine<'a> {
                 .pending
                 .as_ref()
                 .is_some_and(|(due, _)| event.block >= *due)
+            && !engine.put_off_exit(event.time, event.block)
         {
             let (_, action) = engine.pending.take().expect("checked");
+            engine.exit_forced = false;
             engine.route_through = event.block;
             engine.execute(action, event.time, event.block)?;
         }
@@ -3064,10 +3113,12 @@ impl<'a> Engine<'a> {
     fn fill_at_block_end(&mut self, time: u64, block: u64) -> Result<(), SimError> {
         if self.s.fill != Fill::BlockEnd
             || self.pending.as_ref().is_none_or(|(due, _)| block < *due)
+            || self.put_off_exit(time, block)
         {
             return Ok(());
         }
         let (_, action) = self.pending.take().expect("checked");
+        self.exit_forced = false;
         // The run's pool has taken this block's events; so do the route
         // pools.
         self.route_through = block + 1;
@@ -3456,7 +3507,9 @@ impl<'a> Engine<'a> {
     /// this block: the one `exit_rule` names, unless ending the campaign
     /// here would pay more gas than the bound allows
     /// (`Settings::max_exit_gas_pct`). Held, the campaign stays open and
-    /// the next block asks again.
+    /// the next block asks again, for at most `Settings::max_exit_gas_wait`
+    /// in all over the campaign: once its exits have been held that long,
+    /// a rule that asks is followed whatever the exit costs.
     fn campaign_exit(
         &mut self,
         time: u64,
@@ -3464,28 +3517,115 @@ impl<'a> Engine<'a> {
         equity: f64,
         state: &str,
     ) -> Option<&'static str> {
-        let rule = self.exit_rule(time, equity, state)?;
+        self.exit_waited = None;
+        let rule = self.exit_rule(time, equity, state);
         let Some(bound) = self.s.max_exit_gas_pct else {
-            return Some(rule);
+            return rule;
         };
-        match self.exit_gas_pct() {
-            Some(gas) if gas > bound => {
-                if self.tracing.is_some() {
-                    let at = self.at(time, block);
-                    let held = Blocker {
-                        rule: Some(rule),
-                        ..Blocker::new(
-                            BlockerKind::ExitGas,
-                            Some(Measure::new(What::ExitGas, Some(gas)).at_most(bound)),
-                        )
-                    };
-                    if let Some(tracing) = &mut self.tracing {
-                        tracing.trace.blocked(at, held);
-                    }
-                }
-                None
+        // For how long gas has held this campaign's exits: a rule held at
+        // the last block end was withheld from then to now.
+        let campaign = self.campaign.as_ref().map_or(0, |c| c.id);
+        let waited = match self.exit_held {
+            Some((of, waited, last)) if of == campaign => {
+                waited + last.map_or(0, |last| time.saturating_sub(last))
             }
-            _ => Some(rule),
+            _ => 0,
+        };
+        self.exit_held = Some((campaign, waited, None));
+        let rule = rule?;
+        let gas = match self.exit_gas_pct() {
+            Some(gas) if gas > bound => gas,
+            _ => return Some(rule),
+        };
+        if self.s.max_exit_gas_wait.is_some_and(|wait| waited >= wait) {
+            self.exit_waited = Some(waited);
+            return Some(rule);
+        }
+        self.exit_held = Some((campaign, waited, Some(time)));
+        if self.tracing.is_some() {
+            let at = self.at(time, block);
+            let held = Blocker {
+                rule: Some(rule),
+                ..Blocker::new(
+                    BlockerKind::ExitGas,
+                    Some(Measure::new(What::ExitGas, Some(gas)).at_most(bound)),
+                )
+            };
+            if let Some(tracing) = &mut self.tracing {
+                tracing.trace.blocked(at, held);
+            }
+        }
+        None
+    }
+
+    /// Whether the exit due by `block` is put off there by the cap on an
+    /// exit's gas price (`Settings::max_exit_gas_gwei`): a close or a
+    /// withdrawal, in a block whose gas price is above the cap, that has
+    /// not waited the longest (`Settings::max_exit_gas_wait`), here or
+    /// under the bound on its gas before it was decided. Put off, it stays
+    /// the action waiting and the next block asks again.
+    fn put_off_exit(&mut self, time: u64, block: u64) -> bool {
+        let Some(cap) = self.exit_gas_cap else {
+            return false;
+        };
+        let reason = match &self.pending {
+            Some((due, Action::Close { reason } | Action::Withdraw { reason }))
+                if block >= *due =>
+            {
+                *reason
+            }
+            _ => return false,
+        };
+        if self.exit_forced {
+            return false;
+        }
+        // With fills before a block's events this is asked at each event
+        // of the block; the first one answered for all of them.
+        if self.exit_put_off.is_some_and(|(_, last)| last == block) {
+            return true;
+        }
+        let price = self.wei_per_gas_at(block);
+        if price <= cap {
+            self.exit_put_off = None;
+            return false;
+        }
+        let since = self.exit_put_off.map_or(time, |(since, _)| since);
+        let waited = time.saturating_sub(since);
+        if self.s.max_exit_gas_wait.is_some_and(|wait| waited >= wait) {
+            self.exit_put_off = None;
+            let measure = self.waited_measure(waited);
+            if let Some((_, why)) = self.tracing.as_mut().and_then(|t| t.decided.as_mut()) {
+                why.push(measure);
+            }
+            return false;
+        }
+        self.exit_put_off = Some((since, block));
+        if self.tracing.is_some() {
+            let at = self.at(time, block);
+            let put_off = Blocker {
+                rule: Some(reason),
+                ..Blocker::new(
+                    BlockerKind::ExitGasCap,
+                    Some(
+                        Measure::new(What::Gas, Some(to_f64(price) / WEI_PER_GWEI))
+                            .at_most(to_f64(cap) / WEI_PER_GWEI),
+                    ),
+                )
+            };
+            if let Some(tracing) = &mut self.tracing {
+                tracing.trace.blocked(at, put_off);
+            }
+        }
+        true
+    }
+
+    /// How long an exit had waited for gas when it went because that was
+    /// the longest it waits, for the trace.
+    fn waited_measure(&self, waited: u64) -> Measure {
+        let measure = Measure::new(What::ExitWait, Some(waited as f64));
+        match self.s.max_exit_gas_wait {
+            Some(wait) => measure.at_least(wait as f64),
+            None => measure,
         }
     }
 
@@ -3596,11 +3736,31 @@ impl<'a> Engine<'a> {
     /// with an event of the pool at least `latency_blocks` later: always a
     /// later block than the one it was decided on.
     fn schedule(&mut self, block: u64, action: Action) {
+        // An exit followed only because it had waited the longest for gas
+        // is carried out whatever gas costs where it lands.
+        let exit = matches!(action, Action::Close { .. } | Action::Withdraw { .. });
+        let waited = self.exit_waited.take().filter(|_| exit);
+        // An exit that takes the place of one still waiting, as the loss
+        // limit's close does, goes on from where that one's wait for gas
+        // stands: it is the same position that has been waiting to get out.
+        let takes_over = exit
+            && matches!(
+                self.pending,
+                Some((_, Action::Close { .. } | Action::Withdraw { .. }))
+            );
         if self.tracing.is_some() {
-            let decided = (self.at(self.now, block), self.decision_why(&action));
+            let mut why = self.decision_why(&action);
+            if let Some(waited) = waited {
+                why.push(self.waited_measure(waited));
+            }
+            let decided = (self.at(self.now, block), why);
             if let Some(tracing) = &mut self.tracing {
                 tracing.decided = Some(decided);
             }
+        }
+        self.exit_forced = waited.is_some() || (takes_over && self.exit_forced);
+        if !takes_over {
+            self.exit_put_off = None;
         }
         self.pending = Some((block + self.s.latency_blocks.max(1), action));
     }
@@ -4788,6 +4948,26 @@ impl<'a> Stream<'a> {
                     })?,
             ),
         };
+        let exit_gas_cap = match settings.max_exit_gas_gwei {
+            None => None,
+            Some(gwei) => Some(
+                whole(gwei * WEI_PER_GWEI)
+                    .filter(|wei| !wei.is_zero())
+                    .ok_or_else(|| {
+                        SimError::Settings(format!(
+                            "exit.max_gas_gwei is {gwei}; set it to the most gwei an exit's \
+                             transaction may pay, above 0, or leave it out for no cap"
+                        ))
+                    })?,
+            ),
+        };
+        if settings.max_exit_gas_wait == Some(0) {
+            return Err(SimError::Settings(
+                "exit.max_gas_wait is 0; set it to the longest an exit waits for gas, a duration \
+                 above 0 such as 1h, or leave it out"
+                    .into(),
+            ));
+        }
         let engine = Engine {
             s: settings,
             routes: settings
@@ -4819,6 +4999,11 @@ impl<'a> Stream<'a> {
             block: 0,
             fees: settings.block_fees.clone(),
             gas_cap,
+            exit_gas_cap,
+            exit_held: None,
+            exit_waited: None,
+            exit_forced: false,
+            exit_put_off: None,
             acting: ("", 0),
             capital_ppm,
             share_cap,

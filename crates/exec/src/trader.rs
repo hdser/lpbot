@@ -61,10 +61,13 @@ use lpbot_venues::uniswap_v3::tick_math::{get_sqrt_ratio_at_tick, MAX_TICK, MIN_
 
 use crate::abi::selector;
 use crate::calls::{self as call_data_of, exec_transaction_with_role, Call, CollectParams};
-use crate::journal::{failures, open_entries, unconfirmed, Entry, Journal};
+use crate::journal::{
+    failures, gas_since, gas_since_superseded, open_entries, unconfirmed, Entry, Journal,
+    SUPERSEDED_BY,
+};
 use crate::planner::{less_slippage, plan, Allowances, OpenPosition, PlanContext, Planned, PPM};
 use crate::reconcile::{self, Expected, Outcome};
-use crate::submit::{submit, FeePolicy, Landed, Node, NotIn, Order};
+use crate::submit::{over_cap, submit, FeePolicy, Landed, Node, NotIn, Order};
 
 /// How the trader's transactions reach the chain.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1259,19 +1262,44 @@ impl Trader<'_> {
 
     /// Journals an exit as put off: it stays the journal's open action and
     /// is tried again at the next step. Returns which try in a row this
-    /// was.
-    fn put_off(&self, id: &str, reason: &str) -> anyhow::Result<u32> {
+    /// was. Once gas over the exits' cap has put the exit off, every line
+    /// says since when: what the exit's earlier lines say; on the first try
+    /// of an exit that took the place of one gas had put off (the
+    /// exit-all), what that one's lines say; otherwise `now`, when gas is
+    /// the reason. Another reason does not start that count anew.
+    fn put_off(&self, id: &str, reason: &str, now: u64) -> anyhow::Result<u32> {
         let entries = self.journal.read()?;
-        let attempt = open_entries(&entries)
-            .filter(|open| open[0].id() == id)
-            .map_or(0, |open| failures(&open))
-            + 1;
+        let open = open_entries(&entries).filter(|open| open[0].id() == id);
+        let attempt = open.as_ref().map_or(0, |open| failures(open)) + 1;
+        let before = match &open {
+            Some(_) if attempt == 1 => gas_since_superseded(&entries),
+            Some(open) => gas_since(open),
+            None => None,
+        };
+        let gas_since = before.or_else(|| over_cap(reason).then_some(now));
         self.journal.append(&Entry::PutOff {
             id: id.into(),
             attempt,
             reason: reason.into(),
+            gas_since,
         })?;
         Ok(attempt)
+    }
+
+    /// How many seconds ago gas first put the journal's open exit off, when
+    /// that is the longest an exit waits for gas (`FeePolicy::exit_wait`)
+    /// or more: its tries from here on are sent whatever gas costs. `None`
+    /// without a longest wait, with no open action, or with one that gas
+    /// has not put off.
+    pub fn exit_gas_waited(&self, now: u64) -> anyhow::Result<Option<u64>> {
+        let Some(longest) = self.fees.exit_wait else {
+            return Ok(None);
+        };
+        let entries = self.journal.read()?;
+        Ok(open_entries(&entries)
+            .and_then(|open| gas_since(&open))
+            .map(|since| now.saturating_sub(since))
+            .filter(|waited| *waited >= longest))
     }
 
     /// A position whose liquidity is out but whose NFT is left, which an
@@ -1498,7 +1526,7 @@ impl Trader<'_> {
         match self.carry_out(id, action, &steps, 0, pause, now, sign, wait)? {
             Ok(acted) => Ok(Ok(acted)),
             Err(reason) => Ok(Err(Refusal::PutOff {
-                attempt: self.put_off(id, &reason)?,
+                attempt: self.put_off(id, &reason, now)?,
                 reason,
             })),
         }
@@ -1622,7 +1650,7 @@ impl Trader<'_> {
         }
         self.journal.append(&Entry::Abandoned {
             id: id.clone(),
-            reason: format!("superseded by {by}"),
+            reason: format!("{SUPERSEDED_BY}{by}"),
         })?;
         Ok(true)
     }
@@ -1685,6 +1713,12 @@ impl Trader<'_> {
             } else {
                 if *kind == Kind::Entry {
                     self.outside = outside();
+                }
+                if let Some(waited) = self.exit_gas_waited(now)? {
+                    settled.said.push(format!(
+                        "{run}: exit {id} has waited {waited} s for gas, the longest it waits: \
+                         it is sent whatever gas costs"
+                    ));
                 }
                 match self.resume(&pause.state(), now, sign, wait, max_rounds)? {
                     Resumed::PutOff { attempt, reason } => {
@@ -1886,7 +1920,7 @@ impl Trader<'_> {
                     // Waited for again at the next step; nothing else of
                     // the exit is sent before it lands or is dropped.
                     return Ok(Resumed::PutOff {
-                        attempt: self.put_off(&id, &pending)?,
+                        attempt: self.put_off(&id, &pending, now)?,
                         reason: pending,
                     });
                 }
@@ -1899,16 +1933,23 @@ impl Trader<'_> {
         if exit {
             // A transaction of an exit that reverted does not end it: what
             // it still has to do is read from the chain, as on any try.
-            return Ok(
-                match self.carry_out(&id, &action, &steps, next_index, pause, now, sign, wait)? {
-                    Ok(acted) if acted.landed.is_empty() => Resumed::ReadBack(acted.outcome),
-                    Ok(acted) => Resumed::Finished(acted),
-                    Err(reason) => Resumed::PutOff {
-                        attempt: self.put_off(&id, &reason)?,
-                        reason,
-                    },
+            // One that gas first put off the longest it waits ago, or
+            // longer, is sent whatever gas costs. The policy is put back
+            // after the try: the next action starts under the cap.
+            let policy = self.fees;
+            if self.exit_gas_waited(now)?.is_some() {
+                self.fees = policy.without_exit_cap();
+            }
+            let carried = self.carry_out(&id, &action, &steps, next_index, pause, now, sign, wait);
+            self.fees = policy;
+            return Ok(match carried? {
+                Ok(acted) if acted.landed.is_empty() => Resumed::ReadBack(acted.outcome),
+                Ok(acted) => Resumed::Finished(acted),
+                Err(reason) => Resumed::PutOff {
+                    attempt: self.put_off(&id, &reason, now)?,
+                    reason,
                 },
-            );
+            });
         }
         if let Some(hash) = reverted {
             let reason = format!("a transaction of it reverted ({hash}); read the chain back");

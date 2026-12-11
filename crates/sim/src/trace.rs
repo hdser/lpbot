@@ -90,6 +90,9 @@ pub enum What {
     /// What ending the campaign would be charged in gas at the block's
     /// price, in percent of what went in (`exit.max_gas_pct`).
     ExitGas,
+    /// How long an exit had waited for gas when it went because that is
+    /// the longest it waits, in seconds (`exit.max_gas_wait`).
+    ExitWait,
 }
 
 impl What {
@@ -117,6 +120,7 @@ impl What {
             What::Gap => "gap_pct",
             What::OwnPasses => "own_passes_per_day",
             What::ExitGas => "exit_gas_pct",
+            What::ExitWait => "seconds_exit_waited",
         }
     }
 }
@@ -209,6 +213,11 @@ pub enum BlockerKind {
     /// ending it was over the bound (`exit.max_gas_pct`): it stays open, and
     /// the next block asks again.
     ExitGas,
+    /// An exit was decided and due, and the gas price of the block was
+    /// over the cap on what an exit's transaction pays
+    /// (`exit.max_gas_gwei`): it stays decided, the position stays open,
+    /// and the next block tries again.
+    ExitGasCap,
 }
 
 impl BlockerKind {
@@ -231,6 +240,7 @@ impl BlockerKind {
             BlockerKind::BuysNothing => "buys_nothing",
             BlockerKind::NotFlat => "not_flat",
             BlockerKind::ExitGas => "exit_gas",
+            BlockerKind::ExitGasCap => "exit_gas_cap",
         }
     }
 }
@@ -273,7 +283,8 @@ pub struct Blocker {
     /// its range had shrunk it first.
     pub capped: bool,
     /// For `ExitGas`: the exit rule that asked for the campaign to end, as
-    /// a campaign's `exit_reason` names it.
+    /// a campaign's `exit_reason` names it. For `ExitGasCap`: the reason of
+    /// the exit that was put off, in the same terms.
     pub rule: Option<&'static str>,
 }
 
@@ -607,6 +618,7 @@ mod tests {
             What::Gap,
             What::OwnPasses,
             What::ExitGas,
+            What::ExitWait,
         ];
         let names: std::collections::BTreeSet<_> = whats.iter().map(|w| w.name()).collect();
         assert_eq!(names.len(), whats.len());
@@ -627,6 +639,7 @@ mod tests {
             BlockerKind::BuysNothing,
             BlockerKind::NotFlat,
             BlockerKind::ExitGas,
+            BlockerKind::ExitGasCap,
         ];
         let names: std::collections::BTreeSet<_> = kinds.iter().map(|k| k.name()).collect();
         assert_eq!(names.len(), kinds.len());

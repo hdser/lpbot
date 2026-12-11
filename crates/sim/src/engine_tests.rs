@@ -137,6 +137,8 @@ fn settings(rule: FixedRule) -> Settings {
         max_loss_pct: None,
         max_drawdown_pct: None,
         max_exit_gas_pct: None,
+        max_exit_gas_gwei: None,
+        max_exit_gas_wait: None,
         exit_on_return_ticks: None,
         after_round_trips: None,
         cooldown: None,
@@ -5030,4 +5032,364 @@ fn the_trace_names_the_gate_that_kept_the_run_out() {
     let draw = spans(&trace)[0];
     assert_eq!((draw.blocker.kind, draw.looks), (BlockerKind::Random, 8));
     assert_eq!(draw.blocker.measure.unwrap().value, Some(1e-12));
+}
+
+// --- the longest an exit waits for gas (`exit.max_gas_wait`) and the cap on
+// --- an exit's gas price (`exit.max_gas_gwei`) -------------------------------
+
+/// The stop of `an_exit_waits_while_its_gas_is_over_the_bound_...`, on a
+/// history where gas stays at 101 gwei from block 1,002 on: with a bound
+/// of 2% the stop is held to the end of the history.
+fn dear_from_1002(ticks: &[i32]) -> (PoolSnapshot, Vec<TimedEvent>, Arc<BlockFees>) {
+    let (snapshot, events) = block_by_block(ticks);
+    let mut gwei = vec![100; ticks.len()];
+    gwei[..2].fill(10);
+    (snapshot, events, base_fees(&gwei))
+}
+
+#[test]
+fn an_exit_held_for_its_gas_goes_once_it_has_waited_the_longest() {
+    let (snapshot, events, fees) =
+        dear_from_1002(&[5, 6, -50, -60, -61, -62, -63, -64, -65, -66, -67]);
+    let stop = |bound, wait| Settings {
+        max_loss_pct: Some(0.8),
+        max_exit_gas_wait: wait,
+        ..bounded(bound, &fees)
+    };
+    let free = run(snapshot.clone(), &events, &stop(None, None)).unwrap();
+    assert_eq!(free.campaigns[0].exit_reason, "stop_loss");
+    assert_eq!(free.campaigns[0].closed_block, 1_003);
+    // With the bound and no longest wait the stop is never followed.
+    let never = run(snapshot.clone(), &events, &stop(Some(2.0), None)).unwrap();
+    assert_eq!(never.campaigns[0].exit_reason, "window_end");
+    // Held at the ends of blocks 1,002 and 1,003; at the end of 1,004 it
+    // has been held for 24 seconds, the longest it waits, and is followed
+    // at 5.05% of what went in. Filled in block 1,005.
+    let waited = run(snapshot.clone(), &events, &stop(Some(2.0), Some(24))).unwrap();
+    let campaign = &waited.campaigns[0];
+    assert_eq!(campaign.exit_reason, "stop_loss");
+    assert_eq!(
+        (campaign.opened_block, campaign.closed_block),
+        (1_001, 1_005)
+    );
+    // It paid the same gas as the stop that did not wait: 101 gwei.
+    assert!((campaign.gas - free.campaigns[0].gas).abs() < 1e-9);
+    assert_conserved(&waited);
+    // One block is 12 seconds: a wait of 12 lets it go a block sooner, and
+    // one of 13 is not yet over there.
+    for (wait, closed) in [(12, 1_004), (13, 1_005), (25, 1_006), (60, 1_008)] {
+        let out = run(snapshot.clone(), &events, &stop(Some(2.0), Some(wait))).unwrap();
+        assert_eq!(out.campaigns[0].closed_block, closed, "a wait of {wait}s");
+    }
+    // Without a bound, or with one no exit's gas reaches, the wait changes
+    // nothing.
+    assert_eq!(
+        run(snapshot.clone(), &events, &stop(None, Some(24))).unwrap(),
+        free
+    );
+    assert_eq!(
+        run(snapshot.clone(), &events, &stop(Some(6.0), Some(24))).unwrap(),
+        free
+    );
+    // A wait of nothing is refused by name.
+    let refused = run(snapshot, &events, &stop(Some(2.0), Some(0))).unwrap_err();
+    assert!(
+        refused.to_string().contains("exit.max_gas_wait"),
+        "{refused}"
+    );
+}
+
+#[test]
+fn the_time_gas_holds_a_campaigns_exits_adds_up_when_the_rule_stops_asking() {
+    // The stop is met at the ends of blocks 1,002 and 1,003, not at 1,004,
+    // where price is back over the range, and again from 1,005 on.
+    let (snapshot, events, fees) =
+        dear_from_1002(&[5, 6, -50, -60, 6, -50, -60, -61, -62, -63, -64, -65]);
+    let stop = |wait| Settings {
+        max_loss_pct: Some(0.8),
+        max_exit_gas_wait: wait,
+        ..bounded(Some(2.0), &fees)
+    };
+    // Held at the ends of 1,002 and 1,003: withheld for 24 seconds by the
+    // end of 1,004, where no rule asks. A price going back and forth over
+    // the stop does not start the count anew: with a wait of 24 seconds
+    // the stop is followed the next time it asks, at the end of 1,005.
+    for (wait, closed) in [
+        (12, 1_004),
+        (24, 1_006),
+        (25, 1_007),
+        (36, 1_007),
+        (37, 1_008),
+    ] {
+        let out = run(snapshot.clone(), &events, &stop(Some(wait))).unwrap();
+        let campaign = &out.campaigns[0];
+        assert_eq!(campaign.exit_reason, "stop_loss", "a wait of {wait}s");
+        assert_eq!(
+            (campaign.opened_block, campaign.closed_block),
+            (1_001, closed),
+            "a wait of {wait}s"
+        );
+    }
+    // A new campaign starts its own count. With a wait of 12 seconds the
+    // first closes in block 1,004 and the next opens in 1,005: its stop is
+    // held at the end of that block and followed at the end of 1,006.
+    let out = run(snapshot.clone(), &events, &stop(Some(12))).unwrap();
+    let next = &out.campaigns[1];
+    assert_eq!(next.exit_reason, "stop_loss");
+    assert_eq!((next.opened_block, next.closed_block), (1_005, 1_007));
+    // Without a longest wait it is held to the end of the history.
+    let never = run(snapshot, &events, &stop(None)).unwrap();
+    assert_eq!(never.campaigns[0].exit_reason, "window_end");
+}
+
+#[test]
+fn an_exit_due_in_a_block_over_the_cap_on_its_gas_price_is_put_off() {
+    // Gas at 101 gwei in blocks 1,002 to 1,005 and at 11 from 1,006.
+    let (snapshot, events) = block_by_block(&[5, 6, -50, -60, -61, -62, -63, -64, -65]);
+    let fees = base_fees(&[10, 10, 100, 100, 100, 100, 10, 10, 10]);
+    for fill in [Fill::BlockStart, Fill::BlockEnd] {
+        let stop = |cap, wait| Settings {
+            max_loss_pct: Some(0.8),
+            max_exit_gas_gwei: cap,
+            max_exit_gas_wait: wait,
+            fill,
+            ..bounded(None, &fees)
+        };
+        let free = run(snapshot.clone(), &events, &stop(None, None)).unwrap();
+        let first = &free.campaigns[0];
+        assert_eq!(first.exit_reason, "stop_loss");
+        assert_eq!((first.opened_block, first.closed_block), (1_001, 1_003));
+
+        // Decided at the end of block 1,002 and due in 1,003: put off in
+        // blocks 1,003 to 1,005, and carried out in 1,006 at 11 gwei.
+        let held = run(snapshot.clone(), &events, &stop(Some(50.0), None)).unwrap();
+        let put_off = &held.campaigns[0];
+        assert_eq!(put_off.exit_reason, "stop_loss", "{fill:?}");
+        assert_eq!((put_off.opened_block, put_off.closed_block), (1_001, 1_006));
+        assert_eq!(put_off.amount_in, first.amount_in);
+        let saved = 500_000.0 * 90e-9;
+        assert!(
+            (first.gas - put_off.gas - saved).abs() < 1e-9,
+            "{fill:?}: {} against {}",
+            first.gas,
+            put_off.gas
+        );
+        assert_conserved(&held);
+        // Nothing else was decided meanwhile: the next campaign opens after it.
+        assert!(held
+            .campaigns
+            .get(1)
+            .is_none_or(|next| next.opened_block > 1_006));
+
+        // A price exactly at the cap passes; a cap over every price changes
+        // nothing.
+        assert!(run(snapshot.clone(), &events, &stop(Some(101.0), None)).unwrap() == free);
+        assert!(run(snapshot.clone(), &events, &stop(Some(500.0), None)).unwrap() == free);
+        // A cap under every price holds exits and no entry: the campaign
+        // opens as before and is never closed by its stop.
+        let never = run(snapshot.clone(), &events, &stop(Some(5.0), None)).unwrap();
+        assert_eq!(never.campaigns[0].opened_block, 1_001, "{fill:?}");
+        assert_eq!(never.campaigns[0].exit_reason, "window_end", "{fill:?}");
+
+        // With a longest wait of 24 seconds: put off in blocks 1,003 and
+        // 1,004, and carried out in 1,005 at 101 gwei.
+        let waited = run(snapshot.clone(), &events, &stop(Some(50.0), Some(24))).unwrap();
+        let campaign = &waited.campaigns[0];
+        assert_eq!(campaign.exit_reason, "stop_loss", "{fill:?}");
+        assert_eq!(campaign.closed_block, 1_005, "{fill:?}");
+        assert!((campaign.gas - first.gas).abs() < 1e-9, "{fill:?}");
+        assert_conserved(&waited);
+    }
+
+    // Unlike the bound, the cap holds the loss limit's exit as it holds
+    // every other, as the live trader's does.
+    let limited = Settings {
+        loss_limit: LossLimit::new(0.8).unwrap(),
+        max_exit_gas_gwei: Some(50.0),
+        ..bounded(None, &fees)
+    };
+    let out = run(snapshot.clone(), &events, &limited).unwrap();
+    assert_eq!(out.campaigns[0].exit_reason, "loss_limit");
+    assert_eq!(out.campaigns[0].closed_block, 1_006);
+    assert!(out.summary.halted_by_loss_limit);
+
+    // A cap that is not a number of gwei above 0 is refused by name.
+    for cap in [0.0, -1.0, f64::NAN, f64::INFINITY] {
+        let refused = run(
+            snapshot.clone(),
+            &events,
+            &Settings {
+                max_exit_gas_gwei: Some(cap),
+                ..bounded(None, &fees)
+            },
+        )
+        .unwrap_err();
+        assert!(
+            refused.to_string().contains("exit.max_gas_gwei"),
+            "{cap}: {refused}"
+        );
+    }
+}
+
+#[test]
+fn an_exit_that_waited_the_longest_under_the_bound_is_not_put_off_by_the_cap() {
+    let (snapshot, events, fees) =
+        dear_from_1002(&[5, 6, -50, -60, -61, -62, -63, -64, -65, -66, -67]);
+    let stop = |bound, cap| Settings {
+        max_loss_pct: Some(0.8),
+        max_exit_gas_gwei: cap,
+        max_exit_gas_wait: Some(24),
+        ..bounded(bound, &fees)
+    };
+    // The bound alone: followed at the end of block 1,004, filled in 1,005.
+    let bound = run(snapshot.clone(), &events, &stop(Some(2.0), None)).unwrap();
+    assert_eq!(bound.campaigns[0].closed_block, 1_005);
+    // With the cap beside it the exit lands there all the same: it has
+    // waited the longest once, and does not wait a second time.
+    let both = run(snapshot.clone(), &events, &stop(Some(2.0), Some(50.0))).unwrap();
+    assert_eq!(both, bound);
+    // The cap alone waits from the block the exit is due in: decided at
+    // the end of block 1,002, put off in 1,003 and 1,004, landed in 1,005.
+    let cap = run(snapshot, &events, &stop(None, Some(50.0))).unwrap();
+    assert_eq!(cap.campaigns[0].closed_block, 1_005);
+}
+
+/// The loss limit's close takes the place of whatever is waiting. Where
+/// that is an exit waiting for gas, the wait is not counted anew: the
+/// position has been waiting to get out since the first exit was due.
+#[test]
+fn the_loss_limits_exit_goes_on_from_the_wait_of_the_exit_it_replaces() {
+    // The stop is asked for at the end of block 1,002; the fall at block
+    // 1,005 takes the run through its loss limit. Gas is 101 gwei from
+    // block 1,002 to the end.
+    let (snapshot, events, fees) =
+        dear_from_1002(&[5, 6, -50, -51, -52, -300, -301, -302, -303, -304, -305]);
+    for fill in [Fill::BlockStart, Fill::BlockEnd] {
+        let stop = |limit: f64| Settings {
+            max_loss_pct: Some(0.8),
+            loss_limit: LossLimit::new(limit).unwrap(),
+            max_exit_gas_gwei: Some(50.0),
+            max_exit_gas_wait: Some(36),
+            fill,
+            ..bounded(None, &fees)
+        };
+        // The stop alone: put off in blocks 1,003 to 1,005, 36 seconds
+        // after it was first due it goes, in block 1,006.
+        let alone = run(snapshot.clone(), &events, &stop(50.0)).unwrap();
+        assert_eq!(alone.campaigns[0].exit_reason, "stop_loss", "{fill:?}");
+        assert_eq!(alone.campaigns[0].closed_block, 1_006, "{fill:?}");
+        assert!(!alone.summary.halted_by_loss_limit);
+        // The loss limit's close replaces it at the end of block 1,005 and
+        // lands in the same block 1,006, not 36 seconds after its own.
+        let replaced = run(snapshot.clone(), &events, &stop(2.0)).unwrap();
+        assert!(replaced.summary.halted_by_loss_limit, "{fill:?}");
+        assert_eq!(replaced.campaigns[0].exit_reason, "loss_limit", "{fill:?}");
+        assert_eq!(replaced.campaigns[0].closed_block, 1_006, "{fill:?}");
+        assert_conserved(&replaced);
+    }
+
+    // The same for an exit that went because it had waited the longest
+    // under the bound: with two blocks between deciding and landing, the
+    // loss limit's close replaces it before it lands, and the cap on the
+    // gas price does not put that close off either. The entry lands in
+    // block 1,002, gas is 101 gwei from block 1,003, the stop is asked for
+    // at the end of 1,003 and price falls through the loss limit in 1,006.
+    let (snapshot, events) =
+        block_by_block(&[5, 6, 7, -50, -51, -52, -300, -301, -302, -303, -304]);
+    let fees = base_fees(&[10, 10, 10, 100, 100, 100, 100, 100, 100, 100, 100]);
+    let both = |limit: f64| Settings {
+        max_loss_pct: Some(0.8),
+        loss_limit: LossLimit::new(limit).unwrap(),
+        max_exit_gas_gwei: Some(50.0),
+        max_exit_gas_wait: Some(24),
+        latency_blocks: 2,
+        ..bounded(Some(2.0), &fees)
+    };
+    // Held at the ends of 1,003 and 1,004, followed at the end of 1,005,
+    // landing in 1,007.
+    let alone = run(snapshot.clone(), &events, &both(50.0)).unwrap();
+    assert_eq!(alone.campaigns[0].opened_block, 1_002);
+    assert_eq!(alone.campaigns[0].exit_reason, "stop_loss");
+    assert_eq!(alone.campaigns[0].closed_block, 1_007);
+    // The loss limit at the end of 1,006: its close lands in 1,008.
+    let replaced = run(snapshot, &events, &both(2.5)).unwrap();
+    assert_eq!(replaced.campaigns[0].exit_reason, "loss_limit");
+    assert_eq!(replaced.campaigns[0].closed_block, 1_008);
+}
+
+#[test]
+fn the_trace_shows_an_exit_put_off_and_one_that_went_because_it_had_waited() {
+    let (snapshot, events) = block_by_block(&[5, 6, -50, -60, -61, -62, -63, -64, -65]);
+    let fees = base_fees(&[10, 10, 100, 100, 100, 100, 10, 10, 10]);
+    // The cap: put off in blocks 1,003 to 1,005.
+    let capped = Settings {
+        max_loss_pct: Some(0.8),
+        max_exit_gas_gwei: Some(50.0),
+        ..bounded(None, &fees)
+    };
+    let (out, trace) = run_traced(snapshot.clone(), &events, &capped).unwrap();
+    assert_eq!(out, run(snapshot.clone(), &events, &capped).unwrap());
+    let put_off = spans(&trace)
+        .into_iter()
+        .find(|span| span.blocker.kind == BlockerKind::ExitGasCap)
+        .expect("a span for the exit put off");
+    assert_eq!((put_off.first.block, put_off.last.block), (1_003, 1_005));
+    assert_eq!(put_off.looks, 3);
+    assert_eq!(put_off.blocker.rule, Some("stop_loss"));
+    let gas = put_off.blocker.measure.unwrap();
+    assert_eq!(
+        (gas.what, gas.value, gas.max),
+        (What::Gas, Some(101.0), Some(50.0))
+    );
+    let closed = actions(&trace)[1];
+    assert_eq!((closed.action, closed.reason), ("close", Some("stop_loss")));
+    assert_eq!(closed.decided.block, 1_002);
+    assert_eq!(closed.filled.unwrap().block, 1_006);
+    // It did not wait the longest: nothing says it did.
+    assert!(closed.why.iter().all(|m| m.what != What::ExitWait));
+
+    // The same with a longest wait of 24 seconds: it lands in block 1,005,
+    // and the close says how long it had waited.
+    let waiting = Settings {
+        max_exit_gas_wait: Some(24),
+        ..capped.clone()
+    };
+    let (_, trace) = run_traced(snapshot.clone(), &events, &waiting).unwrap();
+    let closed = actions(&trace)[1];
+    assert_eq!(closed.filled.unwrap().block, 1_005);
+    let waited = closed
+        .why
+        .iter()
+        .find(|m| m.what == What::ExitWait)
+        .expect("how long it waited");
+    assert_eq!((waited.value, waited.min), (Some(24.0), Some(24.0)));
+
+    // Under the bound: held at the ends of blocks 1,002 and 1,003, followed
+    // at the end of 1,004 after 24 seconds.
+    let bounded_wait = Settings {
+        max_loss_pct: Some(0.8),
+        max_exit_gas_wait: Some(24),
+        ..bounded(Some(2.0), &fees)
+    };
+    let (out, trace) = run_traced(snapshot.clone(), &events, &bounded_wait).unwrap();
+    assert_eq!(out, run(snapshot, &events, &bounded_wait).unwrap());
+    let held = spans(&trace)
+        .into_iter()
+        .find(|span| span.blocker.kind == BlockerKind::ExitGas)
+        .expect("a span for the held exit");
+    assert_eq!(
+        (held.first.block, held.last.block, held.looks),
+        (1_002, 1_003, 2)
+    );
+    let closed = actions(&trace)[1];
+    assert_eq!(closed.decided.block, 1_004);
+    assert_eq!(closed.filled.unwrap().block, 1_005);
+    let waited = closed
+        .why
+        .iter()
+        .find(|m| m.what == What::ExitWait)
+        .expect("how long it waited");
+    assert_eq!((waited.value, waited.min), (Some(24.0), Some(24.0)));
+    // The stop's own measurement is still the first thing it says.
+    assert_eq!(closed.why[0].what, What::Loss);
 }

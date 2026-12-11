@@ -75,11 +75,18 @@ pub enum Entry {
     /// An exit that was not carried out this time, with why: refused by a
     /// check, failed in simulation, reverted, or still pending. It stays
     /// open and is tried again at the next step. `attempt` counts the
-    /// tries that failed in a row, this one included.
+    /// tries that failed in a row, this one included. `gas_since` is set
+    /// once gas over the exits' cap has put the exit off: the time, in unix
+    /// seconds, of the first try gas put off, on that line and on every
+    /// later one of the exit whatever put those off. It is what the longest
+    /// wait for gas counts from (`FeePolicy::exit_wait`). Journals written
+    /// before it existed read as without it.
     PutOff {
         id: String,
         attempt: u32,
         reason: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        gas_since: Option<u64>,
     },
 }
 
@@ -270,6 +277,50 @@ pub fn failures(open: &[&Entry]) -> u32 {
     open.iter()
         .filter(|e| matches!(e, Entry::PutOff { .. }) && e.id() == id)
         .count() as u32
+}
+
+/// The `gas_since` of the newest `put_off` line of the action `id` that
+/// has one.
+fn gas_since_of<'a>(entries: impl DoubleEndedIterator<Item = &'a Entry>, id: &str) -> Option<u64> {
+    entries.rev().find_map(|e| match e {
+        Entry::PutOff {
+            id: of,
+            gas_since: Some(since),
+            ..
+        } if of == id => Some(*since),
+        _ => None,
+    })
+}
+
+/// Since when gas over the exits' cap has been holding the open action:
+/// the time of the first try gas put off. `None` while gas has never put
+/// it off. What put it off since, gas or anything else, does not start the
+/// count anew: nothing but the exit's being done ends it.
+pub fn gas_since(open: &[&Entry]) -> Option<u64> {
+    let id = open.first().map(|e| e.id())?;
+    gas_since_of(open.iter().copied(), id)
+}
+
+/// How the reason of an exit given up for the one that takes its place
+/// begins (`Trader::supersede`); what took its place follows.
+pub const SUPERSEDED_BY: &str = "superseded by ";
+
+/// Since when gas had been holding the exit that the journal's last action
+/// took the place of ([`gas_since`] of that exit), when it was given up for
+/// this one right before this one's intent. The exit-all that takes the
+/// place of an exit gas had put off goes on counting from there: it is the
+/// same position that has been waiting to get out.
+pub fn gas_since_superseded(entries: &[Entry]) -> Option<u64> {
+    let start = entries
+        .iter()
+        .rposition(|e| matches!(e, Entry::Intent { .. }))?;
+    let Some(Entry::Abandoned { id, reason }) = entries[..start].last() else {
+        return None;
+    };
+    if !reason.starts_with(SUPERSEDED_BY) {
+        return None;
+    }
+    gas_since_of(entries[..start].iter(), id)
 }
 
 /// One transaction of an action that was sent and is not known to have
@@ -596,6 +647,83 @@ mod tests {
         assert_eq!(open_action(&entries), None);
     }
 
+    /// A put-off for gas says since when; a line written before that
+    /// existed reads as one that gas did not cause, and one that gas did
+    /// not cause is written as before.
+    #[test]
+    fn a_put_off_for_gas_says_since_when_and_the_newest_one_decides() {
+        let old = r#"{"entry":"put_off","id":"a","attempt":2,"reason":"x"}"#;
+        let read: Entry = serde_json::from_str(old).unwrap();
+        assert_eq!(
+            read,
+            Entry::PutOff {
+                id: "a".into(),
+                attempt: 2,
+                reason: "x".into(),
+                gas_since: None,
+            }
+        );
+        assert!(!serde_json::to_string(&read).unwrap().contains("gas_since"));
+        let put = |since: Option<u64>| Entry::PutOff {
+            id: "run/150/1/close".into(),
+            attempt: 1,
+            reason: String::new(),
+            gas_since: since,
+        };
+        let line = serde_json::to_string(&put(Some(1_700_000_000))).unwrap();
+        assert!(line.contains(r#""gas_since":1700000000"#), "{line}");
+        assert_eq!(
+            serde_json::from_str::<Entry>(&line).unwrap(),
+            put(Some(1_700_000_000))
+        );
+
+        let mut entries = vec![intent("run/150/1/close")];
+        let since = |entries: &[Entry]| gas_since(&open_entries(entries).unwrap());
+        assert_eq!(since(&entries), None);
+        // Something else put it off first: gas has not held it yet.
+        entries.push(put(None));
+        assert_eq!(since(&entries), None);
+        entries.push(put(Some(160)));
+        entries.push(put(Some(160)));
+        assert_eq!(since(&entries), Some(160));
+        // A line without it after one with it, as a journal from before
+        // could hold, does not start the count anew.
+        entries.push(put(None));
+        assert_eq!(since(&entries), Some(160));
+
+        // Given up for the exit-all, which goes on from there; an exit
+        // given up for another reason, or one that something else put off
+        // last, hands nothing on.
+        assert_eq!(gas_since_superseded(&entries), None, "nothing before it");
+        let given_up = |reason: &str| Entry::Abandoned {
+            id: "run/150/1/close".into(),
+            reason: reason.into(),
+        };
+        for (reason, handed) in [
+            ("superseded by the exit-all", Some(160)),
+            ("given up by hand", None),
+        ] {
+            let mut entries = entries.clone();
+            entries.push(given_up(reason));
+            assert_eq!(gas_since_superseded(&entries), None, "no action after it");
+            entries.push(intent("run/exit-all/200"));
+            assert_eq!(since(&entries), None, "its own tries have not begun");
+            assert_eq!(gas_since_superseded(&entries), handed, "{reason}");
+            // An action after that one starts from nothing.
+            entries.push(Entry::Abandoned {
+                id: "run/exit-all/200".into(),
+                reason: "given up".into(),
+            });
+            entries.push(intent("run/300/2/close"));
+            assert_eq!(gas_since_superseded(&entries), None);
+        }
+        // An exit gas never put off hands nothing on.
+        let mut plain = vec![intent("run/150/1/close"), put(None)];
+        plain.push(given_up("superseded by the exit-all"));
+        plain.push(intent("run/exit-all/200"));
+        assert_eq!(gas_since_superseded(&plain), None);
+    }
+
     /// An exit put off stays the open action, however often, with every
     /// try on its own line; only its read-back or its being given up closes
     /// it. Its transactions sent in between are counted as before.
@@ -606,6 +734,7 @@ mod tests {
             id: id.into(),
             attempt,
             reason: "the transaction would fail".into(),
+            gas_since: None,
         };
         let mut entries = vec![intent(id)];
         assert_eq!(failures(&open_entries(&entries).unwrap()), 0);
@@ -634,7 +763,10 @@ mod tests {
             id: "elsewhere".into(),
             attempt: 9,
             reason: String::new(),
+            gas_since: Some(7),
         });
+        // Nor does its gas say anything of this action's.
+        assert_eq!(gas_since(&open_entries(&entries).unwrap()), None);
         assert_eq!(failures(&open_entries(&entries).unwrap()), 2);
         // Read back: closed, and the next action starts its own count.
         entries.push(Entry::Reconciled {

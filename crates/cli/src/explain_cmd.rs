@@ -415,6 +415,17 @@ fn measure_text(context: &Context, measure: &Measure) -> String {
             }
         ),
         What::OwnPasses => format!("its range is crossed {value:.2} times a day"),
+        What::ExitWait => format!(
+            "it had waited {} for gas{}",
+            duration(value),
+            match measure.min {
+                Some(longest) => format!(
+                    " (the longest an exit waits is {}), so it went whatever gas cost",
+                    duration(longest)
+                ),
+                None => String::new(),
+            }
+        ),
         What::ExitGas => format!(
             "ending it would have cost {} of what went in in gas{}",
             pct(value),
@@ -608,6 +619,17 @@ fn blocker_text(context: &Context, span: &Span) -> String {
                 None => format!("the gas cap{cap}."),
             }
         }
+        BlockerKind::ExitGasCap => {
+            let rule = blocker
+                .rule
+                .map_or_else(String::new, |rule| format!(" ({rule})"));
+            let cap = measure.and_then(|m| m.max).map_or_else(String::new, |cap| {
+                format!("; an exit's transaction waits above {cap:.1} gwei")
+            });
+            let gas = seen(span, |v| format!("{v:.1}"))
+                .map_or_else(String::new, |was| format!(", and gas was {was} gwei"));
+            format!("the cap on an exit's gas price. The exit{rule} was decided and due{gas}{cap}.")
+        }
         BlockerKind::ExitGas => {
             let rule = blocker
                 .rule
@@ -668,10 +690,10 @@ fn blocker_text(context: &Context, span: &Span) -> String {
 fn span_text(context: &Context, span: &Span) -> String {
     // An exit held is counted at every block end; a look is paced by
     // `entry.check_every`.
-    let (what, counted) = if span.blocker.kind == BlockerKind::ExitGas {
-        ("exit held", "block ends")
-    } else {
-        ("no entry", "looks")
+    let (what, counted) = match span.blocker.kind {
+        BlockerKind::ExitGas => ("exit held", "block ends"),
+        BlockerKind::ExitGasCap => ("exit put off", "blocks"),
+        _ => ("no entry", "looks"),
     };
     let (when, looks) = if span.looks == 1 {
         (utc(span.first.time), what.to_string())
@@ -1284,6 +1306,46 @@ mod tests {
         assert_eq!(span["measure"]["what"], "exit_gas_pct");
         assert_eq!(span["measure"]["max"], 2.0);
         assert_eq!(span["high"]["value"], 7.9);
+    }
+
+    #[test]
+    fn an_exit_put_off_names_the_gas_price_and_one_that_waited_says_for_how_long() {
+        let put_off = |gwei: f64| Blocker {
+            rule: Some("stop_loss"),
+            ..Blocker::new(
+                BlockerKind::ExitGasCap,
+                Some(Measure::new(What::Gas, Some(gwei)).at_most(150.0)),
+            )
+        };
+        let mut trace = Trace::default();
+        trace.blocked(at(DEC1 + 3_600, 1_300.0), put_off(226.3));
+        trace.blocked(at(DEC1 + 3_612, 1_298.0), put_off(180.0));
+        let lines = text_lines(&context(), &out(), &trace, None, None);
+        assert_eq!(
+            lines[2],
+            "2026-12-01T01:00:00Z to 2026-12-01T01:00:12Z  exit put off at 2 blocks: the cap on \
+             an exit's gas price. The exit (stop_loss) was decided and due, and gas was between \
+             180.0 and 226.3 gwei; an exit's transaction waits above 150.0 gwei."
+        );
+        let parsed: Vec<Value> = json_lines(&context(), &out(), &trace, None, None)
+            .iter()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        assert_eq!(
+            (&parsed[1]["by"], &parsed[1]["rule"]),
+            (&json!("exit_gas_cap"), &json!("stop_loss"))
+        );
+        assert_eq!(parsed[1]["measure"]["what"], "gas_gwei");
+
+        // An exit that went because it had waited the longest says so.
+        assert_eq!(
+            measure_text(
+                &context(),
+                &Measure::new(What::ExitWait, Some(3_612.0)).at_least(3_600.0)
+            ),
+            "it had waited 1h12s for gas (the longest an exit waits is 1h), so it went whatever \
+             gas cost"
+        );
     }
 
     #[test]

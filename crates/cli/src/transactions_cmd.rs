@@ -218,10 +218,21 @@ pub fn rows(
             // An exit still to do: its last try and why it failed. A later
             // entry of the action (its read-back) says when it is done.
             Entry::PutOff {
-                attempt, reason, ..
+                attempt,
+                reason,
+                gas_since,
+                ..
             } => {
                 row.state = "put_off".into();
-                row.note = Some(format!("try {attempt}: {reason}"));
+                // Since when gas has held it, when it has: what a longest
+                // wait for gas (`lpbot live --exit-gas-wait`) counts from.
+                let held = gas_since.map_or(String::new(), |since| {
+                    format!(
+                        " (gas first put it off at {})",
+                        crate::explain_cmd::utc(since)
+                    )
+                });
+                row.note = Some(format!("try {attempt}: {reason}{held}"));
             }
         }
     }
@@ -424,6 +435,7 @@ mod tests {
             id: "200-1-close".into(),
             attempt,
             reason: reason.into(),
+            gas_since: None,
         };
         let mut entries = vec![
             Entry::Intent {
@@ -442,6 +454,18 @@ mod tests {
         assert_eq!(
             rows[0].note.as_deref(),
             Some("try 2: the pool is far from the pair's other pool")
+        );
+        // One that gas has put off says since when.
+        entries.push(Entry::PutOff {
+            id: "200-1-close".into(),
+            attempt: 3,
+            reason: "gas is over the cap".into(),
+            gas_since: Some(1_700_000_000),
+        });
+        let (rows, _) = super::rows(&entries, "e", "j", None).unwrap();
+        assert_eq!(
+            rows[0].note.as_deref(),
+            Some("try 3: gas is over the cap (gas first put it off at 2023-11-14T22:13:20Z)")
         );
         entries.push(Entry::Reconciled {
             id: "200-1-close".into(),

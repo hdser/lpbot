@@ -451,6 +451,7 @@ pub fn run(args: WatchdogArgs<'_>) -> Result<()> {
             priority_wei: 2_000_000_000,
             cap_wei: args.max_gas_wei,
             exit_cap_wei: args.max_gas_wei,
+            exit_wait: None,
             bump_ppm: 125_000,
             wait_blocks: 3,
             gas_margin_ppm: 300_000,
