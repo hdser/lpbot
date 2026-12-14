@@ -2,6 +2,53 @@
 
 What backtests on real history have shown, newest first. Each entry names the experiment files, so every figure can be rerun: `cargo run --release -p lpbot -- run <file>`, then `lpbot load-results` to see the runs in Grafana. All results here are in-sample unless an entry says otherwise.
 
+## 14 December 2026: lending the dollars while no campaign is open
+
+**The question.** The forward rules hold dollars and wait: the dip buyer (R1) is in a pool 6% to 9% of the time and band farming (R18) 17% to 20%. Lending the same dollars paid +19.2% on USDC over the 44 months, more than either rule made at the gas paid in seven of the eight cases below (8 and 9 December 2026). What does a rule make if its dollars are lent whenever no campaign is open, and does the campaign part then add to lending or take from it? This is the owner's decision 8 (`docs/AUDIT.md`); nothing here is built.
+
+**How it was counted.** No new runs: the runs of 9 December with the Safe's gas at each block's price, the forward files' entries and fills one block late (`experiments/r1stopsafe-*-chain-fill1.yml`, `r18stopsafe-*-chain-fill1.yml`), with the files' stop and with none. For each run and month: what the campaigns closed in it made, plus lending on the part of the month with no campaign open, less lending's own gas. In sample, April 2023 to November 2026.
+
+- Lending is Aave v3's supply income by period (12.4%, 1.3% and 4.7% on USDC, 11.4%, 1.3% and 4.3% on USDT), spread evenly over each period's days and added, not compounded: 17.7% over the window, averaged over the two tokens.
+- Lending's gas is not measured. It is taken as half of each campaign's gas, for a withdrawal before the campaign and a supply after it through the Safe. That is 2.5 to 3.9 points for R1 and 6.2 to 9.0 for R18 over the window.
+- The campaign is charged the lending it displaces: "over lending" is the campaigns' result less lending on the days they were open and less lending's gas.
+
+| Family, capital, stop | Runs | Campaigns alone | With idle dollars lent | Over lending alone | Runs ahead of lending | Worst and best run over lending |
+| --- | --- | --- | --- | --- | --- | --- |
+| R1, $2,000, no stop | 16 | +14.9% | +29.1% | +11.4 | 16 | +0.8, +36.8 |
+| R1, $2,000, 5% stop | 16 | +5.6% | +19.3% | +1.6 | 11 | −6.2, +11.1 |
+| R1, $6,000, no stop | 16 | +15.2% | +28.2% | +10.5 | 14 | −4.4, +36.0 |
+| R1, $6,000, 5% stop | 16 | +3.3% | +15.7% | −2.0 | 7 | −15.7, +5.5 |
+| R18, $2,000, no stop | 8 | +18.5% | +25.6% | +7.9 | 4 | −32.9, +66.8 |
+| R18, $2,000, 6% stop | 8 | +9.4% | +15.5% | −2.2 | 4 | −46.7, +34.3 |
+| R18, $6,000, no stop | 8 | +18.1% | +26.4% | +8.7 | 5 | −60.0, +54.1 |
+| R18, $6,000, 6% stop | 8 | +25.6% | +32.5% | +14.8 | 6 | −50.2, +48.2 |
+
+Over lending alone, by period (points, with the runs ahead):
+
+| Family, capital, stop | April 2023 to April 2025 | May to August 2025 | September 2025 to November 2026 |
+| --- | --- | --- | --- |
+| R1, $2,000, no stop | +5.0 (16 of 16) | +2.0 (10) | +4.4 (13) |
+| R1, $2,000, 5% stop | −0.9 (9) | −0.5 (6) | +3.1 (13) |
+| R1, $6,000, no stop | +0.3 (11) | +4.2 (14) | +5.9 (15) |
+| R1, $6,000, 5% stop | −8.6 (4) | +1.6 (12) | +5.0 (15) |
+| R18, $2,000, no stop | −15.2 (1 of 8) | +4.5 (7) | +18.6 (5) |
+| R18, $2,000, 6% stop | −14.2 (2) | +4.8 (7) | +7.2 (6) |
+| R18, $6,000, no stop | −21.1 (2) | +6.8 (7) | +23.1 (7) |
+| R18, $6,000, 6% stop | −6.9 (4) | +8.8 (8) | +13.0 (7) |
+
+**What it says.**
+
+- **Lending is most of what a waiting rule would earn, and it is the steady part.** With the idle dollars lent the dip buyer, averaged over its runs, was up in 39 to 42 of the 44 months, against 16 to 23 months in which a campaign closed at all; its worst month was −2.1% to −4.5%. Band farming's was up in 31 to 34 months with a worst month of −9.5% to −15.4%.
+- **The dip buyer with no stop added to lending in every period and, at $2,000, in every run:** +11.4 points over the 44 months, +10.5 at $6,000. With its 5% stop it added +1.6 at $2,000 and took 2.0 at $6,000. The stop is still what decides it (decision 10).
+- **Band farming did not add to lending for the first 25 months.** Its campaigns lost 7 to 21 points to lending there, with 1 to 4 runs of 8 ahead, and made most or all of it back after May 2025. Two to four of its eight runs end behind lending and the spread between runs is over 80 points. It is not steady by this count, with or without lending.
+- **At $2,000 the dip buyer's 44 months are two years.** At the gas paid, the gas multiple let in no campaign in 2023 and 2 in 2024, across 16 runs; 109 to 115 opened in 2025 and 47 in 2026. In 2023 and 2024 the rule was lending and nothing else. At $6,000 it opened 47 to 49 in 2024. Band farming at $2,000 opened none in 2023 and 27 to 29 in 2024.
+
+**What it does not say.**
+
+- It is in sample twice over: the forward settings came from this history, and "no stop" is one of four stops read after the runs. The test registered the same day on 2021 to 2023 (`docs/PIPELINE.md`, "A window no run has read") reports the same count beside its deciding read.
+- Lending's gas is a guess until the Safe has done a supply and a withdrawal on a fork, and a withdrawal before an entry is one more transaction between the signal and the position.
+- A lending market is one more contract in the roles policy and one more thing that can fail: the dollars are a claim on Aave while they are lent. Lending paid 5.5% to 6% a year in the first 25 months and about 3.5% in the last 15.
+
 ## 11 December 2026: the longest an exit waits for gas
 
 **The question.** The entry below ends on a hole: an exit held for its gas has no longest wait, under the engine's bound or under the live trader's own cap, and on 2 to 3 February 2025 a tight bound sat through a fall for eleven hours. What does a longest wait save and cost, and what would the live trader's cap have done on the same history?
