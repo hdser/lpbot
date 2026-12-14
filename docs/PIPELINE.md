@@ -83,6 +83,31 @@ S4 is judged by family, not run by run (`docs/AUDIT.md`, F1 and F6). The ladder 
 - **Families of one bet share one allocation.** The three families forward today are one bet: dollars below the ETH price.
 - A pass at S4 is necessary for S5 and not enough: `docs/AUDIT.md`, "Before any real money", lists the rest.
 
+### A window no run has read: 10 November 2021 to 31 March 2023 (registered 14 December 2026)
+
+Written and committed before the window's history was on the laptop and before any run on it.
+
+- **Why.** Every screen since 1 December 2026 read April 2023 to November 2026, so no stored history was left untouched (`docs/AUDIT.md`, F3), and forward days come one at a time: at its pace the dip buyer needs over a year for five campaigns a run. The store has never held a day before 2023. The four ETH pools against dollars have traded since May 2021, and the node is an archive.
+- **What is stored.** USDC/WETH and WETH/USDT at 0.05% and 0.3%, and each block's gas price, from 11 August 2021 (the first whole day after block 13,000,000: blocks before 5 August 2021 have no base fee), in a store of its own beside the node's (`lake-2021`), stopped once it holds 31 March 2023. Trading starts 91 days into it, as the 2023 screens start 90 days into theirs.
+- **The window.** 10 November 2021 to 31 March 2023, 507 days. ETH stood at its highest price ever on the first day and was about 60% lower on the last, with the falls of May, June and November 2022 between. Every forward family holds dollars below the ETH price and buys ETH as it falls: this is the market they are built worst for, and no period of 2023 to 2026 is like it.
+- **What is scored: the frozen forward settings, and nothing else** (`experiments/oos21-*.yml`, 704 runs).
+  - The dip buyer (R1), band farming (R18) and the regime family (R19), each with the sweep of its forward file, on the pools of that file that this store holds. Band farming's 1% and WBTC pools are left out.
+  - Charged what real trading pays: the Safe's gas (780,000 to open, 425,000 to close, 455,000 for a swap), each action filled after the events of the block it lands in, one block late, with the entries the forward files let in (a gas multiple of 56).
+  - Twice, as every candidate is: at today's gas (0.9 gwei) and at each block's gas as it was. R1 and R18 at $2,000 and $6,000; R19 at its file's $10,000.
+  - With the file's stop and with none, since the stop is the owner's open decision 10 (`docs/AUDIT.md`).
+  - Each family's random-entry twins, as its `forward-twins-*` file has them (5 seeds at 2 rates), at both gas prices.
+- **Each family is scored once.** No setting is chosen on this window. A setting changed after reading it is in sample again, and so is any new family screened on it.
+- **The read that decides,** per family: the average of its runs with the file's own stop, at today's gas, at $2,000 for R1 and R18 and $10,000 for R19.
+  - It **holds** if that average is above zero (holding the dollars) and above the median of its twins, with at least 10 campaigns over its runs.
+  - It **fails** if the average is below zero or below the twins' median, with at least 10 campaigns.
+  - With fewer than 10 campaigns it says nothing.
+- **Reported beside it and deciding nothing:** each block's gas at both capitals (at $2,000 and 2021's gas the multiple will let few entries in); the runs without the stop; each pool; the two halves (to 30 June 2022, and from 1 July 2022); the worst drawdown against twice the stop; lending the same dollars (Aave v2's supply income over the window, read from the node's archive); holding ETH. For R19, its seven regimes each on their own, in the order its card claims for them: up on the month ahead of no gate, and down on the month last.
+- **What follows from each result** (proposals; the owner decides).
+  - A family that holds stays forward as it is. It is still not money: the forward gates and `docs/AUDIT.md`, "Before any real money", stand.
+  - A family that fails has its card say so, and the proposal is to drop it from the forward track (decision 2). It is not rescued by a setting found on this window.
+  - If all three fail, no rule of this kind has held on history it was not chosen on, in either direction of the market, and the next step is a different bet (`docs/AUDIT.md`, F1: the three are one bet), not a fourth variant of this one.
+- **What it cannot say.** It is one path, as 2023 to 2026 is one path. The fees and the volume of 2021 and 2022 came from a market with gas at 30 to 150 gwei and other providers in the ranges (F4), so the run at today's gas prices a market that did not exist. A pass here is necessary and not enough.
+
 ## The candidates
 
 ### Rules that run on what the engine already does (experiment files only)

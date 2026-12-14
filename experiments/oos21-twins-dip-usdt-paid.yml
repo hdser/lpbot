@@ -1,0 +1,38 @@
+# The window no run had read (docs/PIPELINE.md, "A window no run has read", registered on 14 December 2026): 10
+# November 2021 to 31 March 2023, on a store that starts on 11 August 2021. The random-entry twins of the dip
+# buyer, as experiments/forward-twins-dip-usdt.yml has them: the family's runs with the fall taken out and a
+# random draw in its place (5 seeds at 2 rates, a five-minute look), its exits and its 5% stop. Charged the gas a
+# campaign uses through the Safe (780,000 to open, 425,000 to close, 455,000 for a swap), at each block's gas
+# price as it was, each action filled after the events of the block it lands in, one block after its decision. The
+# gas multiple is 56, the entries a file frozen on the base config's gas lets in. $2,000 a run. On WETH/USDT 0.3%.
+# A baseline, never a candidate. 40 runs.
+#
+#   LPBOT_DATA_DIR=<the store from August 2021> cargo run --release -p lpbot -- run experiments/oos21-twins-dip-usdt-paid.yml --results-dir runs/oos21
+
+experiment: oos21-twins-dip-usdt-paid
+base: config/mainnet.yml
+mode: backtest
+window: { from: 2021-11-10, to: 2023-03-31 }
+run: { capital_usd: 2000, loss_limit_pct: 50, autonomy: auto }
+strategy: eth-zone-roundtrip
+set:
+  sim.fill: block_end
+  sim.latency_blocks: 1
+  costs.gas_units: { open: 780000, close: 425000, swap: 455000 }
+sweep:
+  pool:
+    - "0x4e68Ccd3E89f51C3074ca5072bbAC773960dFa36"   # WETH/USDT 0.3%
+  value_token: [USDT]
+  capital_share: [1.0]
+  signal_step: [5m]
+  entry.check_every: [5m]
+  entry.min_gas_multiple: [56]
+  patience.mode: [wait]
+  entry.width_ticks: [600, 1200]
+  exit.max_hold: [7d, 14d]
+  exit.after_round_trips: [1]
+  entry.cooldown: [1d]
+  entry.reposition: [false]
+  exit.max_loss_pct: [5]
+  entry.random.seed: [1, 2, 3, 4, 5]
+  entry.random.rate: [0.0003, 0.0005]

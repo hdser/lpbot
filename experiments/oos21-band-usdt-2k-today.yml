@@ -1,0 +1,42 @@
+# The window no run had read (docs/PIPELINE.md, "A window no run has read", registered on 14 December 2026): 10
+# November 2021 to 31 March 2023, on a store that starts on 11 August 2021. Band farming (R18) as its forward file
+# has it (experiments/forward-band-usdt.yml: sideways over three days, 600 ticks where price crossed most over a
+# day and a week, 14 days, placed or moved), with the file's 6% stop and with none (the audit's decision 10). The
+# file's 1% and WBTC pools are left out: they are not in this store. Charged the gas a campaign uses through the
+# Safe (780,000 to open, 425,000 to close, 455,000 for a swap), at 0.9 gwei, today's 90th percentile, each action
+# filled after the events of the block it lands in, one block after its decision. The gas multiple is 56, the
+# entries a file frozen on the base config's gas lets in. $2,000 a run. On WETH/USDT 0.05% and WETH/USDT 0.3%. 8
+# runs.
+#
+#   LPBOT_DATA_DIR=<the store from August 2021> cargo run --release -p lpbot -- run experiments/oos21-band-usdt-2k-today.yml --results-dir runs/oos21
+
+experiment: oos21-band-usdt-2k-today
+base: config/mainnet.yml
+mode: backtest
+window: { from: 2021-11-10, to: 2023-03-31 }
+run: { capital_usd: 2000, loss_limit_pct: 50, autonomy: auto }
+strategy: eth-zone-roundtrip
+set:
+  sim.fill: block_end
+  sim.latency_blocks: 1
+  costs.gas: fixed
+  costs.gas_price_gwei: 0.9
+  costs.gas_units: { open: 780000, close: 425000, swap: 455000 }
+sweep:
+  pool:
+    - "0x11b815efB8f581194ae79006d24E0d814B7697F6"   # WETH/USDT 0.05%
+    - "0x4e68Ccd3E89f51C3074ca5072bbAC773960dFa36"   # WETH/USDT 0.3%
+  value_token: [USDT]
+  capital_share: [1.0]
+  entry.check_every: [1h]
+  entry.min_gas_multiple: [56]
+  patience.mode: [wait]
+  entry.place: [zone]
+  zone.lookbacks: [[1d, 7d]]
+  entry.width_ticks: [600]
+  exit.max_hold: [14d]
+  entry.cooldown: [1d]
+  entry.reposition: [true, false]
+  exit.max_loss_pct: [6, null]
+  regime:
+    - { chop_window: 3d, max_efficiency: 0.2 }
