@@ -106,6 +106,7 @@ Written and committed before the window's history was on the laptop and before a
   - A family that holds stays forward as it is. It is still not money: the forward gates and `docs/AUDIT.md`, "Before any real money", stand.
   - A family that fails has its card say so, and the proposal is to drop it from the forward track (decision 2). It is not rescued by a setting found on this window.
   - If all three fail, no rule of this kind has held on history it was not chosen on, in either direction of the market, and the next step is a different bet (`docs/AUDIT.md`, F1: the three are one bet), not a fourth variant of this one.
+- **The result, 15 December 2026** (`docs/RESEARCH.md`, 15 December 2026). At today's gas with each file's own stop: the dip buyer +0.8% on 239 campaigns against −4.7% for the median of its twins, so it **holds**, thinly (8 of 16 runs above zero, the two pools 13 points apart, less than lending, a worst drawdown of 32%); band farming −15.5% against −7.6%, so it **fails**; the regime family −6.0% against −5.0%, so it **fails**. The runs at each block's gas are not done: the gas prices of 2021 and 2022 are not stored yet.
 - **What it cannot say.** It is one path, as 2023 to 2026 is one path. The fees and the volume of 2021 and 2022 came from a market with gas at 30 to 150 gwei and other providers in the ranges (F4), so the run at today's gas prices a market that did not exist. A pass here is necessary and not enough.
 
 ## The candidates
