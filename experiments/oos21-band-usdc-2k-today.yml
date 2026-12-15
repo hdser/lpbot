@@ -1,19 +1,19 @@
 # The window no run had read (docs/PIPELINE.md, "A window no run has read", registered on 14 December 2026): 10
-# November 2021 to 31 March 2023, on a store that starts on 11 August 2021. Band farming (R18) as its forward file
-# has it (experiments/forward-band-usdc.yml: sideways over three days, 600 ticks where price crossed most over a
-# day and a week, 14 days, placed or moved), with the file's 6% stop and with none (the audit's decision 10). The
-# file's 1% and WBTC pools are left out: they are not in this store. Charged the gas a campaign uses through the
-# Safe (780,000 to open, 425,000 to close, 455,000 for a swap), at 0.9 gwei, today's 90th percentile, each action
-# filled after the events of the block it lands in, one block after its decision. The gas multiple is 56, the
-# entries a file frozen on the base config's gas lets in. $2,000 a run. On USDC/WETH 0.05% and USDC/WETH 0.3%. 8
-# runs.
+# November 2021 to 28 March 2023, on a store that holds 11 August 2021 to 28 March 2023. Band farming (R18) as its
+# forward file has it (experiments/forward-band-usdc.yml: sideways over three days, 600 ticks where price crossed
+# most over a day and a week, 14 days, placed or moved), with the file's 6% stop and with none (the audit's
+# decision 10). The file's 1% and WBTC pools are left out: they are not in this store. Charged the gas a campaign
+# uses through the Safe (780,000 to open, 425,000 to close, 455,000 for a swap), at 0.9 gwei, today's 90th
+# percentile, each action filled after the events of the block it lands in, one block after its decision. The gas
+# multiple is 56, the entries a file frozen on the base config's gas lets in. $2,000 a run. On USDC/WETH 0.05% and
+# USDC/WETH 0.3%. 8 runs.
 #
 #   LPBOT_DATA_DIR=<the store from August 2021> cargo run --release -p lpbot -- run experiments/oos21-band-usdc-2k-today.yml --results-dir runs/oos21
 
 experiment: oos21-band-usdc-2k-today
 base: config/mainnet.yml
 mode: backtest
-window: { from: 2021-11-10, to: 2023-03-31 }
+window: { from: 2021-11-10, to: 2023-03-28 }
 run: { capital_usd: 2000, loss_limit_pct: 50, autonomy: auto }
 strategy: eth-zone-roundtrip
 set:

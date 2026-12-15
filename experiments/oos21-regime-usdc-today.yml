@@ -1,18 +1,19 @@
 # The window no run had read (docs/PIPELINE.md, "A window no run has read", registered on 14 December 2026): 10
-# November 2021 to 31 March 2023, on a store that starts on 11 August 2021. The regime family (R19) as its forward
-# file has it (experiments/forward-regime-usdc.yml: dollars after a 3% fall in four hours, 600 ticks, three days,
-# out on the first round trip, under each of its seven regimes), with the file's 5% stop and with none (the
-# audit's decision 10). Charged the gas a campaign uses through the Safe (780,000 to open, 425,000 to close,
-# 455,000 for a swap), at 0.9 gwei, today's 90th percentile, each action filled after the events of the block it
-# lands in, one block after its decision. The gas multiple is 56, the entries a file frozen on the base config's
-# gas lets in. $10,000 a run and a 20% loss limit, as the file. On USDC/WETH 0.05% and USDC/WETH 0.3%. 28 runs.
+# November 2021 to 28 March 2023, on a store that holds 11 August 2021 to 28 March 2023. The regime family (R19)
+# as its forward file has it (experiments/forward-regime-usdc.yml: dollars after a 3% fall in four hours, 600
+# ticks, three days, out on the first round trip, under each of its seven regimes), with the file's 5% stop and
+# with none (the audit's decision 10). Charged the gas a campaign uses through the Safe (780,000 to open, 425,000
+# to close, 455,000 for a swap), at 0.9 gwei, today's 90th percentile, each action filled after the events of the
+# block it lands in, one block after its decision. The gas multiple is 56, the entries a file frozen on the base
+# config's gas lets in. $10,000 a run and a 20% loss limit, as the file. On USDC/WETH 0.05% and USDC/WETH 0.3%. 28
+# runs.
 #
 #   LPBOT_DATA_DIR=<the store from August 2021> cargo run --release -p lpbot -- run experiments/oos21-regime-usdc-today.yml --results-dir runs/oos21
 
 experiment: oos21-regime-usdc-today
 base: config/mainnet.yml
 mode: backtest
-window: { from: 2021-11-10, to: 2023-03-31 }
+window: { from: 2021-11-10, to: 2023-03-28 }
 run: { capital_usd: 10000, loss_limit_pct: 20, autonomy: auto }
 strategy: eth-zone-roundtrip
 set:
