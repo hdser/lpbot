@@ -58,7 +58,7 @@ Five of R19's 28 runs ended at their 20% loss limit.
 **What follows** (the registration's own words; the owner decides).
 
 - The dip buyer stays forward as it is. It is still not money.
-- Band farming and the regime family are proposed for dropping from the forward track (decision 2). Neither is rescued by a setting found on this window.
+- Band farming and the regime family are proposed for dropping from the forward track (decision 2). Neither is rescued by a setting found on this window. **The owner kept both forward on 15 December 2026:** their paper runs go on, and their cards say they failed this test.
 - No setting was chosen on this window. A setting changed after reading it, or a new family screened on it, is in sample again.
 
 **What it cannot say.** One path. The fees of 2021 and 2022 came from a market with gas at 30 to 150 gwei and other providers in the ranges; the run at today's gas prices a market that did not exist. Lending's gas in the idle-dollars count is a guess (half each campaign's gas).

@@ -238,7 +238,7 @@ Eighteen actions over three horizons. Nothing here changes a frozen forward file
 | | Decision | A proposal to accept or change |
 | --- | --- | --- |
 | 1 | The forward gates | By family, not by run: 90 days and 10 campaigns; above cash and above the median of its random twins over the same days; drawdown within twice the rule's own stop |
-| 2 | When a forward family is dropped | Below −15% at any time; or below zero after 10 campaigns; or fewer than 5 campaigns after six months, in which case it is parked as untestable at this pace. On the window of 2021 to 2023 that no run had read, band farming and the regime family failed the registered read and are proposed for dropping; the dip buyer held thinly (`docs/RESEARCH.md`, 15 December 2026) |
+| 2 | When a forward family is dropped | Below −15% at any time; or below zero after 10 campaigns; or fewer than 5 campaigns after six months, in which case it is parked as untestable at this pace. On the window of 2021 to 2023 that no run had read, band farming and the regime family failed the registered read and were proposed for dropping, and the owner kept both forward the same day; the dip buyer held thinly (`docs/RESEARCH.md`, 15 December 2026) |
 | 3 | The Codex panel | End it or leave it: `reader` has made no entry in 251 looks |
 | 4 | The Claude panel | Leave it forward as it is, or pause it until the runner (action 18) exists |
 | 5 | A monthly budget for model calls | Needed before action 18 and before any agent bench |
