@@ -242,7 +242,7 @@ Eighteen actions over three horizons. Nothing here changes a frozen forward file
 | 3 | The Codex panel | End it or leave it: `reader` has made no entry in 251 looks |
 | 4 | The Claude panel | Leave it forward as it is, or pause it until the runner (action 18) exists |
 | 5 | A monthly budget for model calls | Needed before action 18 and before any agent bench |
-| 6 | The Codex runner's heat limit | 80 °C as now, or 95 °C until the cooling is fixed |
+| 6 | The Codex runner's heat limit | 80 °C as now, or 95 °C until the cooling is fixed. On 15 December 2026, with turbo on, the board peaked at 99 to 100 °C in five-minute stretches with no extra job running, and both Codex agents were 7 to 10 hours late, put off for heat since 11:03 UTC. The owner switched turbo off at about 20:13 UTC and the sensors read 69 to 77 °C within half an hour; the setting is lost at a restart. After that the runner's looks were still put off, by its load limit of 4 and by the live store's lock, which the six paper sessions hold in turn |
 | 7 | A dust trial of the pipes (action 17) before any candidate passes | The plan leaves it open; F7 is the case for it, after action 16 |
 | 8 | Whether idle dollars may sit in a lending market | It would enter the Safe's roles policy; it changes the benchmark and R1's economics. Counted in sample on 14 December 2026: R1 is in a pool 6% to 9% of the time, and with the rest lent it made +29.1% at $2,000 with no stop against +17.7% for lending alone, and +19.3% with its 5% stop (`docs/RESEARCH.md`, 14 December 2026) |
 | 9 | Disk: when to prune the archive | About four months of room at today's pace |
