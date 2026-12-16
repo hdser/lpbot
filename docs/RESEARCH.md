@@ -2,6 +2,134 @@
 
 What backtests on real history have shown, newest first. Each entry names the experiment files, so every figure can be rerun: `cargo run --release -p lpbot -- run <file>`, then `lpbot load-results` to see the runs in Grafana. All results here are in-sample unless an entry says otherwise.
 
+## 15 December 2026: the forward rules on a window no run had read, November 2021 to March 2023
+
+**The question.** Every result so far was read on April 2023 to November 2026, the months that chose the rules. Do the three forward families hold on history they were not chosen on, in the market they are built worst for? The test was written down and committed before the history was on the laptop (`docs/PIPELINE.md`, "A window no run has read", 14 December 2026): what is scored, what counts as holding and failing, and what follows.
+
+**How it was run.** The four ETH pools against dollars at 0.05% and 0.3%, stored on the node from 11 August 2021 to 28 March 2023 into a store of its own; trading from 10 November 2021, 504 days. ETH went from $4,732 to $1,773, −62.6%: −78.4% to 30 June 2022 and +72.7% after. The frozen forward settings of the dip buyer (R1), band farming (R18) and the regime family (R19) and their random-entry twins, with the Safe's gas, fills one block late and today's gas of 0.9 gwei: `experiments/oos21-*-today.yml`, 352 runs, each run once, on 15 December. The replay ends where the chain is: the four pools' prices at the last block of 28 March 2023 match the node's to the cent.
+
+- The window was registered as ending on 31 March and changed to 28 March before any run: the node ran too hot to store the last three days.
+- **Run on 16 December:** the same 352 runs at each block's gas as it was (`oos21-*-paid.yml`), each once. The gas price of every block from 13,000,000 to 16,999,999 is stored, none missing; the node finished the last of them at 01:44 UTC on 16 December. They are reported beside the read that decides and change no verdict: "At each block's gas as it was", below.
+
+**The read that decides:** the average of a family's runs with its file's own stop at today's gas, against zero and against the median of its twins.
+
+| Family | Runs | Campaigns | Average | Median run | Worst and best run | Runs above zero | Twins: median, average, best | Twins at least as good | Verdict |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| R1, $2,000, 5% stop | 16 | 239 | +0.8% | −0.2% | −18.2%, +17.8% | 8 | −4.7%, −4.4%, +12.5% | 24 of 80 | holds |
+| R18, $2,000, 6% stop | 8 | 263 | −15.5% | −16.6% | −30.5%, −0.5% | 0 | −7.6%, −9.0%, +27.0% | 51 of 80 | fails |
+| R19, $10,000, 5% stop | 28 | 718 | −6.0% | −5.4% | −20.4%, +7.4% | 6 | −5.0%, −5.5%, +8.8% | 21 of 40 | fails |
+
+What each result is made of, in percent of the starting capital (`lpbot select scorecard`):
+
+| Family | Fees | Gas | Price | Of which direction | Campaigns a run | Drawdown, average and worst | Twice its stop |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| R1 | +39.2% | −2.0% | −36.4% | −4.0% | 14.9 | 16.1%, 31.8% | 10% |
+| R18 | +72.5% | −5.0% | −83.0% | −16.3% | 32.9 | 34.8%, 45.4% | 12% |
+| R19 | +22.8% | −0.8% | −27.9% | −6.4% | 25.6 | 13.0%, 24.9% | 10% |
+
+Five of R19's 28 runs ended at their 20% loss limit.
+
+**Beside it, deciding nothing.**
+
+| | R1 | R18 | R19 |
+| --- | --- | --- | --- |
+| With no stop, the deciding capital | +2.0%, 11 of 16 up, worst run −38.5%, worst drawdown 57.0% | −13.0%, 3 of 8, worst −42.4%, 59.1% | −2.4%, 15 of 28, 10 runs at the loss limit |
+| $6,000, own stop | +1.9%, 8 of 16 | −13.0%, 1 of 8 | |
+| $6,000, no stop | +3.1%, 11 of 16 | −11.9%, 3 of 8 | |
+| To 30 June 2022, own stop | −0.6% | −19.0% | −6.8% |
+| From 1 July 2022, own stop | +1.4% | +5.1% | +0.8% |
+| With idle dollars lent, own stop, against lending's +3.0% | +2.2%, 7 of 16 ahead | −16.3%, none | −3.8%, 5 of 28 |
+| With idle dollars lent, no stop | +3.4%, 11 of 16 ahead | −13.2%, 2 of 8 | +0.1%, 15 of 28 |
+
+- **By pool, the dip buyer is two results.** On USDC/WETH 0.3% it made −5.7% (8 runs: 45 stops, 10 round trips, 66 ended on time); on WETH/USDT 0.3% +7.3% (30 stops, 23 round trips, 65 on time). The two pools trade one price. Its twins made −3.3% and −5.5% on them, so the pool is not what differs: thirteen points is what the same rule spreads over on one path.
+- **Band farming by pool:** −10.7% and −23.7% on USDC/WETH 0.05% and 0.3%, −11.4% and −16.3% on WETH/USDT; no run above zero.
+- **The regime family by regime,** with its 5% stop: up 10% or more on the month +3.1% (4 runs, 56 campaigns), up on the month −2.4%, not deep in a fall −7.3%, a sideways month −7.4%, the upper half of the month's band −8.4%, down on the month −8.8%, no gate −10.7%. Its card's order held at the top (up on the month ahead of no gate) and not at the bottom (no gate was last, not down on the month).
+- **Lending** (Aave v2) paid +2.3% on USDC and +3.8% on USDT; holding ETH −62.6%; half of each −31.3%.
+- The dip buyer was in a pool 21% of the window, against 6% to 9% in 2023 to 2026: a falling market gives it its signal more often.
+
+**At each block's gas as it was (16 December), deciding nothing.** The base fee averaged 100 gwei in November and December 2021, 84 in the first quarter of 2022, 55 in the second, 15 to 16 in the second half of 2022 and 25 in the first quarter of 2023: 44 over the window, against today's 0.9. Each file's own stop, in percent of the starting capital:
+
+| Family | Runs | Campaigns | Average | Runs above zero | Fees | Gas | Price | Gas price paid | Twins: median, at least as good | With no stop |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| R1, $2,000, 5% stop | 16 | 72 | −12.1% | 1 | +9.4% | −10.2% | −11.3% | 27 gwei | −6.5%, 57 of 80 | −4.9%, 7 of 16 up |
+| R1, $6,000, 5% stop | 16 | 138 | −17.5% | 2 | +20.0% | −14.0% | −23.6% | 49 gwei | | −3.0%, 6 of 16 |
+| R18, $2,000, 6% stop | 8 | 91 | −18.4% | 0 | +21.3% | −24.5% | −15.2% | 20 gwei | −8.2%, 65 of 80 | −7.2%, 1 of 8 |
+| R18, $6,000, 6% stop | 8 | 165 | −19.2% | 0 | +45.8% | −23.2% | −41.8% | 27 gwei | | +3.1%, 5 of 8, worst run −50.3% |
+| R19, $10,000, 5% stop | 28 | 393 | −14.8% | 0, and 12 at the loss limit | +14.0% | −14.2% | −14.6% | 38 gwei | −11.4%, 28 of 40 | −7.3%, 4 of 28, 9 at the loss limit |
+
+- **The gas multiple kept the dip buyer out until April 2022.** At today's gas it opened 47 of its 239 campaigns before April 2022; at the gas of the time none, at $2,000 or at $6,000. What this read scores is twelve months, not seventeen. Band farming at $2,000 opened none before April 2022 either, and the regime family none in 2021.
+- **A campaign paid in gas about what it earned in fees.** The dip buyer at $2,000: $45 of gas against $42 of fees a campaign; band farming $43 against $37; the regime family at $10,000, $101 against $100. At $6,000 fees were ahead ($139 against $97 on the dip buyer, $133 against $68 on band farming) and the price loss was two to four times what they left.
+- **The stop is what cost most at that gas.** A stopped campaign of the dip buyer lost 7.6% of its position at $2,000, against 4.8% at today's gas, and paid 3.1% of the position in gas where one that ended on time paid 1.7%: a stop sells in the hour everyone does. The stop took 7 points from the dip buyer at $2,000 and 15 at $6,000, 11 and 22 from band farming, 8 from the regime family.
+- **By half,** own stop: the dip buyer at $2,000 −6.7% to 30 June 2022 and −5.8% after; band farming −9.0% and −9.7%; the regime family −8.9% and −6.3%. No half was above zero.
+- **Every regime of R19 was below zero:** up 10% or more on the month −6.1%, up on the month −11.1%, no gate −20.1% with all four of its runs at the loss limit.
+- **Against their twins all three are behind at that gas too,** and the comparison is uneven: fewer random entries got through the gas multiple (2.6 campaigns a twin against the dip buyer's 4.5 a run), so the twins paid less gas (5.7% of the capital against 10.2%).
+- Lending the same dollars paid +3.0% over these days (+2.3% on USDC, +3.8% on USDT).
+
+**What it says.**
+
+- **The dip buyer did not lose money buying ETH through a 63% fall, and that is all it did.** It holds by the registered rule: above zero and above the median random entry, on 239 campaigns. It is not an edge shown: half its runs lost, the median run is below zero, the two pools are 13 points apart, it made less than lending with its stop, and its drawdown was 16% on average and 32% at worst, three times the limit proposed for a forward family (twice the stop). Fees of 39% paid for a price loss of 36%: the result is the small difference of two large numbers.
+- **Band farming fails, and its sideways gate did worse than no signal.** 51 of 80 random entries with its exits did at least as well. It was in a pool 42% of the window and lost 19% in the first half.
+- **The regime family fails.** It ended below zero and below its twins' median. It is below zero forward too, and its choice of regime failed at S2 over 38 months. One gate of seven was above zero.
+- **The stop cut the worst case in half and cost little here.** With no stop the dip buyer made 1.2 points more on average, its worst run lost 38.5% against 18.2% and its worst drawdown was 57% against 32%. In 2023 to 2026 no stop made 9 points more. The owner's decision 10 now has both markets.
+- **Lending the idle dollars is the steady part in this window too, and the dip buyer's campaigns added nothing to it:** −0.8 points with the stop and +0.4 without at $2,000, +1.0 and +2.1 at $6,000.
+- **At the gas of the time none of the three made money, and the dip buyer's "holds" is a statement about today's gas.** With the gas a transaction paid then, it lost 12.1% at $2,000 and 17.5% at $6,000, with one run of 16 and two of 16 above zero, behind its twins at $2,000 and behind lending. The registered rule read on these runs would fail all three. The verdicts stand as registered, since today's gas is the read that decides and what a position would pay now; what the dip buyer's +0.8% shows is narrower than it looks: with gas near zero its fees covered its price loss in a fall. It is F4 measured out of sample: the fees of 2022 were there to earn only next to a gas price that took them back at this size.
+- **At that gas the stop cost 7 to 22 points, against 1 to 4 at today's gas.** A stop pays the gas of the hour it sells in. If gas rises again, decision 10 reads differently.
+
+**What follows** (the registration's own words; the owner decides).
+
+- The dip buyer stays forward as it is. It is still not money.
+- Band farming and the regime family are proposed for dropping from the forward track (decision 2). Neither is rescued by a setting found on this window. **The owner kept both forward on 15 December 2026:** their paper runs go on, and their cards say they failed this test.
+- No setting was chosen on this window. A setting changed after reading it, or a new family screened on it, is in sample again.
+
+**What it cannot say.** One path. The fees of 2021 and 2022 came from a market with gas at 15 to 100 gwei on a quarter's average (44 over the window) and other providers in the ranges; the run at today's gas prices a market that did not exist. Lending's gas in the idle-dollars count is a guess (half each campaign's gas). The runs at each block's gas score twelve months of the seventeen for the dip buyer, the ones in which the gas multiple let an entry in.
+
+## 14 December 2026: lending the dollars while no campaign is open
+
+**The question.** The forward rules hold dollars and wait: the dip buyer (R1) is in a pool 6% to 9% of the time and band farming (R18) 17% to 20%. Lending the same dollars paid +19.2% on USDC over the 44 months, more than either rule made at the gas paid in seven of the eight cases below (8 and 9 December 2026). What does a rule make if its dollars are lent whenever no campaign is open, and does the campaign part then add to lending or take from it? This is the owner's decision 8 (`docs/AUDIT.md`); nothing here is built.
+
+**How it was counted.** No new runs: the runs of 9 December with the Safe's gas at each block's price, the forward files' entries and fills one block late (`experiments/r1stopsafe-*-chain-fill1.yml`, `r18stopsafe-*-chain-fill1.yml`), with the files' stop and with none. For each run and month: what the campaigns closed in it made, plus lending on the part of the month with no campaign open, less lending's own gas. In sample, April 2023 to November 2026.
+
+- Lending is Aave v3's supply income by period (12.4%, 1.3% and 4.7% on USDC, 11.4%, 1.3% and 4.3% on USDT), spread evenly over each period's days and added, not compounded: 17.7% over the window, averaged over the two tokens.
+- Lending's gas is not measured. It is taken as half of each campaign's gas, for a withdrawal before the campaign and a supply after it through the Safe. That is 2.5 to 3.9 points for R1 and 6.2 to 9.0 for R18 over the window.
+- The campaign is charged the lending it displaces: "over lending" is the campaigns' result less lending on the days they were open and less lending's gas.
+
+| Family, capital, stop | Runs | Campaigns alone | With idle dollars lent | Over lending alone | Runs ahead of lending | Worst and best run over lending |
+| --- | --- | --- | --- | --- | --- | --- |
+| R1, $2,000, no stop | 16 | +14.9% | +29.1% | +11.4 | 16 | +0.8, +36.8 |
+| R1, $2,000, 5% stop | 16 | +5.6% | +19.3% | +1.6 | 11 | −6.2, +11.1 |
+| R1, $6,000, no stop | 16 | +15.2% | +28.2% | +10.5 | 14 | −4.4, +36.0 |
+| R1, $6,000, 5% stop | 16 | +3.3% | +15.7% | −2.0 | 7 | −15.7, +5.5 |
+| R18, $2,000, no stop | 8 | +18.5% | +25.6% | +7.9 | 4 | −32.9, +66.8 |
+| R18, $2,000, 6% stop | 8 | +9.4% | +15.5% | −2.2 | 4 | −46.7, +34.3 |
+| R18, $6,000, no stop | 8 | +18.1% | +26.4% | +8.7 | 5 | −60.0, +54.1 |
+| R18, $6,000, 6% stop | 8 | +25.6% | +32.5% | +14.8 | 6 | −50.2, +48.2 |
+
+Over lending alone, by period (points, with the runs ahead):
+
+| Family, capital, stop | April 2023 to April 2025 | May to August 2025 | September 2025 to November 2026 |
+| --- | --- | --- | --- |
+| R1, $2,000, no stop | +5.0 (16 of 16) | +2.0 (10) | +4.4 (13) |
+| R1, $2,000, 5% stop | −0.9 (9) | −0.5 (6) | +3.1 (13) |
+| R1, $6,000, no stop | +0.3 (11) | +4.2 (14) | +5.9 (15) |
+| R1, $6,000, 5% stop | −8.6 (4) | +1.6 (12) | +5.0 (15) |
+| R18, $2,000, no stop | −15.2 (1 of 8) | +4.5 (7) | +18.6 (5) |
+| R18, $2,000, 6% stop | −14.2 (2) | +4.8 (7) | +7.2 (6) |
+| R18, $6,000, no stop | −21.1 (2) | +6.8 (7) | +23.1 (7) |
+| R18, $6,000, 6% stop | −6.9 (4) | +8.8 (8) | +13.0 (7) |
+
+**What it says.**
+
+- **Lending is most of what a waiting rule would earn, and it is the steady part.** With the idle dollars lent the dip buyer, averaged over its runs, was up in 39 to 42 of the 44 months, against 16 to 23 months in which a campaign closed at all; its worst month was −2.1% to −4.5%. Band farming's was up in 31 to 34 months with a worst month of −9.5% to −15.4%.
+- **The dip buyer with no stop added to lending in every period and, at $2,000, in every run:** +11.4 points over the 44 months, +10.5 at $6,000. With its 5% stop it added +1.6 at $2,000 and took 2.0 at $6,000. The stop is still what decides it (decision 10).
+- **Band farming did not add to lending for the first 25 months.** Its campaigns lost 7 to 21 points to lending there, with 1 to 4 runs of 8 ahead, and made most or all of it back after May 2025. Two to four of its eight runs end behind lending and the spread between runs is over 80 points. It is not steady by this count, with or without lending.
+- **At $2,000 the dip buyer's 44 months are two years.** At the gas paid, the gas multiple let in no campaign in 2023 and 2 in 2024, across 16 runs; 109 to 115 opened in 2025 and 47 in 2026. In 2023 and 2024 the rule was lending and nothing else. At $6,000 it opened 47 to 49 in 2024. Band farming at $2,000 opened none in 2023 and 27 to 29 in 2024.
+
+**What it does not say.**
+
+- It is in sample twice over: the forward settings came from this history, and "no stop" is one of four stops read after the runs. The test registered the same day on 2021 to 2023 (`docs/PIPELINE.md`, "A window no run has read") reports the same count beside its deciding read.
+- Lending's gas is a guess until the Safe has done a supply and a withdrawal on a fork, and a withdrawal before an entry is one more transaction between the signal and the position.
+- A lending market is one more contract in the roles policy and one more thing that can fail: the dollars are a claim on Aave while they are lent. Lending paid 5.5% to 6% a year in the first 25 months and about 3.5% in the last 15.
+
 ## 11 December 2026: the longest an exit waits for gas
 
 **The question.** The entry below ends on a hole: an exit held for its gas has no longest wait, under the engine's bound or under the live trader's own cap, and on 2 to 3 February 2025 a tight bound sat through a fall for eleven hours. What does a longest wait save and cost, and what would the live trader's cap have done on the same history?
