@@ -6,9 +6,12 @@
 //! what price and swaps took, and of that the part a hedge would have
 //! offset), how concentrated it is, and its parts by period. The
 //! benchmarks the result tables hold (the other token, half of each) are
-//! worked out over the same days; one they do not hold, such as lending,
-//! is given on the command line. Everything is read from the stored result
-//! tables, and nothing here decides anything: the ladder does that.
+//! worked out over the same days; one they do not hold is given on the
+//! command line. With `--lend`, lending is worked out too, from the stored
+//! index of a lending market: what it paid alone, and what each line makes
+//! with its capital lent while no campaign is open (`select_lending`).
+//! Everything is read from the stored result tables, and nothing here
+//! decides anything: the ladder does that.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
@@ -19,6 +22,7 @@ use lpbot_data::day::Day;
 use lpbot_sim::tables::{read_table, table_path, Table};
 
 use crate::select_cmd::{cell_float, cell_text, floats, sweep_parts};
+use crate::select_lending::{lend_card, lend_text, LendArgs, LendCard, Span};
 
 /// One run with what the scorecard reads of it. Amounts are in the run's
 /// value token.
@@ -48,6 +52,51 @@ pub struct ScoreRun {
     /// Each campaign's result, with its `delta_hedge_pnl` where the run
     /// has the column.
     pub campaigns: Vec<(f64, Option<f64>)>,
+    /// The block of each point of `line`; 0 where the series has none.
+    pub blocks: Vec<u64>,
+    /// Each campaign's times, blocks and result, where its row has them.
+    pub spans: Vec<Span>,
+    pub gas_basis: GasBasis,
+}
+
+/// What a run was charged for gas, as its row of the runs table says:
+/// enough to charge something else, such as lending, the same way.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct GasBasis {
+    /// Each block's own price (`costs.gas: chain`), not one price.
+    pub from_chain: bool,
+    /// The one price, in gwei (`costs.gas_price_gwei`).
+    pub price_gwei: Option<f64>,
+    /// The priority fee in gwei when the config sets a number; `None` is
+    /// the median of recent blocks.
+    pub tip_gwei: Option<f64>,
+    /// Dollars one ETH is taken to be worth in a pool without WETH
+    /// (`costs.eth_price_usd`).
+    pub eth_price_usd: Option<f64>,
+    /// Dollars one value token was worth when the run started.
+    pub usd_per_value: Option<f64>,
+}
+
+/// The gas basis of a run, from its row of the runs table.
+fn gas_basis(runs: &Table) -> GasBasis {
+    let costs = stored_costs(runs);
+    let number = |key: &str| {
+        costs
+            .as_ref()
+            .and_then(|costs| costs.get(key))
+            .and_then(serde_yaml::Value::as_f64)
+            .filter(|value| value.is_finite() && *value >= 0.0)
+    };
+    GasBasis {
+        from_chain: cell_text(runs, "gas_prices").as_deref() == Some("chain"),
+        price_gwei: number("gas_price_gwei"),
+        tip_gwei: number("priority_fee_gwei"),
+        eth_price_usd: number("eth_price_usd"),
+        usd_per_value: cell_float(runs, "start_usd")
+            .zip(cell_float(runs, "start_capital"))
+            .filter(|(usd, capital)| usd.is_finite() && *capital > 0.0)
+            .map(|(usd, capital)| usd / capital),
+    }
 }
 
 /// The `costs` of a run's stored config, from its row of the runs table.
@@ -149,23 +198,57 @@ pub fn read_runs(
             }
             let run_id = text("run_id")?;
             let series = read_table(&table_path(folder, "series", &run_id))?;
-            let line: Vec<(u64, f64, f64)> = floats(&series, "time")
+            let series_blocks = floats(&series, "block");
+            let mut line: Vec<(u64, f64, f64)> = Vec::new();
+            let mut blocks: Vec<u64> = Vec::new();
+            for (row, ((time, equity), price)) in floats(&series, "time")
                 .into_iter()
                 .zip(floats(&series, "equity"))
                 .zip(floats(&series, "price"))
-                .filter_map(|((time, equity), price)| Some((time? as u64, equity?, price?)))
-                .collect();
+                .enumerate()
+            {
+                let (Some(time), Some(equity), Some(price)) = (time, equity, price) else {
+                    continue;
+                };
+                line.push((time as u64, equity, price));
+                blocks.push(
+                    series_blocks
+                        .get(row)
+                        .copied()
+                        .flatten()
+                        .map_or(0, |block| block as u64),
+                );
+            }
             let campaigns_path = table_path(folder, "campaigns", &run_id);
-            let campaigns = if campaigns_path.exists() {
+            let (campaigns, spans) = if campaigns_path.exists() {
                 let campaigns = read_table(&campaigns_path)?;
                 let hedges = floats(&campaigns, "delta_hedge_pnl");
-                floats(&campaigns, "result")
+                let results = floats(&campaigns, "result");
+                let column = |name: &str| floats(&campaigns, name);
+                let (opened, closed) = (column("opened_time"), column("closed_time"));
+                let (opened_block, closed_block) = (column("opened_block"), column("closed_block"));
+                let at = |column: &[Option<f64>], row: usize| {
+                    column.get(row).copied().flatten().map(|v| v as u64)
+                };
+                let spans = (0..results.len())
+                    .filter_map(|row| {
+                        Some(Span {
+                            opened: at(&opened, row)?,
+                            closed: at(&closed, row)?,
+                            opened_block: at(&opened_block, row)?,
+                            closed_block: at(&closed_block, row)?,
+                            result: results[row]?,
+                        })
+                    })
+                    .collect();
+                let campaigns = results
                     .into_iter()
                     .enumerate()
                     .filter_map(|(row, result)| Some((result?, hedges.get(row).copied().flatten())))
-                    .collect()
+                    .collect();
+                (campaigns, spans)
             } else {
-                Vec::new()
+                (Vec::new(), Vec::new())
             };
             runs.push(ScoreRun {
                 experiment,
@@ -181,8 +264,11 @@ pub fn read_runs(
                 fees: float("fees")?,
                 gas_paid: float("gas")?,
                 max_drawdown_pct: float("max_drawdown_pct")?,
+                gas_basis: gas_basis(&table),
                 line,
                 campaigns,
+                blocks,
+                spans,
                 run_id,
             });
         }
@@ -248,7 +334,7 @@ pub fn period_changes(line: &[(u64, f64)], splits: &[u64]) -> Vec<Option<f64>> {
 }
 
 /// The average of the values there are; `None` when there is none.
-fn mean(values: impl IntoIterator<Item = f64>) -> Option<f64> {
+pub(crate) fn mean(values: impl IntoIterator<Item = f64>) -> Option<f64> {
     let (sum, count) = values
         .into_iter()
         .fold((0.0, 0usize), |(sum, count), value| {
@@ -491,7 +577,7 @@ fn round_trip(units: [u64; 3]) -> u64 {
 /// the runs on the card do not all charge an action the same gas, and a
 /// run's gas also says its round trip: runs that pay differently for the
 /// same campaign are never one line.
-fn group_of(run: &ScoreRun, mixed: bool) -> (i64, String) {
+pub(crate) fn group_of(run: &ScoreRun, mixed: bool) -> (i64, String) {
     let capital = if run.capital_usd.is_finite() {
         run.capital_usd.round() as i64
     } else {
@@ -550,6 +636,18 @@ fn twin_lines(
         .collect()
 }
 
+/// What the runs and the twins charge to open, to close and for a swap:
+/// one entry when they all charge the same. With more than one, a line's
+/// gas also says its round trip (`group_of`).
+pub(crate) fn gas_unit_kinds(runs: &[ScoreRun], twins: &[ScoreRun]) -> Vec<Option<[u64; 3]>> {
+    runs.iter()
+        .chain(twins)
+        .map(|run| run.gas_units)
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect()
+}
+
 /// A family's scorecard, worked out.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Scorecard {
@@ -570,6 +668,9 @@ pub struct Scorecard {
     pub lines: Vec<ScoreLine>,
     pub benchmarks: Vec<Benchmark>,
     pub twins: Vec<TwinLine>,
+    /// The lines with their capital lent while no campaign is open, when
+    /// it was asked for (`--lend`).
+    pub lending: Option<LendCard>,
 }
 
 /// The scorecard of `runs`: one line for each capital and gas, in that
@@ -588,13 +689,7 @@ pub fn scorecard(
     splits.sort();
     splits.dedup();
     let cuts: Vec<u64> = splits.iter().map(|day| day.start()).collect();
-    let gas_units: Vec<Option<[u64; 3]>> = runs
-        .iter()
-        .chain(twins)
-        .map(|run| run.gas_units)
-        .collect::<BTreeSet<_>>()
-        .into_iter()
-        .collect();
+    let gas_units = gas_unit_kinds(runs, twins);
     let mixed = gas_units.len() > 1;
     let mut groups: BTreeMap<(i64, String), Vec<&ScoreRun>> = BTreeMap::new();
     for run in runs {
@@ -637,11 +732,12 @@ pub fn scorecard(
         benchmarks,
         splits,
         gas_units,
+        lending: None,
     }
 }
 
 /// What each period is called: its first day to its last.
-fn period_names(card: &Scorecard) -> Vec<String> {
+pub(crate) fn period_names(card: &Scorecard) -> Vec<String> {
     let mut starts = vec![card.from.clone()];
     starts.extend(card.splits.iter().map(Day::to_string));
     let mut ends: Vec<String> = card
@@ -675,7 +771,7 @@ fn tenth(value: f64) -> f64 {
 }
 
 /// A change in percent with its sign; zero has none.
-fn signed(value: f64) -> String {
+pub(crate) fn signed(value: f64) -> String {
     let value = tenth(value);
     if value == 0.0 {
         "0.0%".to_string()
@@ -685,16 +781,16 @@ fn signed(value: f64) -> String {
 }
 
 /// A share in percent, which has no sign to show.
-fn share(value: f64) -> String {
+pub(crate) fn share(value: f64) -> String {
     format!("{:.1}%", tenth(value))
 }
 
-fn signed_or_empty(value: Option<f64>) -> String {
+pub(crate) fn signed_or_empty(value: Option<f64>) -> String {
     value.map(signed).unwrap_or_default()
 }
 
 /// A whole number with its thousands apart: `1,660,000`.
-fn grouped(whole: u64) -> String {
+pub(crate) fn grouped(whole: u64) -> String {
     let digits = whole.to_string();
     let mut text = String::new();
     for (index, digit) in digits.chars().enumerate() {
@@ -706,7 +802,7 @@ fn grouped(whole: u64) -> String {
     text
 }
 
-fn dollars(capital: f64) -> String {
+pub(crate) fn dollars(capital: f64) -> String {
     if !capital.is_finite() {
         return "unknown".to_string();
     }
@@ -735,7 +831,7 @@ fn gas_units_text(units: &[Option<[u64; 3]>]) -> String {
 
 /// A table in Markdown, its columns padded so it also reads in a
 /// terminal. The first `left` columns are text; the rest are figures.
-fn markdown(header: &[String], rows: &[Vec<String>], left: usize) -> String {
+pub(crate) fn markdown(header: &[String], rows: &[Vec<String>], left: usize) -> String {
     let width = |column: usize| {
         rows.iter()
             .map(|row| row[column].chars().count())
@@ -886,6 +982,9 @@ pub fn scorecard_text(card: &Scorecard) -> String {
         })
         .collect();
     text.push_str(&markdown(&header, &rows, 1));
+    if let Some(lending) = &card.lending {
+        text.push_str(&lend_text(lending, &names, !card.splits.is_empty()));
+    }
     if !card.twins.is_empty() {
         let _ = writeln!(
             text,
@@ -943,6 +1042,8 @@ pub struct ScorecardArgs<'a> {
     /// What the names of the experiments of its random-entry twins start
     /// with.
     pub twins: &'a [String],
+    /// Count the capital as lent while no campaign is open, and how.
+    pub lend: Option<LendArgs<'a>>,
 }
 
 /// Reads the runs, works the scorecard out and returns its text.
@@ -976,13 +1077,24 @@ pub fn scorecard_report(args: &ScorecardArgs) -> Result<String> {
     } else {
         read_runs(args.results, args.twins, &[])?
     };
-    Ok(scorecard_text(&scorecard(
-        args.family,
-        &runs,
-        &twins,
-        &splits,
-        given,
-    )))
+    let mut card = scorecard(args.family, &runs, &twins, &splits, given);
+    if let Some(lend) = &args.lend {
+        let lending = lend_card(lend, &runs, &twins, &splits)?;
+        // Lending alone, before gas, with the other benchmarks; a figure
+        // given by hand under the same name stays beside it.
+        let at = card
+            .benchmarks
+            .iter()
+            .position(|benchmark| {
+                !benchmark.name.starts_with("Hold") && benchmark.name != "Half of each"
+            })
+            .unwrap_or(card.benchmarks.len());
+        for (offset, benchmark) in lending.benchmarks.iter().enumerate() {
+            card.benchmarks.insert(at + offset, benchmark.clone());
+        }
+        card.lending = Some(lending);
+    }
+    Ok(scorecard_text(&card))
 }
 
 #[cfg(test)]

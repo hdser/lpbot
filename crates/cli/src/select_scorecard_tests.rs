@@ -30,6 +30,14 @@ struct Run<'a> {
     campaigns: &'a [(f64, f64)],
     /// Leave `delta_hedge_pnl` out, as a run from before the column.
     without_hedge: bool,
+    /// The day each campaign opened and closed, after the window's
+    /// first. Empty writes no times or blocks, as a table without them.
+    spans: &'a [(u64, u64)],
+}
+
+/// The block the tables here give a day after the window's first.
+fn block_of(day: u64) -> u64 {
+    1_000_000 + 7_200 * day
 }
 
 fn run<'a>(id: &'a str) -> Run<'a> {
@@ -50,6 +58,7 @@ fn run<'a>(id: &'a str) -> Run<'a> {
         line: &[(0, 2_000.0, 0.0005), (30, 2_000.0, 0.0005)],
         campaigns: &[],
         without_hedge: false,
+        spans: &[],
     }
 }
 
@@ -110,6 +119,15 @@ fn store(results: &Path, run: &Run) {
                 ),
             ),
             (
+                "block".into(),
+                Column::Int(
+                    run.line
+                        .iter()
+                        .map(|point| Some(block_of(point.0) as i64))
+                        .collect(),
+                ),
+            ),
+            (
                 "equity".into(),
                 Column::Float(run.line.iter().map(|point| Some(point.1)).collect()),
             ),
@@ -132,6 +150,15 @@ fn store(results: &Path, run: &Run) {
             "delta_hedge_pnl".into(),
             Column::Float(run.campaigns.iter().map(|c| Some(c.1)).collect()),
         ));
+    }
+    if !run.spans.is_empty() {
+        let ints = |of: &dyn Fn(&(u64, u64)) -> u64| {
+            Column::Int(run.spans.iter().map(|span| Some(of(span) as i64)).collect())
+        };
+        columns.push(("opened_time".into(), ints(&|span| first_day() + span.0 * D)));
+        columns.push(("closed_time".into(), ints(&|span| first_day() + span.1 * D)));
+        columns.push(("opened_block".into(), ints(&|span| block_of(span.0))));
+        columns.push(("closed_block".into(), ints(&|span| block_of(span.1))));
     }
     let campaigns = Table {
         name: "campaigns".into(),
@@ -818,6 +845,7 @@ fn the_text_holds_the_lines_the_periods_and_the_benchmarks() {
         splits: &["2026-01-11".to_string()],
         benchmarks: &["Lending USDC=0.4,0.1,0.3".to_string()],
         twins: &[],
+        lend: None,
     })
     .unwrap();
     assert!(
@@ -878,6 +906,7 @@ fn the_text_holds_the_lines_the_periods_and_the_benchmarks() {
             splits,
             benchmarks,
             twins: &[],
+            lend: None,
         })
         .unwrap_err()
         .to_string()
@@ -955,6 +984,7 @@ fn twins_are_held_run_by_run_against_the_line_of_their_capital_and_gas() {
         splits: &[],
         benchmarks: &[],
         twins: &["scoretwin-".to_string()],
+        lend: None,
     })
     .unwrap();
     assert!(
@@ -989,7 +1019,364 @@ fn twins_are_held_run_by_run_against_the_line_of_their_capital_and_gas() {
         splits: &[],
         benchmarks: &[],
         twins: &[],
+        lend: None,
     })
     .unwrap();
     assert!(!text.contains("random-entry twins"), "{text}");
+}
+
+// Lending the idle capital (`--lend`).
+
+use lpbot_data::gas::{BlockFees, GasStore, CHUNK};
+use lpbot_data::lending::{LendingIndex, LendingStore, Sample, RAY};
+
+use crate::select_lending::{lend_card, LendArgs, LendRules};
+
+/// Stores an index of `token` on `venue` under `data` that is 1.00 ten
+/// days before the runs' first day and 0.001 more each day, for `days`
+/// days after the first.
+fn store_index(data: &Path, venue: &str, token: &str, days: u64) {
+    let samples = (0..=(days + 10) / 10)
+        .map(|n| Sample {
+            block: block_of(0) - 72_000 + 72_000 * n,
+            time: first_day() - 10 * D + n * 10 * D,
+            index: RAY + u128::from(n) * (RAY / 100),
+        })
+        .collect();
+    LendingStore::new(data)
+        .write(
+            "ethereum",
+            venue,
+            token,
+            &LendingIndex::new(samples).unwrap(),
+        )
+        .unwrap();
+}
+
+/// Lending as the tests here ask for it: 200,000 gas to supply, 300,000
+/// to withdraw, supplied as soon as the capital is idle.
+fn lend<'a>(venue: &'a str, data: &'a Path) -> LendArgs<'a> {
+    LendArgs {
+        venue,
+        chain: "ethereum",
+        data_dir: data,
+        rules: LendRules {
+            supply_units: 200_000,
+            withdraw_units: 300_000,
+            after: 0,
+        },
+    }
+}
+
+/// A run of 2,000 USDC at 10 gwei that was in a pool from day 10 to day
+/// 20 and made 20 there. A USDC is 0.0005 ETH, so 200,000 gas is 4 USDC
+/// and 300,000 is 6.
+fn one_campaign<'a>(id: &'a str) -> Run<'a> {
+    Run {
+        result_pct: 1.0,
+        gas_prices: Some(10.0),
+        line: &[
+            (0, 2_000.0, 0.0005),
+            (10, 2_000.0, 0.0005),
+            (20, 2_020.0, 0.0005),
+            (30, 2_020.0, 0.0005),
+        ],
+        campaigns: &[(20.0, 0.0)],
+        spans: &[(10, 20)],
+        ..run(id)
+    }
+}
+
+#[test]
+fn the_idle_capital_is_lent_on_the_stored_index() {
+    let (results, data) = (temp("lend"), temp("lend-data"));
+    store(&results, &one_campaign("a"));
+    store_index(&data, "aave_v3", "USDC", 30);
+    let runs = read_runs(std::slice::from_ref(&results), &[], &[]).unwrap();
+    assert_eq!(runs[0].spans.len(), 1);
+    assert_eq!(runs[0].blocks, [0, 10, 20, 30].map(block_of));
+    let card = lend_card(&lend("aave_v3", &data), &runs, &[], &[day("2026-01-11")]).unwrap();
+
+    assert_eq!(card.venue, "Aave v3");
+    assert_eq!(card.lines.len(), 1);
+    let line = &card.lines[0];
+    assert_eq!((line.capital_usd, line.gas.as_str()), (2_000.0, "10 gwei"));
+    assert_eq!((line.runs, line.ahead), (1, 0));
+    assert!(near(line.result, 1.0));
+    // Lent for the 20 days it was in no campaign, of 30.
+    assert!(near(line.lent, 100.0 * 20.0 / 30.0));
+    // The index is 1.01 on the first day and 0.01 more every ten days.
+    // 1,996 are lent for the first ten: 19.76. After the campaign 2,020,
+    // what lending made, less its three transactions: 2,025.76 for ten
+    // days, 19.67.
+    let first = 1_996.0 * (1.02 / 1.01 - 1.0);
+    let second = (2_020.0 + first - 14.0) * (1.04 / 1.03 - 1.0);
+    assert!(
+        near(line.interest, (first + second) / 20.0),
+        "{}",
+        line.interest
+    );
+    assert!(near(line.gas_cost, 14.0 / 20.0));
+    assert!(near(
+        line.with_lending,
+        1.0 + (first + second - 14.0) / 20.0
+    ));
+    // Lending alone pays one supply and is lent all 30 days.
+    assert!(near(line.alone, 1_996.0 * (1.04 / 1.01) / 20.0 - 100.0));
+    // By period, cut on day 10: the line with what lending added.
+    let at_cut = 2_000.0 + first - 10.0;
+    assert!(near(line.periods[0].unwrap(), at_cut / 20.0 - 100.0));
+    let at_end = 2_020.0 + first + second - 14.0;
+    assert!(near(
+        line.periods[1].unwrap(),
+        100.0 * (at_end / at_cut - 1.0)
+    ));
+    assert!(near(
+        line.alone_periods[0].unwrap(),
+        1_996.0 * (1.02 / 1.01) / 20.0 - 100.0
+    ));
+    assert!(near(
+        line.alone_periods[1].unwrap(),
+        100.0 * (1.04 / 1.02 - 1.0)
+    ));
+    // What the market paid, before gas.
+    assert_eq!(card.benchmarks.len(), 1);
+    assert_eq!(card.benchmarks[0].name, "Lending USDC on Aave v3");
+    assert!(near(
+        card.benchmarks[0].whole.unwrap(),
+        100.0 * (1.04 / 1.01 - 1.0)
+    ));
+    assert!(near(
+        card.benchmarks[0].periods[1].unwrap(),
+        100.0 * (1.04 / 1.02 - 1.0)
+    ));
+}
+
+#[test]
+fn the_report_has_the_lending_section_only_when_asked() {
+    let (results, data) = (temp("lend-text"), temp("lend-text-data"));
+    store(&results, &one_campaign("a"));
+    store_index(&data, "aave_v3", "USDC", 30);
+    let report = |lend: Option<LendArgs>| {
+        scorecard_report(&ScorecardArgs {
+            family: "R1",
+            results: std::slice::from_ref(&results),
+            experiments: &[],
+            settings: &[],
+            splits: &["2026-01-11".to_string()],
+            benchmarks: &["Lending USDC=0.4,0.1,0.3".to_string()],
+            twins: &[],
+            lend,
+        })
+        .unwrap()
+    };
+    let plain = report(None);
+    assert!(!plain.contains("With the capital lent"), "{plain}");
+    assert!(!plain.contains("on Aave v3"), "{plain}");
+
+    let text = report(Some(lend("aave_v3", &data)));
+    assert!(
+        text.contains(
+            "With the capital lent on Aave v3 while no campaign is open: supplied as soon as a \
+             campaign closes and withdrawn for the next entry, charged 200,000 gas to supply and \
+             300,000 to withdraw"
+        ),
+        "{text}"
+    );
+    assert!(
+        text.contains(
+            "| $2,000  | 10 gwei |    1 |  +1.0% | 66.7% |     2.0% |          0.7% |        +2.3% |         \
+             +2.8% | 0 of 1 |"
+        ),
+        "{text}"
+    );
+    assert!(
+        text.contains("| $2,000  | 10 gwei | With lending  |                    +0.5% |"),
+        "{text}"
+    );
+    assert!(
+        text.contains("| $2,000  | 10 gwei | Lending alone |                    +0.8% |"),
+        "{text}"
+    );
+    // The market's own figure stands with the benchmarks, beside one
+    // given by hand.
+    assert!(text.contains("| Lending USDC on Aave v3"), "{text}");
+    assert!(text.contains("| Lending USDC  "), "{text}");
+    let market = text.find("| Lending USDC on Aave v3").unwrap();
+    assert!(text[market..].contains("+3.0% |"), "{text}");
+    assert!(market < text.find("With the capital lent").unwrap());
+
+    // With a wait, the text says it.
+    let waiting = report(Some(LendArgs {
+        rules: LendRules {
+            supply_units: 460_000,
+            withdraw_units: 380_000,
+            after: 3_600,
+        },
+        ..lend("aave_v3", &data)
+    }));
+    assert!(
+        waiting.contains("supplied once it has been idle for 1h and withdrawn"),
+        "{waiting}"
+    );
+}
+
+#[test]
+fn runs_charged_each_blocks_gas_pay_lending_at_those_blocks() {
+    let (results, data) = (temp("lend-chain"), temp("lend-chain-data"));
+    store(
+        &results,
+        &Run {
+            gas_prices: None,
+            ..one_campaign("a")
+        },
+    );
+    store_index(&data, "aave_v3", "USDC", 30);
+    let runs = read_runs(std::slice::from_ref(&results), &[], &[]).unwrap();
+    assert!(runs[0].gas_basis.from_chain);
+
+    // Without the blocks' prices it says what to run.
+    let error = lend_card(&lend("aave_v3", &data), &runs, &[], &[])
+        .unwrap_err()
+        .to_string();
+    assert!(
+        error.contains("lpbot gas-history --from 2026-01-01"),
+        "{error}"
+    );
+    assert!(error.contains("--data-dir"), "{error}");
+
+    // 20 gwei with a tip of 5 up to the day the campaign opens, and 40
+    // with a tip of 10 from then on.
+    let (first, opened, last) = (block_of(0), block_of(10), block_of(30));
+    let gwei = |n: u64| n * 1_000_000_000;
+    let store = GasStore::new(&data);
+    for chunk in (first..=last).step_by(CHUNK as usize).take(2) {
+        let blocks = (chunk..(chunk + CHUNK).min(last + 1)).map(|block| block < opened);
+        let fees = BlockFees::new(
+            chunk,
+            blocks
+                .clone()
+                .map(|early| gwei(if early { 20 } else { 40 }))
+                .collect(),
+            blocks
+                .map(|early| gwei(if early { 5 } else { 10 }))
+                .collect(),
+        )
+        .unwrap();
+        store.write_chunk("ethereum", &fees).unwrap();
+    }
+    // Stored up to block 1,199,999: the run's last blocks are not, and
+    // nothing is paid for in them.
+    assert!(GasStore::new(&data)
+        .read("ethereum", first, last)
+        .unwrap()
+        .is_none());
+    let card = lend_card(&lend("aave_v3", &data), &runs, &[], &[]).unwrap();
+    let line = &card.lines[0];
+    assert_eq!(line.gas, "as paid");
+    // A supply in the first block at 25 gwei is 10 USDC. The withdrawal
+    // is in the block the campaign opens in: the base fee is 40 there,
+    // and the tip the median of the last 20 blocks, still 5: 27 USDC. The
+    // supply after the campaign pays 50 gwei: 20 USDC.
+    assert!(
+        near(line.gas_cost, (10.0 + 27.0 + 20.0) / 20.0),
+        "{}",
+        line.gas_cost
+    );
+    assert!(near(line.alone, 1_990.0 * (1.04 / 1.01) / 20.0 - 100.0));
+}
+
+#[test]
+fn lending_refuses_with_what_to_do_when_it_cannot_be_counted() {
+    let (results, data) = (temp("lend-refuse"), temp("lend-refuse-data"));
+    store(&results, &one_campaign("a"));
+    let runs = read_runs(std::slice::from_ref(&results), &[], &[]).unwrap();
+    let refusal = |venue: &str, runs: &[ScoreRun]| {
+        lend_card(&lend(venue, &data), runs, &[], &[])
+            .unwrap_err()
+            .to_string()
+    };
+
+    // A market the chain does not have.
+    let error = refusal("compound", &runs);
+    assert!(
+        error.contains("aave_v3") && error.contains("aave_v2"),
+        "{error}"
+    );
+    // No index stored.
+    let error = refusal("aave_v3", &runs);
+    assert!(
+        error.contains("no index of USDC on aave_v3 is stored")
+            && error.contains("lpbot lending-history --venue aave_v3 --from 2026-01-01"),
+        "{error}"
+    );
+    // An index that ends before the run does.
+    store_index(&data, "aave_v3", "USDC", 20);
+    let error = refusal("aave_v3", &runs);
+    assert!(
+        error.contains("is stored for 2025-12-22 to 2026-01-21")
+            && error.contains("runs from 2026-01-01 to 2026-01-31")
+            && error.contains("lpbot lending-history --venue aave_v3"),
+        "{error}"
+    );
+    store_index(&data, "aave_v3", "USDC", 30);
+    assert!(lend_card(&lend("aave_v3", &data), &runs, &[], &[]).is_ok());
+
+    // A campaigns table without times and blocks.
+    let old = temp("lend-refuse-old");
+    store(
+        &old,
+        &Run {
+            spans: &[],
+            ..one_campaign("b")
+        },
+    );
+    let old_runs = read_runs(std::slice::from_ref(&old), &[], &[]).unwrap();
+    let error = refusal("aave_v3", &old_runs);
+    assert!(
+        error.contains("has 1 campaign(s) and the times and blocks of 0"),
+        "{error}"
+    );
+
+    // A pool without WETH and no price of ETH in the stored config.
+    let stable = temp("lend-refuse-stable");
+    store(
+        &stable,
+        &Run {
+            pool: "USDC/USDT 0.01",
+            ..one_campaign("c")
+        },
+    );
+    let stable_runs = read_runs(std::slice::from_ref(&stable), &[], &[]).unwrap();
+    let error = refusal("aave_v3", &stable_runs);
+    assert!(error.contains("costs.eth_price_usd"), "{error}");
+}
+
+#[test]
+fn a_run_in_weth_lends_weth_and_pays_gas_in_it() {
+    let (results, data) = (temp("lend-weth"), temp("lend-weth-data"));
+    store(
+        &results,
+        &Run {
+            value: "WETH",
+            capital_usd: 2_000.0,
+            start_capital: 1.0,
+            result_pct: 0.0,
+            gas_prices: Some(10.0),
+            line: &[(0, 1.0, 2_000.0), (30, 1.0, 2_000.0)],
+            ..run("w")
+        },
+    );
+    store_index(&data, "aave_v2", "WETH", 30);
+    let runs = read_runs(std::slice::from_ref(&results), &[], &[]).unwrap();
+    let card = lend_card(&lend("aave_v2", &data), &runs, &[], &[]).unwrap();
+    assert_eq!(card.venue, "Aave v2");
+    assert_eq!(card.benchmarks[0].name, "Lending WETH on Aave v2");
+    let line = &card.lines[0];
+    // One supply of 200,000 gas at 10 gwei: 0.002 ETH of 1.
+    assert!(near(line.gas_cost, 0.2));
+    assert!(near(line.lent, 100.0));
+    assert!(near(line.interest, 100.0 * 0.998 * (1.04 / 1.01 - 1.0)));
+    assert!(near(line.with_lending, line.alone), "it is lending alone");
+    assert_eq!(line.ahead, 0, "and so not ahead of it");
 }

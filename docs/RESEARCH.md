@@ -2,6 +2,87 @@
 
 What backtests on real history have shown, newest first. Each entry names the experiment files, so every figure can be rerun: `cargo run --release -p lpbot -- run <file>`, then `lpbot load-results` to see the runs in Grafana. All results here are in-sample unless an entry says otherwise.
 
+## 16 December 2026: the idle capital lent, counted by the scorecard
+
+**The question.** The count of 14 December was made by hand: lending's rate spread evenly over three periods and added, and lending's own gas guessed at half each campaign's. The owner asked for it built. With the market's index day by day and lending charged its own gas, what does a rule make with its capital lent while no campaign is open, in sample and on 2021 to 2023?
+
+**What was built.** `lpbot lending-history` stores what Aave paid, and `lpbot select scorecard --lend <market>` counts a card's runs with their idle capital lent (`docs/DESIGN.md`, "Lending the idle capital, counted"). No run was made or changed, and no setting of a rule was touched: the count reads the stored campaigns. The capital is supplied an hour after a campaign closes and withdrawn in the block the next opens; what lending made is lent again and stays out of the campaigns; lending pays a supply and a withdrawal each time, priced as the run prices its own gas.
+
+**How it was run.**
+
+- **The index.** Aave's own figure for what one unit supplied has become (`getReserveNormalizedIncome`), read from the node's archive after one block in every 7,200: Aave v3 from its start to 16 December 2026 (USDC and WETH from 28 January 2023, 1,409 samples; USDT from 14 February 2023) and Aave v2 from 1 August 2021 (1,904 samples a token). On Aave v3, USDC grew 19.73% (4.75% a year), USDT 18.59% (4.54%), WETH 7.46% (1.87%) and WBTC 0.34%. On Aave v2 since August 2021, USDC 15.77% (2.76% a year), USDT 17.87% (3.11%), WETH 3.33% and WBTC 0.37%.
+- **It agrees with the figures read by hand.** Over the in-sample runs' days: +19.2% on USDC (+12.4%, +1.3%, +4.7% by period), the figures of 8 December to the tenth, and +17.7% on USDT (+11.4%, +1.3%, +4.2%). Over 10 November 2021 to 28 March 2023 on Aave v2: +2.2% on USDC (+1.4% to 30 June 2022, +0.8% after) and +3.8% on USDT (+1.7%, +2.0%), against +2.3% and +3.8% by hand.
+- **Lending's gas, measured as far as it can be without a Safe.** The first sixty direct calls of each kind on Aave v3 from 13 December 2026: a supply of USDC used 160,953 gas at the median and 173,826 at the 90th percentile (USDT 158,272 and 173,793), a withdrawal 169,505 and 184,193 (USDT 173,296 and 190,040). An approval of USDC sent directly costs 55,570 and cost 102,572 through the Safe on 9 December; the Safe's other approval cost 113,434. From those the count charges 350,000 for a supply (the approval at 110,000, the supply at 175,000, and 65,000 for the Safe and its roles module) and 250,000 for a withdrawal (185,000 and 65,000). They are estimates: no supply has gone through the Safe on a fork. `--lend-gas` sets others.
+- **The runs.** In sample, the forward case of 9 December (`r1stopsafe-*-chain-fill1`, `r18stopsafe-*-chain-fill1`: the Safe's gas at each block's price, the files' entries, fills a block late), April 2023 to November 2026, on Aave v3. Out of sample, the registered runs of 15 December (`oos21-*-today` and `oos21-*-paid`), 10 November 2021 to 28 March 2023, on Aave v2, the market that was there. That window is spent: this is reported and decides nothing.
+- **What the first fetch did to the node.** Reading four years of one token at full speed, fifty calls a request, took the machine's load from 1.1 to 4.3 for its 22 seconds, the level at which the Codex runner puts a look off (06:33 UTC; its journal shows none put off in those minutes). The command now asks ten blocks a request with a pause after each: 97 seconds a token, and the load did not move.
+
+**In sample, April 2023 to November 2026** (percent of the starting capital; ahead is runs that made more with lending than lending alone):
+
+| Family, capital, stop | Runs | Campaigns alone | Lent | Interest | Lending's gas | With lending | Lending alone | Ahead | By hand, 14 December |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| R1, $2,000, no stop | 16 | +14.9% | 93.3% | 17.7% | 2.5% | +30.1% | +17.6% | 16 | +29.1% |
+| R1, $2,000, 5% stop | 16 | +5.6% | 93.6% | 17.3% | 3.0% | +20.0% | +17.6% | 12 | +19.3% |
+| R1, $6,000, no stop | 16 | +15.2% | 91.1% | 16.9% | 2.8% | +29.4% | +18.2% | 14 | +28.2% |
+| R1, $6,000, 5% stop | 16 | +3.3% | 91.5% | 16.3% | 3.3% | +16.3% | +18.2% | 8 | +15.7% |
+| R18, $2,000, no stop | 8 | +18.5% | 81.4% | 15.4% | 6.7% | +27.2% | +17.6% | 4 | +25.6% |
+| R18, $2,000, 6% stop | 8 | +9.4% | 83.4% | 15.4% | 7.8% | +17.0% | +17.6% | 4 | +15.5% |
+| R18, $6,000, no stop | 8 | +18.1% | 80.9% | 15.0% | 4.9% | +28.2% | +18.2% | 5 | +26.4% |
+| R18, $6,000, 6% stop | 8 | +25.6% | 80.3% | 15.6% | 5.9% | +35.3% | +18.2% | 6 | +32.5% |
+
+With lending, by period (lending alone made +11.1%, +1.3% and +4.5% at $2,000, and +11.7%, +1.3% and +4.5% at $6,000):
+
+| Family, capital, stop | April 2023 to April 2025 | May to August 2025 | September 2025 to November 2026 |
+| --- | ---: | ---: | ---: |
+| R1, $2,000, no stop | +16.4% | +3.2% | +7.9% |
+| R1, $2,000, 5% stop | +10.5% | +1.0% | +7.4% |
+| R1, $6,000, no stop | +12.3% | +5.3% | +9.0% |
+| R1, $6,000, 5% stop | +3.4% | +3.1% | +9.4% |
+| R18, $2,000, no stop | −3.4% | +7.4% | +20.7% |
+| R18, $2,000, 6% stop | −2.3% | +7.5% | +9.6% |
+| R18, $6,000, no stop | −8.3% | +10.0% | +24.6% |
+| R18, $6,000, 6% stop | +6.1% | +11.3% | +13.6% |
+
+**November 2021 to March 2023, deciding nothing.** Lending alone is before any withdrawal, as the runs with lending are.
+
+| Family, capital, stop | Gas | Runs | Campaigns alone | Lent | Interest | Lending's gas | With lending | Lending alone | Ahead |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| R1, $2,000, 5% stop | 0.9 gwei | 16 | +0.8% | 78.5% | 2.5% | 0.8% | +2.5% | +3.0% | 8 |
+| R1, $2,000, no stop | 0.9 gwei | 16 | +2.0% | 78.0% | 2.6% | 0.7% | +3.8% | +3.0% | 11 |
+| R1, $6,000, 5% stop | 0.9 gwei | 16 | +1.9% | 78.5% | 2.5% | 0.3% | +4.2% | +3.0% | 8 |
+| R1, $6,000, no stop | 0.9 gwei | 16 | +3.1% | 78.0% | 2.6% | 0.2% | +5.4% | +3.0% | 11 |
+| R18, $2,000, 6% stop | 0.9 gwei | 8 | −15.5% | 57.6% | 1.6% | 1.9% | −15.9% | +3.0% | 0 |
+| R18, $2,000, no stop | 0.9 gwei | 8 | −13.0% | 55.1% | 1.6% | 1.5% | −12.9% | +3.0% | 2 |
+| R18, $6,000, 6% stop | 0.9 gwei | 8 | −13.0% | 57.6% | 1.6% | 0.6% | −12.0% | +3.0% | 0 |
+| R18, $6,000, no stop | 0.9 gwei | 8 | −11.9% | 55.1% | 1.6% | 0.5% | −10.8% | +3.0% | 3 |
+| R19, $10,000, 5% stop | 0.9 gwei | 28 | −6.0% | 86.0% | 2.4% | 0.3% | −3.8% | +3.0% | 5 |
+| R19, $10,000, no stop | 0.9 gwei | 28 | −2.4% | 89.6% | 2.6% | 0.2% | 0.0% | +3.0% | 15 |
+| R1, $2,000, 5% stop | as paid | 16 | −12.1% | 93.7% | 2.3% | 16.4% | −26.1% | −9.8% | 1 |
+| R1, $2,000, no stop | as paid | 16 | −4.9% | 92.5% | 2.4% | 16.2% | −18.7% | −9.8% | 4 |
+| R1, $6,000, 5% stop | as paid | 16 | −17.5% | 88.7% | 2.4% | 9.5% | −24.6% | −1.3% | 2 |
+| R1, $6,000, no stop | as paid | 16 | −3.0% | 87.0% | 2.6% | 7.9% | −8.3% | −1.3% | 6 |
+| R18, $2,000, 6% stop | as paid | 8 | −18.4% | 84.2% | 2.1% | 21.0% | −37.3% | −9.0% | 0 |
+| R18, $2,000, no stop | as paid | 8 | −7.2% | 82.0% | 2.2% | 19.8% | −24.8% | −9.0% | 0 |
+| R18, $6,000, 6% stop | as paid | 8 | −19.2% | 72.6% | 2.0% | 12.7% | −29.9% | −1.0% | 0 |
+| R18, $6,000, no stop | as paid | 8 | +3.1% | 71.9% | 2.2% | 10.2% | −4.9% | −1.0% | 4 |
+| R19, $10,000, 5% stop | as paid | 28 | −14.8% | 92.2% | 2.5% | 7.7% | −20.0% | +0.6% | 0 |
+| R19, $10,000, no stop | as paid | 28 | −7.3% | 90.7% | 2.5% | 8.3% | −13.0% | +0.6% | 2 |
+
+**What it says.**
+
+- **The count by hand holds.** Built, the figures in sample are 0.6 to 2.8 points above it, since the gas measured is less than the guess and interest compounds. The dip buyer without its stop made +30.1% and +29.4% against +17.6% and +18.2% for lending alone; with its 5% stop +20.0% at $2,000 (12 of 16 runs ahead) and +16.3% at $6,000 (8 of 16), which is behind. Band farming is ahead on average in three of four cases and in only 4 to 6 of its 8 runs, and behind lending alone for the first 25 months in every case.
+- **Lending is most of what the combination earns.** Interest is 15 to 18 points of the 16 to 35. The campaigns add to it or take from it, and the stop still decides which for the dip buyer (decision 10).
+- **Lending's own gas is not small at these sizes.** Over the 44 months it took 2.5% to 3.3% of the capital for the dip buyer and 4.9% to 7.8% for band farming. At the gas of direct calls (175,000 and 185,000) the dip buyer with its stop makes +21.3% at $2,000 and +17.8% at $6,000; at 500,000 and 400,000, +18.4% and +14.6%. Band farming at $2,000 with its stop goes from +20.6% to +13.1% across the same range, on either side of lending alone: for it the answer hangs on a figure not yet measured through the Safe.
+- **How long the capital waits before it is supplied hardly matters.** At once, after an hour, a day or a week: within a point for both families with their stops. For the dip buyer at $2,000 the days lent fall from 94% to 88% with a week's wait, and the gas saved pays for the interest lost.
+- **On 2021 to 2023 at today's gas the dip buyer with lending is level with lending alone:** +2.5% with its stop and +3.8% without at $2,000, +4.2% and +5.4% at $6,000, against +3.0%, with 8 and 11 of 16 runs ahead. Behind in the first half (+0.2% against +1.5% with the stop at $2,000) and ahead in the second (+2.2% against +1.4%). Band farming and the regime family stay far behind lending alone with it: no run of band farming with its stop ahead, and 5 of 28 for the regime family.
+- **At the gas of the time, lending at these sizes lost money by itself.** One supply through the Safe on 10 November 2021 cost about 12% of $2,000, 4% of $6,000 and over 2% of $10,000, to earn 3% over the 17 months: lending alone ends at −9.8%, −1.3% and +0.6%. Lending's gas was 8 to 21 points on every line and made each of them worse. The count supplies whatever gas costs. A lender that waits, as the gas multiple makes an entry wait, is not built; at today's gas it would change nothing (at ETH at $1,690 a supply and a withdrawal cost $0.15 at 0.15 gwei and $0.91 at 0.9 gwei).
+
+**What it cannot say.**
+
+- It is in sample for 2023 to 2026, twice over as on 14 December, and the 2021 to 2023 window is spent. No setting of a rule was chosen here. The count's own two settings are the hour's wait, fixed before any card was read, and lending's gas, set from the measurement after one card at a first guess of 460,000 and 380,000 had been read (the dip buyer in sample with its stop: +18.7% and +15.0%).
+- Lending's gas through the Safe is put together from parts, not measured. A withdrawal is one more transaction before an entry, and the count takes it as done in the entry's block.
+- The market is taken to pay out every withdrawal at once and its risk is not priced.
+- No paper run is counted yet: their tables are on the node, which runs this once it is rebuilt from `main` and the index is stored there (`make lending-history FROM=<day>`). The nightly job then writes `data/selection/lending.md`.
+
 ## 15 December 2026: the forward rules on a window no run had read, November 2021 to March 2023
 
 **The question.** Every result so far was read on April 2023 to November 2026, the months that chose the rules. Do the three forward families hold on history they were not chosen on, in the market they are built worst for? The test was written down and committed before the history was on the laptop (`docs/PIPELINE.md`, "A window no run has read", 14 December 2026): what is scored, what counts as holding and failing, and what follows.
@@ -81,7 +162,7 @@ Five of R19's 28 runs ended at their 20% loss limit.
 - Band farming and the regime family are proposed for dropping from the forward track (decision 2). Neither is rescued by a setting found on this window. **The owner kept both forward on 15 December 2026:** their paper runs go on, and their cards say they failed this test.
 - No setting was chosen on this window. A setting changed after reading it, or a new family screened on it, is in sample again.
 
-**What it cannot say.** One path. The fees of 2021 and 2022 came from a market with gas at 15 to 100 gwei on a quarter's average (44 over the window) and other providers in the ranges; the run at today's gas prices a market that did not exist. Lending's gas in the idle-dollars count is a guess (half each campaign's gas). The runs at each block's gas score twelve months of the seventeen for the dip buyer, the ones in which the gas multiple let an entry in.
+**What it cannot say.** One path. The fees of 2021 and 2022 came from a market with gas at 15 to 100 gwei on a quarter's average (44 over the window) and other providers in the ranges; the run at today's gas prices a market that did not exist. Lending's gas in the idle-dollars count is a guess (half each campaign's gas). It is counted with its own gas in the entry of 16 December, above. The runs at each block's gas score twelve months of the seventeen for the dip buyer, the ones in which the gas multiple let an entry in.
 
 ## 14 December 2026: lending the dollars while no campaign is open
 

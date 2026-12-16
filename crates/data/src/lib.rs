@@ -8,6 +8,7 @@ pub mod day;
 pub mod fee_check;
 pub mod gas;
 pub mod lake;
+pub mod lending;
 pub mod live;
 pub mod lp_history;
 pub mod manager;
