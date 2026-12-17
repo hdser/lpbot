@@ -34,6 +34,7 @@ Backtests, and the pools followed live. The bot reads pools from a node, replays
 | Simulated pool history to try everything without a node (`lpbot demo-data`) | |
 | Replay engine: virtual position, exact fees, gas and swap costs, action latency, loss limit, decided and counted block by block | |
 | `lpbot gas-history`: each block's base fee and priority fee from the node; backtests charge every action the gas of its block | |
+| `lpbot lending-history`: what Aave v3 and v2 paid on each token, one sample a day from the node; `lpbot select scorecard --lend` counts a run's capital as lent while no campaign is open, with lending's own gas, for backtests and paper runs | Lending for real: the roles policy, the executor and the engine (the owner's decision 8) |
 | `lpbot run`: backtests of the zone round trip, written as the six result tables, with results in the value token and in dollars | |
 | Runs counted in either token of any pool, WBTC/WETH included: capital in dollars or in the value token (`run.capital`), dollar figures from the value token's dollar pool where the pool has none | |
 | Swaps through whichever stored pool of the pair gives most (`costs.swap_route: best`), in backtests | Routed swaps in paper and live runs |

@@ -28,6 +28,7 @@ mod explain_cmd;
 mod fees_cmd;
 mod gas_history_cmd;
 mod gates_cmd;
+mod lending_history_cmd;
 mod live_cmd;
 mod load_cmd;
 mod load_looks_cmd;
@@ -39,6 +40,7 @@ mod rank_cmd;
 mod run_cmd;
 mod select_cmd;
 mod select_family;
+mod select_lending;
 mod select_ops;
 mod select_scorecard;
 mod supervisor_list;
@@ -141,6 +143,11 @@ enum Command {
     /// fee history, so backtests charge gas at the price of the block an
     /// action lands in.
     GasHistory(GasHistoryArgs),
+    /// Store what a lending market paid on each token of the universe: its
+    /// supply index about once a day, read from the node. `lpbot select
+    /// scorecard --lend` counts with it what lending a run's idle capital
+    /// would have added. No run reads it.
+    LendingHistory(LendingHistoryArgs),
     /// Decide a run look by look, as a person or a session would: `next`
     /// shows the pool at the first look without a decision, `decide`
     /// writes one. The experiment's strategy names the decisions file
@@ -299,6 +306,28 @@ struct ScorecardArgs {
     /// with this. Repeat for several.
     #[arg(long = "twins")]
     twins: Vec<String>,
+    /// Count the capital as lent on this market while no campaign is
+    /// open: aave_v3, or aave_v2 for the years before it. The runs are
+    /// not changed. Needs the market's index stored (`lpbot
+    /// lending-history`).
+    #[arg(long)]
+    lend: Option<String>,
+    /// Gas lending is charged to supply and to withdraw, as
+    /// <supply>,<withdraw>. Defaults to 350000,250000: an estimate of
+    /// what they cost through the Safe, not a measurement.
+    #[arg(long)]
+    lend_gas: Option<String>,
+    /// How long the capital is idle before it is supplied, such as 1h,
+    /// or 0s for at once.
+    #[arg(long, default_value = select_lending::LEND_AFTER)]
+    lend_after: String,
+    /// The chain the runs trade, for --lend.
+    #[arg(long, default_value = "ethereum")]
+    chain: String,
+    /// Data folder with the lending index and the gas prices, for --lend.
+    /// Defaults to LPBOT_DATA_DIR, then data/lake.
+    #[arg(long)]
+    data_dir: Option<PathBuf>,
 }
 
 #[derive(Args)]
@@ -879,6 +908,31 @@ struct GasHistoryArgs {
     /// Requests sent at the same time.
     #[arg(long, default_value_t = 2)]
     threads: usize,
+}
+
+#[derive(Args)]
+struct LendingHistoryArgs {
+    #[command(flatten)]
+    chain: ChainArgs,
+    /// The lending market: aave_v3, or aave_v2 for the years before it.
+    #[arg(long, default_value = "aave_v3")]
+    venue: String,
+    /// First day to store, as YYYY-MM-DD, for a token with nothing stored.
+    /// A token with samples stored carries on after its newest.
+    #[arg(long)]
+    from: Option<String>,
+    /// Only these tokens of the chain's list. Repeat for several. Without
+    /// it, every token the chain lists.
+    #[arg(long = "token")]
+    tokens: Vec<String>,
+    /// Milliseconds to wait after each request of ten blocks, so a first
+    /// fetch of years does not load the node's machine. A daily fetch
+    /// makes one request a token.
+    #[arg(long, default_value_t = lending_history_cmd::PAUSE_MS)]
+    pause_ms: u64,
+    /// Data folder. Defaults to LPBOT_DATA_DIR, then data/lake.
+    #[arg(long)]
+    data_dir: Option<PathBuf>,
 }
 
 #[derive(Args)]
@@ -2062,6 +2116,100 @@ fn real_main() -> Result<()> {
             );
             Ok(())
         }
+        Command::LendingHistory(args) => {
+            let chain = chain_cmd::connect(
+                &args.chain.config,
+                &args.chain.chain,
+                args.chain.rpc.as_deref(),
+            )?;
+            let venue = lpbot_data::lending::venue(&args.chain.chain, &args.venue)?;
+            let root = backfill_cmd::data_dir(args.data_dir.as_deref());
+            let store = lpbot_data::lending::LendingStore::new(&root);
+            let tokens: Vec<(String, alloy_primitives::Address)> = if args.tokens.is_empty() {
+                let all: Vec<(String, alloy_primitives::Address)> = chain
+                    .tokens
+                    .iter()
+                    .map(|(symbol, (address, _))| (symbol.clone(), *address))
+                    .collect();
+                // With a first day, every token of the universe; without
+                // one, those already stored, which is all it can carry on.
+                if args.from.is_some() {
+                    all
+                } else {
+                    lending_history_cmd::stored_tokens(&store, &args.chain.chain, &venue, &all)?
+                }
+            } else {
+                args.tokens
+                    .iter()
+                    .map(|symbol| {
+                        chain
+                            .tokens
+                            .get(symbol)
+                            .map(|(address, _)| (symbol.clone(), *address))
+                            .ok_or_else(|| {
+                                anyhow::anyhow!(
+                                    "--token {symbol}: {} lists no such token; it lists {}",
+                                    args.chain.chain,
+                                    chain.tokens.keys().cloned().collect::<Vec<_>>().join(", ")
+                                )
+                            })
+                    })
+                    .collect::<Result<_>>()?
+            };
+            let client = &chain.client;
+            // Up to the newest block no reorg can change.
+            let to = match client.finalized_block()? {
+                Some((block, _)) => block,
+                None => client.block_number()?.saturating_sub(64),
+            };
+            let from = args
+                .from
+                .as_deref()
+                .map(|text| -> Result<u64> {
+                    let day = text
+                        .parse::<lpbot_data::day::Day>()
+                        .map_err(|e| anyhow::anyhow!("--from {text}: {e}"))?;
+                    let source = lpbot_data::backfill::NodeSource {
+                        client,
+                        head_margin: 0,
+                        log_chunk: 2_000,
+                    };
+                    Ok(lpbot_data::backfill::first_block_at_or_after(
+                        &source,
+                        day.start(),
+                        1,
+                        to,
+                    )?)
+                })
+                .transpose()?;
+            println!(
+                "  the supply index of {} on {} up to block {to} into {}",
+                tokens
+                    .iter()
+                    .map(|(symbol, _)| symbol.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", "),
+                venue.title,
+                root.display()
+            );
+            // The store's lock is not taken: no run or look reads these
+            // files, and a fetch asks the node a handful of light questions.
+            let done = lending_history_cmd::run(
+                &lending_history_cmd::Paced {
+                    client,
+                    blocks: lending_history_cmd::BLOCKS_A_REQUEST,
+                    pause: std::time::Duration::from_millis(args.pause_ms),
+                },
+                &store,
+                &args.chain.chain,
+                &venue,
+                &tokens,
+                from,
+                to,
+            )?;
+            print!("{}", lending_history_cmd::render(&venue, &done));
+            Ok(())
+        }
         Command::Agent(command) => {
             let args = match &command {
                 AgentCommand::Next(args) => &args.agent,
@@ -2341,6 +2489,46 @@ fn real_main() -> Result<()> {
             Ok(())
         }
         Command::Select(SelectCommand::Scorecard(args)) => {
+            let data_dir = backfill_cmd::data_dir(args.data_dir.as_deref());
+            let lend = args
+                .lend
+                .as_deref()
+                .map(|venue| -> Result<select_lending::LendArgs> {
+                    let (supply_units, withdraw_units) = match args.lend_gas.as_deref() {
+                        None => (select_lending::SUPPLY_UNITS, select_lending::WITHDRAW_UNITS),
+                        Some(text) => text
+                            .split_once(',')
+                            .and_then(|(supply, withdraw)| {
+                                Some((
+                                    supply.trim().parse::<u64>().ok()?,
+                                    withdraw.trim().parse::<u64>().ok()?,
+                                ))
+                            })
+                            .ok_or_else(|| {
+                                anyhow::anyhow!(
+                                    "--lend-gas takes the gas to supply and to withdraw as \
+                                     <supply>,<withdraw>, such as 350000,250000: got `{text}`"
+                                )
+                            })?,
+                    };
+                    let after = run_cmd::parse_duration(&args.lend_after).ok_or_else(|| {
+                        anyhow::anyhow!(
+                            "--lend-after takes a duration such as 1h, 30m or 0s: got `{}`",
+                            args.lend_after
+                        )
+                    })?;
+                    Ok(select_lending::LendArgs {
+                        venue,
+                        chain: &args.chain,
+                        data_dir: &data_dir,
+                        rules: select_lending::LendRules {
+                            supply_units,
+                            withdraw_units,
+                            after,
+                        },
+                    })
+                })
+                .transpose()?;
             print!(
                 "{}",
                 select_scorecard::scorecard_report(&select_scorecard::ScorecardArgs {
@@ -2351,6 +2539,7 @@ fn real_main() -> Result<()> {
                     splits: &args.splits,
                     benchmarks: &args.benchmarks,
                     twins: &args.twins,
+                    lend,
                 })?
             );
             Ok(())

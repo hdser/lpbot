@@ -10,7 +10,7 @@ COMPOSE = docker compose --env-file deploy/.env -f deploy/docker-compose.yml
 data_dir = $(strip $(subst ',,$(subst ",,$(DATA_DIR))))
 export LPBOT_DATA_DIR ?= $(if $(data_dir),$(data_dir),data)/lake
 
-.PHONY: up env viewer dashboards-preview dashboards-preview-stop snapshot tunnel grafana-password grafana-reset-password down restart status logs build test check demo gates history history-daily gas-history rank backtest calibrate agent-next agents load pool-stats watch watch-build watch-start watch-stop watch-logs
+.PHONY: up env viewer dashboards-preview dashboards-preview-stop snapshot tunnel grafana-password grafana-reset-password down restart status logs build test check demo gates history history-daily gas-history lending-history rank backtest calibrate agent-next agents load pool-stats watch watch-build watch-start watch-stop watch-logs
 
 ## Start the node, Postgres, Prometheus and Grafana. Safe to run again.
 up:
@@ -124,6 +124,13 @@ history-daily:
 ## read again.
 gas-history:
 	cargo run --release -p lpbot -- gas-history --from $(FROM)
+
+## Store what a lending market paid on each token of the universe from FROM
+## on, one sample a day, for `lpbot select scorecard --lend`. VENUE is
+## aave_v3 (the default) or aave_v2. Asked gently: about two minutes a token
+## for four years. After this first run the nightly history job carries it on.
+lending-history:
+	cargo run --release -p lpbot -- lending-history --from $(FROM) $(if $(VENUE),--venue $(VENUE))
 
 ## Rank the stored pools by implied volatility.
 rank:

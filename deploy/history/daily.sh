@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Keeps the stored pool history up to date: every pool of the universe and
-# the gas prices, from where the store ends to the newest final block.
+# the gas prices, from where the store ends to the newest final block, and
+# what each lending market already stored has paid since.
 #
 #   deploy/history/daily.sh            fetch what is missing
 #   deploy/history/daily.sh --verify   fetch, then replay the whole store
@@ -11,8 +12,11 @@
 # machine that was off for a week, leaves no gap: the next run fetches all of
 # it. Running it twice does no harm. The store must exist already:
 # `make history FROM=<day>` and `make gas-history FROM=<day>` make it.
+# A lending market is carried on only once `make lending-history FROM=<day>`
+# has stored it; that step asks the node a handful of questions a night and
+# does not take the store's lock, since no run reads what it writes.
 #
-# Both commands hold the store's lock while they run, as every command that
+# The first two commands hold the store's lock while they run, as every command that
 # reads or writes the store does. An agent's look that falls in that time
 # waits, and the server runner puts its job off to its next turn. Without
 # --verify that is a minute or two; with it, the minutes a replay of the
@@ -68,6 +72,13 @@ failed=
   nice -n 10 "$lpbot" backfill --resume $verify || failed="the backfill"
   echo "== $(stamp) lpbot gas-history"
   nice -n 10 "$lpbot" gas-history || failed="${failed:+$failed and }the gas prices"
+  # Each lending market already stored, carried on from its newest sample.
+  for market in "$LPBOT_DATA_DIR"/lending/chain=ethereum/venue=*; do
+    [ -d "$market" ] || continue
+    echo "== $(stamp) lpbot lending-history --venue ${market##*venue=}"
+    nice -n 10 "$lpbot" lending-history --venue "${market##*venue=}" ||
+      failed="${failed:+$failed and }what ${market##*venue=} paid"
+  done
 } >"$last" 2>&1
 
 # What the run stored, in the commands' own words.

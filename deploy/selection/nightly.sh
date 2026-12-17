@@ -16,7 +16,12 @@
 #   3. runs `lpbot select ladder` on the owner's ladder file, which writes
 #      the plan to data/selection/<ladder>.json and, with a database, the
 #      ladder's rows of the `standings` table (LPBOT_DB_URL, else the one in
-#      deploy/.env, as `make load` does).
+#      deploy/.env, as `make load` does);
+#   4. writes data/selection/lending.md: each paper run's scorecard with its
+#      capital counted as lent on Aave v3 while no campaign is open
+#      (`lpbot select scorecard --lend`). Only once the market's index is
+#      stored (`make lending-history FROM=<day>`); it changes no run, no
+#      table and no plan.
 #
 #   deploy/selection/nightly.sh [ladder.yml]     default selection/ladder.yml
 #
@@ -76,6 +81,7 @@ rules=0
 paper=0
 unread=0
 twins=0
+lent=0
 {
   for exp in experiments/*.yml; do
     # A family's twins are a baseline, replayed below into a folder of their own.
@@ -117,6 +123,24 @@ twins=0
   done
   echo "== $(stamp) lpbot select ladder $ladder"
   "$lpbot" select ladder "$ladder" $load || failed="${failed:+$failed, }the ladder"
+  # What lending the idle capital would have added to each paper run.
+  if [ -d "$LPBOT_DATA_DIR/lending/chain=ethereum/venue=aave_v3" ]; then
+    mkdir -p data/selection
+    report=data/selection/lending.md
+    : >"$report.new"
+    for runs in runs/paper/*/runs; do
+      [ -d "$runs" ] || continue
+      name=$(basename "$(dirname "$runs")")
+      lent=$((lent + 1))
+      echo "== $(stamp) lpbot select scorecard $name --lend aave_v3"
+      nice -n 10 "$lpbot" select scorecard "$name" --results-dir "runs/paper/$name" --lend aave_v3 >>"$report.new" ||
+        failed="${failed:+$failed, }lending on $name"
+      echo >>"$report.new"
+    done
+    mv "$report.new" "$report"
+  else
+    echo "== $(stamp) no lending report: no index of Aave v3 is stored (make lending-history FROM=<day>)"
+  fi
 } >"$last" 2>&1
 
 if [ -n "$failed" ]; then
@@ -127,4 +151,5 @@ skipped=
 [ "$paper" -gt 0 ] && skipped=", $paper read from their paper runs"
 [ "$unread" -gt 0 ] && skipped="$skipped, $unread the ladder does not read"
 [ "$twins" -gt 0 ] && skipped=", $twins twin experiment(s) replayed$skipped"
+[ "$lent" -gt 0 ] && skipped="$skipped, $lent paper run(s) counted with lending in data/selection/lending.md"
 echo "$(stamp) ok: $rules forward rule experiment(s) replayed$skipped; $(grep -m1 -oE 'Written to [^ ]+' "$last" || echo 'no plan written')"
