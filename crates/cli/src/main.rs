@@ -1476,6 +1476,7 @@ fn real_main() -> Result<()> {
                 check_every: args.check_every,
                 steps: args.steps,
                 pause: &pause,
+                wait_for_node: true,
                 on_head: None,
             })
         }
