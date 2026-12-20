@@ -1096,6 +1096,9 @@ pub fn live(args: LiveArgs<'_>) -> Result<()> {
         check_every: u32::MAX,
         steps: args.steps,
         pause: args.pause,
+        // A live run that cannot follow its node ends, as before: what it
+        // does while blind is the watchdog's and the operator's.
+        wait_for_node: false,
         on_head: Some(&mut hook),
     })
     .context("following the run")

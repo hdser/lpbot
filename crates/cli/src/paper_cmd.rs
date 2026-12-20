@@ -9,6 +9,15 @@
 //! to the head first (the forward catch-up, under the store's lock), so a
 //! replaced block is simply read again.
 //!
+//! A step whose catch-up fails because of the node (it cannot be reached,
+//! it refuses a request, or its answers do not fit together, as Reth's do
+//! while it catches up after an outage or restarts) does not end a paper
+//! run: it gives the lock back, says so and tries again every `--every`
+//! until the node can be followed. A paper result is a replay and does not
+//! depend on when a block was seen. The first catch-up of a start does not
+//! wait, so a wrong endpoint is said at once; a failure of the store or of
+//! the replay ends the run as before; and `lpbot live` never waits.
+//!
 //! The same code decides as in a backtest, so a paper run must equal the
 //! forward replay of the same file over the same blocks; every
 //! `check_every` steps it replays the whole history and says whether they
@@ -21,13 +30,17 @@
 //! is the executor's (`docs/PLAN.md`, piece 4), and paper stays equal to
 //! the replay.
 
+use std::fs::File;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::{anyhow, Context, Result};
+use lpbot_chain::uniswap_v3::ChainError;
+use lpbot_chain::RpcError;
 use lpbot_core::experiment::ResolvedRun;
+use lpbot_data::backfill::BackfillError;
 use lpbot_data::day::Day;
 use lpbot_data::gas::BlockFees;
 use lpbot_data::lake::{read_events, TimedEvent};
@@ -35,7 +48,7 @@ use lpbot_risk::pause::{PauseFlag, State};
 use lpbot_sim::engine::{self, Output, Stream};
 use lpbot_sim::tables::write_run;
 
-use crate::agent_cmd::sync;
+use crate::agent_cmd::{span, sync};
 use crate::agent_lock;
 use crate::run_cmd::{self, setup, Caches, RunSetup};
 
@@ -53,6 +66,10 @@ pub struct PaperArgs<'a> {
     /// Stop after this many steps; `None` runs until stopped.
     pub steps: Option<u32>,
     pub pause: &'a PauseFlag,
+    /// Whether a catch-up that fails because of the node is waited out
+    /// instead of ending the run (`wait_out`): a paper run does, a live
+    /// run does not.
+    pub wait_for_node: bool,
     /// Called with each run and its head at every step, before the head is
     /// finished: what `lpbot live` carries out.
     pub on_head: Option<&'a mut OnHead<'a>>,
@@ -340,13 +357,130 @@ fn catch_up(args: &PaperArgs<'_>) -> Result<u64> {
     Ok(final_block)
 }
 
-/// Follows the runs at the head until stopped, or for `args.steps` steps.
-pub fn follow(args: &mut PaperArgs<'_>) -> Result<()> {
-    let mut steps_done = 0u32;
+/// What brings the runs' pools to the head and returns the finalized
+/// block: `catch_up`, or a test's stand-in for the node.
+type CatchUp<'f> = dyn Fn(&PaperArgs<'_>) -> Result<u64> + 'f;
+
+/// How often a run that waits for the node says so again.
+const REMIND: u64 = 600;
+
+/// Whether `error` is the node's doing: it could not be reached, it
+/// refused a request, or its answers did not fit together. Reth does all
+/// three while it catches up after an outage or restarts, and they pass by
+/// themselves. On 17 December 2026 every paper run on the node ended on a
+/// refusal, minutes after the internet came back (`the node refused
+/// eth_getLogs: block meta not found for block #26649600`). A failure of
+/// the store, the experiment or the replay is not the node's, and neither
+/// is an answer that cannot be decoded.
+fn from_the_node(error: &anyhow::Error) -> bool {
+    fn asked(error: &ChainError) -> bool {
+        matches!(error, ChainError::Rpc(_) | ChainError::ShortReturn { .. })
+    }
+    // The node's errors are wrapped transparently on their way up, so they
+    // are looked for inside the wrappers, not only as causes.
+    error.chain().any(|cause| {
+        if cause.downcast_ref::<RpcError>().is_some() {
+            return true;
+        }
+        if let Some(error) = cause.downcast_ref::<ChainError>() {
+            return asked(error);
+        }
+        match cause.downcast_ref::<BackfillError>() {
+            Some(BackfillError::Chain(error) | BackfillError::Snapshot { source: error, .. }) => {
+                asked(error)
+            }
+            Some(BackfillError::Inconsistent(_)) => true,
+            Some(BackfillError::Store(_) | BackfillError::BeforeChain { .. }) | None => false,
+        }
+    })
+}
+
+/// Runs `attempt` until it works. A failure that is the node's
+/// (`from_the_node`) is waited out: `pause` is called with `every` and the
+/// attempt made again; any other failure is returned at once. `say` gets a
+/// line when the waiting starts, one every `REMIND` seconds of `clock`
+/// while it lasts, and one when the node can be followed again.
+fn wait_out<T>(
+    every: Duration,
+    mut attempt: impl FnMut() -> Result<T>,
+    mut pause: impl FnMut(Duration),
+    clock: impl Fn() -> u64,
+    mut say: impl FnMut(String),
+) -> Result<T> {
+    // Since when it waits, and when it last said so.
+    let mut waiting: Option<(u64, u64)> = None;
     loop {
-        // Set up: the stored history as it is, every run from its start.
+        match attempt() {
+            Ok(value) => {
+                if let Some((since, _)) = waiting {
+                    say(format!(
+                        "the node can be followed again after {}; carrying on",
+                        span(clock().saturating_sub(since))
+                    ));
+                }
+                return Ok(value);
+            }
+            Err(error) if from_the_node(&error) => {
+                let now = clock();
+                match &mut waiting {
+                    None => {
+                        say(format!(
+                            "the node cannot be followed: {error:#}. The runs see no new block \
+                             until it can; trying again every {}",
+                            span(every.as_secs())
+                        ));
+                        waiting = Some((now, now));
+                    }
+                    Some((since, said)) if now.saturating_sub(*said) >= REMIND => {
+                        say(format!(
+                            "still waiting for the node, {} now: {error:#}",
+                            span(now.saturating_sub(*since))
+                        ));
+                        *said = now;
+                    }
+                    Some(_) => {}
+                }
+                pause(every);
+            }
+            Err(error) => return Err(error),
+        }
+    }
+}
+
+/// A catch-up under the store's lock, which comes back held for the reads
+/// that follow it. With `wait`, a failure that is the node's is waited out
+/// (`wait_out`), the lock given back meanwhile: other jobs go on, and a
+/// node that is down does not end the run. The lines it prints start with
+/// `note:`, not with the time, so the longest gap between a log's stamped
+/// lines still says how long the run saw no new block.
+fn caught_up(args: &PaperArgs<'_>, catch_up: &CatchUp<'_>, wait: bool) -> Result<(File, u64)> {
+    let attempt = || {
         let operations = agent_lock::lake(args.root)?;
         let final_block = catch_up(args)?;
+        Ok((operations, final_block))
+    };
+    if !wait {
+        return attempt();
+    }
+    wait_out(args.every, attempt, std::thread::sleep, now, |line| {
+        println!("note: {} {line}", stamp_text())
+    })
+}
+
+/// Follows the runs at the head until stopped, or for `args.steps` steps.
+pub fn follow(args: &mut PaperArgs<'_>) -> Result<()> {
+    follow_with(args, &catch_up)
+}
+
+fn follow_with(args: &mut PaperArgs<'_>, catch_up: &CatchUp<'_>) -> Result<()> {
+    let mut steps_done = 0u32;
+    // The first catch-up of a start never waits: a wrong endpoint, or a
+    // node that is not there, is said at once.
+    let mut started = false;
+    loop {
+        // Set up: the stored history as it is, every run from its start.
+        let (operations, final_block) = caught_up(args, catch_up, started && args.wait_for_node)?;
+        started = true;
         let mut setups = Vec::new();
         {
             let mut caches = Caches::default();
@@ -448,8 +582,7 @@ pub fn follow(args: &mut PaperArgs<'_>) -> Result<()> {
                 break;
             }
             // One hold of the lock from the catch-up to the last read.
-            let operations = agent_lock::lake(args.root)?;
-            let final_block = catch_up(args)?;
+            let (operations, final_block) = caught_up(args, catch_up, args.wait_for_node)?;
             let next_checks = since_check + 1 >= check_every;
             for paper in &mut papers {
                 let stored = paper.read_stored(args.root, args.chain)?;
@@ -803,6 +936,282 @@ mod tests {
             .map(|r| run_cmd::named_pool(&r.config.strategies[0]).unwrap())
             .collect();
         assert_ne!(pools[0], pools[1]);
+    }
+
+    /// What ended every paper run on the node on 17 December 2026, as the
+    /// catch-up returned it.
+    fn refused() -> anyhow::Error {
+        anyhow::Error::from(BackfillError::Chain(ChainError::Rpc(RpcError::Rpc {
+            method: "eth_getLogs".into(),
+            code: -32603,
+            message: "block meta not found for block #26649600".into(),
+        })))
+        .context("catching up forward-dip-usdc-000")
+    }
+
+    fn unreachable() -> RpcError {
+        RpcError::Transport {
+            url: "http://127.0.0.1:8545".into(),
+            reason: "connection refused".into(),
+        }
+    }
+
+    #[test]
+    fn a_failure_is_the_nodes_when_it_did_not_answer_refused_or_answered_out_of_step() {
+        let short = || ChainError::ShortReturn {
+            what: "slot0",
+            expected: 224,
+            got: 0,
+        };
+        let nodes: Vec<anyhow::Error> = vec![
+            refused(),
+            unreachable().into(),
+            anyhow::Error::from(unreachable()).context("is the node running? Try `make status`"),
+            ChainError::Rpc(RpcError::BadResponse {
+                method: "eth_feeHistory".into(),
+                reason: "no result".into(),
+            })
+            .into(),
+            short().into(),
+            BackfillError::Chain(short()).into(),
+            BackfillError::Snapshot {
+                block: 26_649_058,
+                source: ChainError::Rpc(unreachable()),
+            }
+            .into(),
+            BackfillError::Inconsistent("asked the time of 3 blocks, got 2".into()).into(),
+        ];
+        for error in &nodes {
+            assert!(from_the_node(error), "{error:#}");
+        }
+        let replay = || ChainError::Replay {
+            block: 26_538_708,
+            log_index: 3,
+            reason: "replay mismatch".into(),
+        };
+        let others: Vec<anyhow::Error> = vec![
+            anyhow!("pool 0x88e6 has no snapshot stored on or before 2026-12-01"),
+            anyhow!("no events stored").context("catching up forward-dip-usdc-000"),
+            replay().into(),
+            ChainError::ValueOutOfRange { what: "tick" }.into(),
+            ChainError::BadLog {
+                block: 1,
+                log_index: 0,
+                reason: "three topics".into(),
+            }
+            .into(),
+            BackfillError::Chain(replay()).into(),
+            BackfillError::Snapshot {
+                block: 1,
+                source: replay(),
+            }
+            .into(),
+            BackfillError::BeforeChain {
+                day: day("2015-01-01"),
+            }
+            .into(),
+            BackfillError::Store(lpbot_data::store::StoreError::BadFile {
+                path: "events.parquet".into(),
+                reason: "no block column".into(),
+            })
+            .into(),
+        ];
+        for error in &others {
+            assert!(!from_the_node(error), "{error:#}");
+        }
+    }
+
+    #[test]
+    fn a_node_that_fails_is_waited_out_and_said_at_the_start_now_and_then_and_at_the_end() {
+        use std::cell::{Cell, RefCell};
+        let every = Duration::from_secs(60);
+        let time = Cell::new(1_000u64);
+        let tries = Cell::new(0u32);
+        let pauses = Cell::new(0u32);
+        let lines = RefCell::new(Vec::new());
+        // Twenty-five minutes of a node that refuses, then one that answers.
+        let got = wait_out(
+            every,
+            || {
+                tries.set(tries.get() + 1);
+                if tries.get() <= 25 {
+                    Err(refused())
+                } else {
+                    Ok(26_650_559u64)
+                }
+            },
+            |pause| {
+                assert_eq!(pause, every);
+                pauses.set(pauses.get() + 1);
+                time.set(time.get() + pause.as_secs());
+            },
+            || time.get(),
+            |line| lines.borrow_mut().push(line),
+        )
+        .unwrap();
+        assert_eq!(got, 26_650_559);
+        assert_eq!((tries.get(), pauses.get()), (26, 25));
+        let lines = lines.into_inner();
+        assert_eq!(lines.len(), 4, "{lines:#?}");
+        assert!(
+            lines[0].starts_with("the node cannot be followed: catching up forward-dip-usdc-000")
+                && lines[0].contains("block meta not found for block #26649600")
+                && lines[0].ends_with("trying again every 60 s"),
+            "{}",
+            lines[0]
+        );
+        assert!(
+            lines[1].starts_with("still waiting for the node, 10 min now: "),
+            "{}",
+            lines[1]
+        );
+        assert!(
+            lines[2].starts_with("still waiting for the node, 20 min now: "),
+            "{}",
+            lines[2]
+        );
+        assert_eq!(
+            lines[3],
+            "the node can be followed again after 25 min; carrying on"
+        );
+
+        // A node that answers is not mentioned, and what is not the node's
+        // is returned at once.
+        let said = Cell::new(0u32);
+        let quiet = wait_out(
+            every,
+            || Ok(7u64),
+            |_| panic!("nothing to wait for"),
+            || 0,
+            |_| said.set(said.get() + 1),
+        );
+        assert_eq!((quiet.unwrap(), said.get()), (7, 0));
+        let failed = wait_out(
+            every,
+            || -> Result<u64> { Err(anyhow!("no events stored for pool 0x88e6 on 2026-12-18")) },
+            |_| panic!("a store's failure is not waited for"),
+            || 0,
+            |_| said.set(said.get() + 1),
+        );
+        assert!(failed.unwrap_err().to_string().contains("no events stored"));
+        assert_eq!(said.get(), 0);
+        // A node that fails, then a store that does: the wait ends there.
+        let tries = Cell::new(0u32);
+        let failed = wait_out(
+            every,
+            || -> Result<u64> {
+                tries.set(tries.get() + 1);
+                if tries.get() == 1 {
+                    Err(refused())
+                } else {
+                    Err(anyhow!("no gas prices are stored for blocks 5 to 9"))
+                }
+            },
+            |_| {},
+            || 0,
+            |_| {},
+        );
+        assert!(failed.unwrap_err().to_string().contains("no gas prices"));
+        assert_eq!(tries.get(), 2);
+    }
+
+    /// The loop itself for three steps on the demo history, with a
+    /// stand-in for the node: its catch-ups answer with the block that is
+    /// final by then, or fail. Returns how the run ended and how many
+    /// steps its journal holds: those of the final blocks it took in.
+    fn followed(label: &str, wait_for_node: bool, catch_up: &CatchUp<'_>) -> (Result<()>, usize) {
+        let (root, mut runs, _) = demo(label, 12);
+        runs.truncate(1);
+        runs[0].config.window.as_mut().unwrap().to = "open".into();
+        let lake = root.join("lake");
+        let results = root.join("results");
+        let journal = root.join("journal");
+        let pause = PauseFlag::new(root.join("pause.json"));
+        let outcome = follow_with(
+            &mut PaperArgs {
+                runs: &runs,
+                root: &lake,
+                results: &results,
+                journal: &journal,
+                chain: "ethereum",
+                rpc: None,
+                every: Duration::from_millis(1),
+                check_every: 1,
+                steps: Some(3),
+                pause: &pause,
+                wait_for_node,
+                on_head: None,
+            },
+            catch_up,
+        );
+        let path = journal.join(format!("{}.steps.jsonl", runs[0].run_id));
+        let journaled = std::fs::read_to_string(path).map_or(0, |text| text.lines().count());
+        std::fs::remove_dir_all(root).unwrap();
+        (outcome, journaled)
+    }
+
+    /// A node with no block final at the set-up, that refuses the first
+    /// step's catch-up as Reth did on 17 December 2026, and then has every
+    /// block final.
+    fn refuses_once(calls: &std::cell::Cell<u32>) -> Result<u64> {
+        calls.set(calls.get() + 1);
+        match calls.get() {
+            1 => Ok(0),
+            2 => Err(refused()),
+            _ => Ok(u64::MAX),
+        }
+    }
+
+    #[test]
+    fn a_step_waits_for_a_node_that_refuses_and_the_run_carries_on() {
+        let calls = std::cell::Cell::new(0u32);
+        let (outcome, journaled) = followed("paper-node-waits", true, &|_| refuses_once(&calls));
+        outcome.unwrap();
+        // One catch-up for the set-up and one after each of the first two
+        // steps, and the one that failed tried again.
+        assert_eq!(calls.get(), 4);
+        // The blocks that became final while it waited were taken in.
+        assert!(journaled > 0);
+    }
+
+    #[test]
+    fn a_node_error_still_ends_a_run_at_its_start_and_one_that_does_not_wait() {
+        use std::cell::Cell;
+        // At the start, a node that is not there is said at once.
+        let calls = Cell::new(0u32);
+        let (outcome, journaled) = followed("paper-node-start", true, &|_| {
+            calls.set(calls.get() + 1);
+            Err(anyhow::Error::from(unreachable()))
+        });
+        let error = format!("{:#}", outcome.unwrap_err());
+        assert!(
+            error.contains("cannot reach http://127.0.0.1:8545"),
+            "{error}"
+        );
+        assert_eq!((calls.get(), journaled), (1, 0));
+
+        // A run that does not wait (`lpbot live`) ends at the step, before
+        // it took in a block.
+        let calls = Cell::new(0u32);
+        let (outcome, journaled) = followed("paper-node-live", false, &|_| refuses_once(&calls));
+        let error = format!("{:#}", outcome.unwrap_err());
+        assert!(error.contains("block meta not found"), "{error}");
+        assert_eq!((calls.get(), journaled), (2, 0));
+
+        // What is not the node's ends a run that waits, too.
+        let calls = Cell::new(0u32);
+        let (outcome, _) = followed("paper-node-store", true, &|_| {
+            calls.set(calls.get() + 1);
+            match calls.get() {
+                2 => Err(anyhow!(
+                    "pool 0x88e6 has no snapshot stored on or before 2026-01-02"
+                )),
+                _ => Ok(u64::MAX),
+            }
+        });
+        let error = format!("{:#}", outcome.unwrap_err());
+        assert!(error.contains("has no snapshot stored"), "{error}");
+        assert_eq!(calls.get(), 2);
     }
 
     #[test]

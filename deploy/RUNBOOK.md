@@ -370,6 +370,8 @@ Running on the node (each in its own `tmux` session, output also in `logs/paper-
 | `paper-band-usdc`, `paper-band-usdt` | `forward-band-usdc`, `forward-band-usdt` (R18, `strategies/r18-band-farming.md`), 16 runs, window from 2 December 2026 | 2 December 2026, 00:26 UTC (queued for 00:10, stopped there by the bug below, started again at 00:18) |
 | `paper-dip-usdc`, `paper-dip-usdt` | `forward-dip-usdc`, `forward-dip-usdt` (R1, `strategies/r1-dip-buyer.md`), 16 runs, window from 1 December 2026 | 2 December 2026, 06:12 UTC |
 
+All six ended on 17 December 2026 between 14:18 and 14:25 UTC, when the node caught up after an internet outage, and were started again that day between 17:27 and 17:32 UTC with the same commands ("After the internet was down" below).
+
 The band and dip files were copied to the node before the pull requests that hold them merged, so they sit untracked in `~/lpbot/experiments`, byte for byte the same. If the `git pull` that brings them refuses to overwrite them, delete those files and pull again; the runs have read them already. The dip runs were started with their output kept in `logs/paper-forward-dip-<usdc|usdt>.log`:
 
 ```sh
@@ -385,7 +387,16 @@ A paper run can be started at any time, before its window opens too: it follows 
   awk '$1 ~ /^20..-..-..T..:..:..Z$/ { split(substr($1, 12, 8), c, ":"); if (substr($1, 1, 10) != day) { day = substr($1, 1, 10); base += 86400 } t = base + c[1] * 3600 + c[2] * 60 + c[3]; if (seen && t - last > worst) { worst = t - last; at = $1 } last = t; seen = 1 } END { print worst " s, up to " at }' logs/paper-forward-dip-usdc.log
   ```
 
-  It reads the whole log, so the stops from before the rebuild stay in it; for the last days only, leave the file name out and pipe `tail -n 20000 logs/paper-forward-dip-usdc.log` into it. `docs/AUDIT.md`, action 1, asks for under two minutes for a week.
+  A wait for the node (the next point) shows as a stop too: its lines start with `note:`, not with the time. It reads the whole log, so the stops from before the rebuild stay in it; for the last days only, leave the file name out and pipe `tail -n 20000 logs/paper-forward-dip-usdc.log` into it. `docs/AUDIT.md`, action 1, asks for under two minutes for a week.
+- A step waits for the node as well. When the catch-up fails because the node cannot be reached, refuses a request or answers out of step, as Reth does while it catches up after an outage or restarts, the run gives the lock back and tries again every step until it works. It says so when the wait starts, every ten minutes while it lasts, and when it is over:
+
+  ```
+  note: 2026-12-20T08:09:06Z the node cannot be followed: catching up <run>: the node refused `eth_getLogs`: block meta not found for block #26649600 (code -32603). The runs see no new block until it can; trying again every 60 s
+  note: 2026-12-20T08:19:06Z still waiting for the node, 10 min now: catching up <run>: ...
+  note: 2026-12-20T08:21:06Z the node can be followed again after 12 min; carrying on
+  ```
+
+  Nothing to do for the run; look at the node if it lasts (`make status`, "After the internet was down" below). A paper result is a replay and does not depend on when a block was seen. Only the node's failures are waited for: a failure of the store or of the replay still ends the run, and so does a node that fails at the first catch-up of a start, so a wrong `LPBOT_RPC` is said at once. `lpbot live` does not wait. A build from before 20 December 2026 ends on such a failure, as all six runs did on 17 December 2026.
 - Every 60 steps (about an hour, `--check-every`) it replays the whole history it has seen and prints `equals the replay`, or `DIFFERS from the replay of the same blocks`. A difference is a bug: stop it and keep the output. M2's gate is two weeks of `equals`, with a reorg and a restart in them.
 - The changes it made on final blocks are in `data/paper/<experiment>/<run>.steps.jsonl`: what a live run would have sent. A run set up again (a restart, or an agent's decision) appends only the steps the file does not hold yet; before 29 November 2026 it appended them all again.
 - To carry on after a restart: the same command. It sets every run up again from the stored history.
@@ -584,7 +595,7 @@ In Grafana, under Alerting: the rules and their history, and silences, which sto
 
 ## After the internet was down
 
-The machine and the containers keep running without the internet, and nothing needs restarting when it comes back. While it is down:
+The machine and the containers keep running without the internet, and they need no restart when it comes back. Two kinds of jobs may: see "What to check when it is back" below. While it is down:
 
 - Lighthouse logs `Low peer count`, then `Sync state updated` with `new_state: Stalled`, and Reth stops at its last block.
 - `make status` says how old the node's newest block is, with a warning past two minutes, and how many peers Lighthouse has. Reth's own line still reads `synced` or `block N of N`: it knows of no higher block.
@@ -599,6 +610,19 @@ echo 1 | sudo tee /sys/devices/system/cpu/intel_pstate/no_turbo
 ```
 
 To keep it off across restarts, install `deploy/host/lpbot-no-turbo.service` once (its opening comment has the commands).
+
+### What to check when it is back
+
+On 17 December 2026 the connection was down from about 08:25 to 14:13 UTC: Reth went from 71 peers to none and stood at block 26648847. The containers, the watcher and the Codex runner carried on by themselves (the runner logged `agent next failed`, put looks off while the node was behind, and took them up again). Two kinds of jobs did not:
+
+- **Paper runs.** A paper run waits for a node it cannot follow and carries on when it can ("Paper mode" above: `note: … the node cannot be followed`). A build from before 20 December 2026 ends instead (`strings target/release/lpbot | grep -c "the node cannot be followed"` prints 0 on one). All six ended between 14:18 and 14:25 UTC, minutes after the connection came back, each on
+
+  ```
+  Error: catching up <run>: the node refused `eth_getLogs`: block meta not found for block #26649600 (code -32603)
+  ```
+
+  which names a block Reth was still syncing toward. `tmux list-panes -a -F '#{session_name} #{pane_current_command}'` shows `bash`, not `lpbot`, in the session of a run that ended. Once `make status` shows the node at the head, start it again in its session with the command it had: it sets the run up from the store and loses nothing. Start them one at a time, each once the machine's load is back under 2: a start replays the run's whole history, and the Codex runner puts a look off above a load of 4.
+- **Claude sessions deciding agents.** A session whose request to the model failed while the connection was down ends its turn on an API error and starts no wait, so nothing wakes it: `make agents` shows the agent `late`, with no `agent next --wait` running. Both sessions of the forward panel sat so for more than six hours, one of them holding a position. Handle it as "A session that stops to ask the owner" under "A forward run in the agent mode": read the window without attaching and, with the owner's yes, type the go-ahead into it, with no market information.
 
 ## Switch it off on purpose
 
